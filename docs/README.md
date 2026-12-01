@@ -7,6 +7,7 @@ Technical documentation and specifications for PocketPet.
 - [System & Measurement Architecture](architecture.md) — Hardware/firmware block diagram, RQ1–RQ4 experimental controls, and power validation methodology.
 - [Pet state machine on macOS](../firmware/README.md#run-on-macos) — Build, run, and test the portable firmware core on a Mac.
 
+- [Offline phone trials](../apps/README.md) — Replay simulated events, export a run and verify it with the bench analysis CLI.
 - [BLE protocol](ble-protocol.md) — Provisional GATT service, characteristics, and advertising behavior of the Zephyr application.
 - [PPK2 logic markers](ppk2-markers.md) — Provisional state and event lines the firmware drives for charge attribution, with the bench wiring on the DK.
 - [Bench analysis](bench-analysis.md) — Record trial boundaries, score physical responses, check a reference load and project daily charge.

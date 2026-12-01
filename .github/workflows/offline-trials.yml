@@ -1,0 +1,35 @@
+name: offline-trials
+
+on:
+  pull_request:
+    paths:
+      - Package.swift
+      - apps/**
+      - firmware/core/wire/**
+      - firmware/app/ppk2-markers.json
+      - experiments/analysis/**
+      - .github/workflows/offline-trials.yml
+  push:
+    branches: [main]
+    paths:
+      - Package.swift
+      - apps/**
+      - firmware/core/wire/**
+      - firmware/app/ppk2-markers.json
+      - experiments/analysis/**
+      - .github/workflows/offline-trials.yml
+
+permissions:
+  contents: read
+
+jobs:
+  recorder:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+      - run: swift test --disable-xctest
+      - run: >-
+          xcodebuild -project apps/PocketPetTrials.xcodeproj -scheme PocketPetTrials
+          -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - run: uv run --project experiments/analysis --locked pytest apps/tests

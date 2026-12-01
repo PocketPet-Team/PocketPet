@@ -1,18 +1,59 @@
-# Companion & Test Applications
+# PocketPet trial recorder
 
-> **Status: Planned / scaffolded.** No Xcode / Swift project or source files are committed yet.
+Run a simulated BLE trial on an iPhone simulator or from the Mac terminal. Both use the same Swift recorder, virtual clock and packet decoder. The transport is scripted. Live Core Bluetooth discovery, locked-phone trials and physical timing still require a device integration.
 
-## Scope
+## Run a trial on Mac
 
-Companion experiences and experimental BLE instrumentation for **iPhone (iOS)** (with future **macOS** companion support).
+Use Swift 6 or newer. From the repository root:
 
-## Planned Features & Test Harness Capabilities
+```sh
+run=$(swift run trial-replay recovered build/trials)
+uv run --project experiments/analysis --locked pocketpet-analysis summarize "$run" -o build/recovered.summary.json
+uv run --project experiments/analysis --locked pocketpet-analysis response-criteria build/recovered.summary.json
+```
 
-- **BLE Connection Telemetry (RQ2):** Discover and connect to PocketPet tags, negotiate/observe phone-accepted BLE connection intervals, and log active parameters alongside timestamps.
-- **Separation & Reconnection Trials (RQ3):** Support locked-phone separation trials and automated logging of link-loss time, phone return time, link-restoration latency, and attempt timeouts.
-- **Nearby Find Trials (RQ3 / RQ4):** Trigger foreground find requests at controlled distances (1 m, 5 m, 10 m) across line-of-sight and in-bag conditions while logging app state and time since link loss.
-- **State Freshness & Routine Sync (RQ4):** Schedule deterministic routine state transfers and verify that PocketPet honors state-freshness bounds while prioritizing user-triggered button and find events.
+Each invocation writes a new directory containing a run manifest and a synthetic PPK2-format CSV. Keep both files together. The manifest includes the timestamped phone event log, raw characteristic bytes, decoded RQ2 parameter reads and the RQ3, RQ4 and Find observations consumed by the analysis CLI. The zero firmware SHA and numeric supply, temperature and current values are fixture data. All clocks share a simulated origin.
 
-Build requirements, bundle configuration, and test procedures will be documented here once the Xcode project is added.
+| Scenario | Reconnection | Find | Routine state |
+| --- | --- | --- | --- |
+| `recovered` | 80 ms after return | 200 ms | Two due updates share one receipt |
+| `timeouts` | Restored after the 200 ms fixture deadline | No onset before the trial ends | Two updates undelivered |
+| `lateFind` | 80 ms after return | Onset at 2010 ms, counted as late | Two due updates share one receipt |
 
-See [../README.md](../README.md) and [../docs/architecture.md](../docs/architecture.md) for overall experiment requirements.
+To replay your own sequence, pass a JSON file instead of a scenario name. Start connected at 0 ms, use strictly increasing integer millisecond timestamps up to 60000 and finish with an `end` event. Provide enough observation time to distinguish a timeout from a truncated recording. The [event definitions and example schedules](TrialKit/Trial.swift) list the available inputs. A minimal Find trial with a response exactly at its deadline looks like this:
+
+```json
+[
+  {"ms":0,"input":"connected"},
+  {"ms":10,"input":"find","bytes":[1]},
+  {"ms":2010,"input":"hapticOn"},
+  {"ms":2020,"input":"hapticOff"},
+  {"ms":2030,"input":"end"}
+]
+```
+
+## Run the iPhone app
+
+Open [PocketPetTrials.xcodeproj](PocketPetTrials.xcodeproj) in Xcode and run the PocketPetTrials scheme on an iPhone simulator with iOS 16 or newer. Choose a scenario and use **Step one event** to inspect each transition or **Run to end** to complete it. **Export trial files** saves the manifest and capture together. **New trial** resets the current simulation.
+
+## Verify
+
+```sh
+swift test --disable-xctest
+uv run --project experiments/analysis --locked pytest apps/tests
+xcodebuild -project apps/PocketPetTrials.xcodeproj -scheme PocketPetTrials \
+  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+```
+
+The Swift tests compile the tag's C wire codec and the Swift decoder against the same [packet vectors](TrialKitTests/Fixtures/wire.json). The export tests run all three scenarios through the Python CLI and check timeout, delivery and source attribution. Synthetic trials produce no physical response verdict.
+
+On a Mac with only Command Line Tools, a missing `TestingMacros` plug-in can prevent Swift test discovery. With the plug-in installed in the toolchain's testing directory, run:
+
+```sh
+swift test --disable-xctest -Xswiftc -plugin-path \
+  -Xswiftc "$(xcode-select -p)/usr/lib/swift/host/plugins/testing"
+```
+
+## Device work after bring-up
+
+The live transport will discover and connect to the tag, read negotiated connection parameters and record locked-phone separations. Nearby Find trials cover 1 m, 5 m and 10 m in line-of-sight and in-bag conditions. State freshness trials require synchronized phone receipts and transfer markers. The [bench protocol](../docs/bench-analysis.md) defines the observations used to score each trial.
