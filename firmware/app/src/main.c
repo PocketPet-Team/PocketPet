@@ -17,14 +17,14 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
 
-#include <hal/nrf_clock.h>
-
 #include "bench_peripherals.h"
+#include "lf_clock.h"
 #include "panel.h"
 #include "marker.h"
 #include "markers.h"
 #include "pet_service.h"
 #include "tag.h"
+#include "tag_queue.h"
 
 LOG_MODULE_REGISTER(pocketpet, LOG_LEVEL_INF);
 
@@ -41,14 +41,8 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_BT_CTLR_LE_POWER_CONTROL));
 #endif
 
 #define BUTTON_LOCKOUT_MS 50
-#define EVENT_QUEUE_LENGTH 16
-
-/*
- * Initialized in main() instead of with K_MSGQ_DEFINE, which names a linker
- * section after __FILE__ and breaks the build when the path contains a space.
- */
-static struct k_msgq event_queue;
-static char __aligned(4) event_queue_buffer[EVENT_QUEUE_LENGTH * sizeof(enum tag_event)];
+static struct k_spinlock queue_lock;
+static struct tag_queue event_queue;
 
 static const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 static const struct gpio_dt_spec display_led = GPIO_DT_SPEC_GET_OR(DT_ALIAS(led0), gpios, {0});
@@ -87,7 +81,10 @@ static K_WORK_DELAYABLE_DEFINE(find_indication_timer, find_indication_done);
 /* Safe from interrupts and any thread. Returns false if the event was dropped. */
 static bool queue_event(enum tag_event event)
 {
-    if (k_msgq_put(&event_queue, &event, K_NO_WAIT) != 0) {
+    k_spinlock_key_t key = k_spin_lock(&queue_lock);
+    bool queued = tag_queue_push(&event_queue, event);
+    k_spin_unlock(&queue_lock, key);
+    if (!queued) {
         LOG_ERR("Event queue full, dropped event %d", (int)event);
         return false;
     }
@@ -200,7 +197,13 @@ static void process_events(struct k_work *work)
     ARG_UNUSED(work);
     enum tag_event event;
 
-    while (k_msgq_get(&event_queue, &event, K_NO_WAIT) == 0) {
+    for (;;) {
+        k_spinlock_key_t key = k_spin_lock(&queue_lock);
+        bool available = tag_queue_pop(&event_queue, &event);
+        k_spin_unlock(&queue_lock, key);
+        if (!available) {
+            break;
+        }
         const uint64_t now_ms = (uint64_t)k_uptime_get();
         const struct tag_actions actions =
             tag_dispatch(&tag, event, now_ms, atomic_get(&notifications_enabled));
@@ -406,26 +409,11 @@ static int init_gpio(void)
 /* Report the LF clock that is running, not only the one configured. */
 static void log_lf_clock(void)
 {
-    nrf_clock_lfclk_t source;
-    const char *name = "not running";
-
-    if (nrf_clock_is_running(NRF_CLOCK, NRF_CLOCK_DOMAIN_LFCLK, &source)) {
-        switch (source) {
-        case NRF_CLOCK_LFCLK_RC:
-            name = "RC";
-            break;
-        case NRF_CLOCK_LFCLK_XTAL:
-            name = "crystal";
-            break;
-        case NRF_CLOCK_LFCLK_SYNTH:
-            name = "synthesized";
-            break;
-        default:
-            name = "unknown";
-            break;
-        }
-    }
-    LOG_INF("LF clock: %s (configured %s)", name,
+    static const char *const names[] = {
+        [RQ2_CLOCK_STOPPED] = "not running", [RQ2_CLOCK_CRYSTAL] = "crystal",
+        [RQ2_CLOCK_RC] = "RC", [RQ2_CLOCK_SYNTH] = "synthesized", [RQ2_CLOCK_UNKNOWN] = "unknown",
+    };
+    LOG_INF("LF clock: %s (configured %s)", names[active_lf_clock()],
             IS_ENABLED(CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC) ? "RC" : "crystal");
 }
 
@@ -441,7 +429,6 @@ int main(void)
     };
     const uint64_t now_ms = (uint64_t)k_uptime_get();
 
-    k_msgq_init(&event_queue, event_queue_buffer, sizeof(enum tag_event), EVENT_QUEUE_LENGTH);
     if (!tag_init(&tag, &adv_config, &sync_config, now_ms)) {
         LOG_ERR("Invalid advertising configuration");
         return 0;

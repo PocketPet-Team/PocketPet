@@ -42,7 +42,11 @@ def rq2_run(root, clock, long, block):
         },
         "capture": "sim.csv",
         "sample_period_s": 0.001,
-        "markers": {"states": {"1": "connected"}, "state_channels": [0]},
+        "markers": {
+            "states": {"1": "connected"},
+            "state_channels": [0],
+            "events": {"2": "button", "3": "haptic", "4": "transfer"},
+        },
         "observations": {"rq2": obs},
     }
     current = 100 - (40 if clock == "RC" else 30) * long
@@ -141,3 +145,41 @@ def test_phone_log_window(tmp_path, capsys):
         assert cli.main(args) == 1
     write(start + [end[0], row(42, "parametersReadFailed")])
     assert cli.main(args) == 1
+
+    for middle in (
+        [row(20, "findRequested")],
+        [row(10, "stateReceived")],
+        [row(40, "subscription")],
+        [row(8, "subscriptionRequested")],
+        [row(8, "findRequested")],
+    ):
+        write(start + middle + end)
+        assert cli.main(args) == 1
+    assert cli.main([*args, "--allow-activity"]) == 0
+
+    packet["parameters"] = packet["parameters"] | {"observedLFClock": "RC"}
+    write(start + end)
+    no_clock = [*args[: args.index("--lfclk")], "--calibration-period-ms", "4000"]
+    assert cli.main(no_clock) == 0
+    assert cli.main([*no_clock, "--lfclk", "crystal"]) == 1
+    end[1]["details"] = {"parameters": packet["parameters"] | {"observedLFClock": "crystal"}}
+    write(start + end)
+    assert cli.main(no_clock) == 1
+
+
+def test_quiet_charge_verifies_event_lines(tmp_path):
+    run = rq2_run(tmp_path, "crystal", False, "a")
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(run))
+    capture = tmp_path / "sim.csv"
+    capture.write_text(capture.read_text().replace("10000000", "10010000", 1))
+    with pytest.raises(ValueError, match="event marker active"):
+        cli.summarize(path)
+    run["observations"]["rq2"]["quiet"] = False
+    path.write_text(json.dumps(run))
+    assert cli.summarize(path)["rq2"]["quiet"] is False
+    del run["observations"]["rq2"]["quiet"]
+    del run["markers"]["events"]["3"]
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="need the button"):
+        cli.summarize(path)

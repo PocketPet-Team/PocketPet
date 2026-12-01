@@ -29,13 +29,19 @@ PY
 }
 
 for poll in n y; do
+    profile=immediate
+    if [[ $poll == y ]]; then profile=batched; fi
     out="$BENCH_BUILD_DIR/peripheral-qemu-$poll"
     "${compile[@]}" -b qemu_cortex_m3 -d "$out" "$repo/firmware/tests/peripherals" -- \
         -DEXTRA_DTC_OVERLAY_FILE=panel.overlay "-DCONFIG_POCKETPET_DISPLAY_RETAIN=$poll" \
+        "-DEXTRA_CONF_FILE=$repo/firmware/app/rq4-$profile.conf" \
         "-DBMA400_API_DIR=$BMA400_API_DIR" "-DDTC_OVERLAY_FILE=$repo/firmware/app/bench-virtual.overlay" \
         "-DCONFIG_POCKETPET_MOTION_POLL=$poll" "$strict"
     run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log"
     grep -q 'PASS: active sensor' "$out/replay.log"
+    notifications=2
+    if [[ $profile == batched ]]; then notifications=1; fi
+    grep -q "Routine updates: 2, notifications: $notifications" "$out/replay.log"
 
     "${compile[@]}" -b nrf52840dk/nrf52840 -d "$BENCH_BUILD_DIR/motion-$poll" \
         "$repo/firmware/app" -- -DEXTRA_DTC_OVERLAY_FILE=bench-virtual.overlay \
@@ -45,11 +51,11 @@ for poll in n y; do
 done
 
 for retain in n y; do
-    for hold_ms in 0 500; do
-        "${compile[@]}" -b nrf52840dk/nrf52840 -d "$BENCH_BUILD_DIR/display-$retain-$hold_ms" \
+    for profile in immediate batched; do
+        "${compile[@]}" -b nrf52840dk/nrf52840 -d "$BENCH_BUILD_DIR/display-$retain-$profile" \
             "$repo/firmware/app" -- -DEXTRA_DTC_OVERLAY_FILE=rq4-virtual.overlay \
             -DCONFIG_POCKETPET_PANEL=y "-DCONFIG_POCKETPET_DISPLAY_RETAIN=$retain" \
-            "-DCONFIG_POCKETPET_SYNC_MAX_HOLD_MS=$hold_ms" "$strict"
+            "-DEXTRA_CONF_FILE=$repo/firmware/app/rq4-$profile.conf" "$strict"
     done
 done
 

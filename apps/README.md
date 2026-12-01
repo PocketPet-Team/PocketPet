@@ -56,7 +56,7 @@ swift test --disable-xctest -Xswiftc -plugin-path \
 
 ## Live bench session
 
-Open **Live bench session**, choose **Start scanning**, and select the intended tag. The scanner filters by the PocketPet service UUID. After each connection it discovers characteristics, subscribes to State and enables Find and the optional RQ2 read as each becomes available. After link loss it requests reconnection to the same peripheral. The app declares the Bluetooth central background mode.
+Open **Live bench session**, choose **Start scanning**, and select the intended tag. The scanner filters by the PocketPet service UUID. After each connection it discovers characteristics, subscribes to State and enables Find and the optional RQ2 read. After losing an established link it retries that tag with delays from one to 30 seconds following failed attempts. Ending the session cancels retries. The app declares the Bluetooth central background mode.
 
 Set the distance and placement before a Find request. The phone log distinguishes the request from the GATT write acknowledgement. Use synchronized video or a calibrated marker for physical motor onset. Use **Read link parameters** before and after a quiet RQ2 window. Foreground departure and return buttons timestamp operator marks. Use an external synchronized reference for physical departure and return during locked-phone trials.
 

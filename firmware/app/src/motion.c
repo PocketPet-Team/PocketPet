@@ -45,6 +45,8 @@ static struct bma400_dev sensor = {
 
 #ifdef CONFIG_POCKETPET_MOTION_CAPTURE
 static struct k_spinlock capture_lock;
+/* Both items use the same workqueue, so access to the sensor stays serialized. */
+static struct k_work capture_work;
 static int64_t origin;
 static uint32_t timestamps[CONFIG_POCKETPET_WAKE_CAPACITY];
 static size_t count;
@@ -53,17 +55,14 @@ static bool recording;
 static bool dumping;
 static bool sample_failed;
 
-static void record_wake(int64_t now)
+/* Caller holds capture_lock. */
+static void record_wake_locked(int64_t now)
 {
-    k_spinlock_key_t key = k_spin_lock(&capture_lock);
-    if (recording) {
-        if (count == ARRAY_SIZE(timestamps) || now - origin > UINT32_MAX) {
-            overflow = true;
-        } else if (now >= origin) {
-            timestamps[count++] = (uint32_t)(now - origin);
-        }
+    if (count == ARRAY_SIZE(timestamps) || now - origin > UINT32_MAX) {
+        overflow = true;
+    } else if (now >= origin) {
+        timestamps[count++] = (uint32_t)(now - origin);
     }
-    k_spin_unlock(&capture_lock, key);
 }
 
 static int capture_begin(const struct shell *sh, size_t argc, char **argv)
@@ -99,6 +98,10 @@ static int capture_end(const struct shell *sh, size_t argc, char **argv)
     /* Timestamps are quantized down to ms. Include the final timestamp bin. */
     int64_t duration = k_uptime_get() - origin + 1;
     k_spin_unlock(&capture_lock, key);
+    /* Submissions after the boundary use the background item. An in-flight
+     * read still reports errors to the capture that scheduled it. */
+    struct k_work_sync sync;
+    k_work_flush(&capture_work, &sync);
     shell_print(sh, "Duration %lld ms, overflow %u, sample error %u", duration,
                 (unsigned)overflow, (unsigned)sample_failed);
     shell_print(sh, "time_ms");
@@ -113,8 +116,6 @@ static int capture_end(const struct shell *sh, size_t argc, char **argv)
 }
 SHELL_CMD_REGISTER(wake_begin, NULL, "Start a new RAM capture", capture_begin);
 SHELL_CMD_REGISTER(wake_end, NULL, "Stop and dump the interrupt CSV", capture_end);
-#else
-#define record_wake(now) ((void)0)
 #endif
 
 static void sample(struct k_work *item)
@@ -126,7 +127,7 @@ static void sample(struct k_work *item)
         bma400_get_accel_data(BMA400_DATA_ONLY, &xyz, &sensor) != BMA400_OK) {
 #ifdef CONFIG_POCKETPET_MOTION_CAPTURE
         k_spinlock_key_t key = k_spin_lock(&capture_lock);
-        if (recording) {
+        if (item == &capture_work) {
             sample_failed = true;
         }
         k_spin_unlock(&capture_lock, key);
@@ -134,15 +135,37 @@ static void sample(struct k_work *item)
         LOG_ERR("Motion sample failed; repeat this run");
         return;
     }
-    if (IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL) && (status & BMA400_ASSERTED_GEN1_INT)) {
-        record_wake(k_uptime_get());
+#ifdef CONFIG_POCKETPET_MOTION_CAPTURE
+    if (item == &capture_work && IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL) &&
+        (status & BMA400_ASSERTED_GEN1_INT)) {
+        k_spinlock_key_t key = k_spin_lock(&capture_lock);
+        if (recording) {
+            record_wake_locked(k_uptime_get());
+        }
+        k_spin_unlock(&capture_lock, key);
     }
+#endif
+}
+
+static void request_sample(bool interrupt)
+{
+#ifdef CONFIG_POCKETPET_MOTION_CAPTURE
+    k_spinlock_key_t key = k_spin_lock(&capture_lock);
+    if (recording && interrupt) {
+        record_wake_locked(k_uptime_get());
+    }
+    k_work_submit(recording ? &capture_work : &work);
+    k_spin_unlock(&capture_lock, key);
+#else
+    ARG_UNUSED(interrupt);
+    k_work_submit(&work);
+#endif
 }
 
 static void polled(struct k_timer *timer)
 {
     ARG_UNUSED(timer);
-    k_work_submit(&work);
+    request_sample(false);
 }
 
 static void interrupted(const struct device *port, struct gpio_callback *cb, gpio_port_pins_t pins)
@@ -150,8 +173,7 @@ static void interrupted(const struct device *port, struct gpio_callback *cb, gpi
     ARG_UNUSED(port);
     ARG_UNUSED(cb);
     ARG_UNUSED(pins);
-    record_wake(k_uptime_get());
-    k_work_submit(&work);
+    request_sample(true);
 }
 
 int motion_init(void)
@@ -160,6 +182,9 @@ int motion_init(void)
         return -ENODEV;
     }
     k_work_init(&work, sample);
+#ifdef CONFIG_POCKETPET_MOTION_CAPTURE
+    k_work_init(&capture_work, sample);
+#endif
     struct bma400_sensor_conf settings[2] = {
         {.type = BMA400_ACCEL},
         {.type = BMA400_GEN1_INT},

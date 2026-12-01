@@ -59,6 +59,13 @@ def test_every_pair_of_every_condition_is_planned_once_with_adjacent_roles(tmp_p
     assert planned == {(c["condition"], f"p{pair:02d}") for c in CONDITIONS for pair in range(1, 5)}
 
 
+def test_condition_names_cannot_collide_after_run_id_normalization(tmp_path):
+    names = [{"condition": s, "workload": "w"} for s in ("Desk", "desk")]
+    path = write_definition(tmp_path, conditions=names)
+    assert cli.main(["prepare", str(path), str(tmp_path / "out")]) == 1
+    assert not (tmp_path / "out").exists()
+
+
 def test_rounds_hold_each_condition_once_and_grouped_keeps_the_listed_order(tmp_path):
     names = [condition["condition"] for condition in CONDITIONS]
 

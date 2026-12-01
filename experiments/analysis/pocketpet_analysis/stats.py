@@ -196,13 +196,17 @@ def line_crossing_ci(
 
 def _studentized_interval(
     values: np.ndarray, resampled: np.ndarray, confidence: float
-) -> list[float]:
+) -> list[float] | None:
     """Bootstrap-t interval for the mean of ``values``; each row of ``resampled`` is one draw.
 
     A percentile interval is too narrow with about ten pairs. Studentizing each draw by
     its own standard error widens it roughly as a t interval would.
     """
     count = values.size
+    # With two distinct pairs every nonconstant resample is a permutation of
+    # the data. Its t statistic cannot estimate either tail of the distribution.
+    if count == 2 and values[0] != values[1]:
+        return None
     return _t_interval(
         values.mean(),
         values.std(ddof=1) / np.sqrt(count),

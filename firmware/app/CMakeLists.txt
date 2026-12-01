@@ -9,6 +9,7 @@ set(POCKETPET_CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 target_include_directories(app PRIVATE ${POCKETPET_CORE_DIR} ${POCKETPET_CORE_DIR}/wire/include)
 target_sources(app PRIVATE
     ${POCKETPET_CORE_DIR}/tag.c
+    ${POCKETPET_CORE_DIR}/tag_queue.c
     ${POCKETPET_CORE_DIR}/wire/wire.c
     src/main.c
     src/pet_service.c

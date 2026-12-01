@@ -1,6 +1,8 @@
 /* Minimal register fixtures for exercising bus traffic. Only chip identity
  * and self-clearing reset bits model device behavior. */
 #include <zephyr/drivers/i2c_emul.h>
+#include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 #include "bma400.h"
 
 #define SENSOR DT_ALIAS(pocketpet_motion)
@@ -8,6 +10,11 @@
 static uint8_t sensor_regs[256] = {[BMA400_REG_CHIP_ID] = BMA400_CHIP_ID};
 static uint8_t motor_regs[256] = {[0] = 0xe0}; /* DRV2605L ID */
 static unsigned samples;
+static atomic_t fail_sample;
+static K_SEM_DEFINE(sample_started, 0, 1);
+
+void fixture_fail_next_sample(void) { atomic_set(&fail_sample, 1); }
+int fixture_wait_for_sample(void) { return k_sem_take(&sample_started, K_SECONDS(1)); }
 
 static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int addr)
 {
@@ -17,6 +24,11 @@ static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int 
     }
     uint8_t *regs = target->data;
     uint8_t reg = msgs[0].buf[0];
+    if (regs == sensor_regs && reg == BMA400_REG_INT_STAT0 && atomic_cas(&fail_sample, 1, 0)) {
+        k_sem_give(&sample_started);
+        k_msleep(25);
+        return -EIO;
+    }
     for (int i = 0; i < n; ++i) {
         unsigned int first = i == 0 ? 1U : 0U;
         for (unsigned int j = first; j < msgs[i].len; ++j, ++reg) {

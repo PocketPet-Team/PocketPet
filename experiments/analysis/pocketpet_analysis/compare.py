@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from pocketpet_analysis.manifest import PAIRING_FIELDS
 from pocketpet_analysis.stats import DEFAULT_RESAMPLES, paired_difference_ci
+from pocketpet_analysis.trace import number
 
 # A pair must share these, because a difference in any of them is a competing explanation
 # for a charge difference. ``board_id`` is checked too when a manifest records it.
@@ -125,10 +127,20 @@ def _require_matched(pair_id: str, baseline: dict[str, Any], candidate: dict[str
     for section, field in (("rq3", "timeout_ms"), ("rq4", "freshness_limit_ms")):
         if baseline.get(section, {}).get(field) != candidate.get(section, {}).get(field):
             mismatched.append(field)
-    if len(baseline.get("rq3", {}).get("trials", [])) != len(
-        candidate.get("rq3", {}).get("trials", [])
+    base_rq3, cand_rq3 = baseline.get("rq3", {}), candidate.get("rq3", {})
+    base_trials, cand_trials = base_rq3.get("trials", []), cand_rq3.get("trials", [])
+    tolerance = number(base_rq3.get("apart_tolerance_ms", 0), "apart_tolerance_ms")
+    if tolerance < 0 or tolerance != number(
+        cand_rq3.get("apart_tolerance_ms", 0), "apart_tolerance_ms"
     ):
+        mismatched.append("apart_tolerance_ms")
+    elif len(base_trials) != len(cand_trials):
         mismatched.append("number of separations")
+    elif any(
+        not math.isclose(a["apart_ms"], b["apart_ms"], rel_tol=0, abs_tol=tolerance)
+        for a, b in zip(base_trials, cand_trials, strict=True)
+    ):
+        mismatched.append("separation durations (apart_ms)")
     if baseline.get("rq4", {}).get("updates") != candidate.get("rq4", {}).get("updates"):
         mismatched.append("number of due updates")
     if mismatched:

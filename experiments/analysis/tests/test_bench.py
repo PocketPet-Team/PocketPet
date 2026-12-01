@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from pocketpet_analysis import cli
+from pocketpet_analysis.compare import matched_pairs
 from pocketpet_analysis.stats import paired_difference_ci
 
 
@@ -279,3 +280,21 @@ def test_reconnection_ignores_uncertain_unrelated_event_and_checks_controls(benc
     }
     with pytest.raises(ValueError, match="not matched on .*tx_power_dbm"):
         cli.compare_runs([baseline, candidate], metric="rq3.apart_charge_uc", seed=0)
+
+
+def test_each_separation_must_match_within_the_frozen_tolerance(bench):
+    root, raw = bench
+    raw.update(
+        rq="RQ3", condition="return", workload="w", pair_id="p1", role="baseline", variant="a"
+    )
+    raw["observations"]["rq3"]["apart_tolerance_ms"] = 1
+    baseline = cli.summarize(save(root / "base.json", raw))
+    cand = raw["observations"]["rq3"]["trials"]
+    cand[0]["depart_ms"] -= 2
+    raw.update(role="candidate", variant="b", run_id="candidate")
+    candidate = cli.summarize(save(root / "candidate.json", raw))
+    with pytest.raises(ValueError, match="apart_ms"):
+        cli.compare_runs([baseline, candidate], metric="rq3.apart_charge_uc", seed=0)
+    cand[0]["depart_ms"] += 1
+    candidate = cli.summarize(save(root / "candidate.json", raw))
+    assert len(matched_pairs([baseline, candidate])["RQ3", "return"]) == 1

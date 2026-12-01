@@ -37,6 +37,24 @@ def test_summary_recovers_the_synthetic_model(summaries):
     assert both["incremental_charge_uc"] == pytest.approx(sum(EVENT_UA.values()) * 0.04, rel=0.01)
 
 
+def test_batch_summary_checks_names_and_targets_before_writing(tmp_path):
+    a, b = write_synthetic_pairs(tmp_path, pairs=1, seed=0, duration_s=1)
+    first, second = (json.loads(p.read_text()) for p in (a, b))
+    directory = tmp_path / "out"
+    args = ["summarize", str(a), str(b), "--output-dir", str(directory)]
+    for name in ("sub/run", r"sub\run", first["run_id"].upper()):
+        b.write_text(json.dumps(second | {"run_id": name}))
+        assert cli.main(args) == 1
+        assert not directory.exists()
+    b.write_text(json.dumps(second))
+    directory.mkdir()
+    target = directory / f"{second['run_id']}.summary.json"
+    target.symlink_to(tmp_path / "unused.json")
+    assert cli.main(args) == 1
+    assert list(directory.iterdir()) == [target]
+    assert not target.exists()
+
+
 def test_compare_finds_the_advertising_saving(summaries):
     [comparison] = compare_runs(summaries, seed=0)
 

@@ -11,6 +11,7 @@ public struct LinkParameters: Codable, Equatable {
   public let latency: UInt16
   public let timeoutUnits: UInt16
   public let updateCount: UInt32
+  public let observedLFClock: String?
 
   public var requestedUs: UInt32 { UInt32(requestedUnits) * 1250 }
   public var timeoutMs: UInt32 { UInt32(timeoutUnits) * 10 }
@@ -37,7 +38,21 @@ public enum PocketPetWire {
   }
 
   public static func parameters(_ bytes: [UInt8]) throws -> LinkParameters {
-    try check(bytes, length: 16)
+    guard let version = bytes.first else { throw PacketError.length }
+    let clock: String?
+    switch version {
+    case 1:
+      guard bytes.count == 16 else { throw PacketError.length }
+      clock = nil
+    case 2:
+      guard bytes.count == 17 else { throw PacketError.length }
+      let sources = ["not running", "crystal", "RC", "synthesized", "unknown"]
+      let index = Int(bytes[16])
+      guard sources.indices.contains(index) else { throw PacketError.value }
+      clock = sources[index]
+    default:
+      throw PacketError.version
+    }
     func u16(_ i: Int) -> UInt16 {
       UInt16(bytes[i]) | UInt16(bytes[i + 1]) << 8
     }
@@ -47,6 +62,6 @@ public enum PocketPetWire {
     return LinkParameters(
       configuredTxDBm: Int8(bitPattern: bytes[1]),
       requestedUnits: u16(2), activeUs: u32(4), latency: u16(8),
-      timeoutUnits: u16(10), updateCount: u32(12))
+      timeoutUnits: u16(10), updateCount: u32(12), observedLFClock: clock)
   }
 }

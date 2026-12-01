@@ -29,7 +29,7 @@ target_link_libraries(marker_map PRIVATE marker)
 add_executable(sync_replay sync_replay.c)
 target_link_libraries(sync_replay PRIVATE sync_policy)
 
-add_executable(tag_replay tag_replay.c ../core/tag.c)
+add_executable(tag_replay tag_replay.c ../core/tag.c ../core/tag_queue.c)
 target_link_libraries(tag_replay PRIVATE pet_state adv_policy sync_policy)
 
 include(CTest)

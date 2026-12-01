@@ -72,7 +72,7 @@ jobs:
               if [[ $clock == rc ]]; then config+=";clock-rc.conf"; fi
               out="build/rq2-$clock-$interval"
               west build -b "$BOARD" -d "$out" pocketpet/firmware/app -- \
-                "-DEXTRA_CONF_FILE=$config" -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+                "-DEXTRA_CONF_FILE=$config" -DCONFIG_LOG=n -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
               grep -x 'CONFIG_POCKETPET_RQ2=y' "$out/app/zephyr/.config"
               expected=24
               if [[ $interval == long ]]; then expected=96; fi

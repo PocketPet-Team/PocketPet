@@ -16,6 +16,12 @@
      "fields":{"configuredTxDBm":0,"requestedUnits":96,"activeUs":120000,"latency":0,"timeoutUnits":200,"updateCount":4294967295}},
     {"bytes":[], "error":"length"},
     {"bytes":[1,0,96,0,192,212,1,0,0,0,200,0,0,0,0], "error":"length"},
-    {"bytes":[2,0,96,0,192,212,1,0,0,0,200,0,0,0,0,0], "error":"version"}
+    {"bytes":[2,0,96,0,192,212,1,0,0,0,200,0,0,0,0,0], "error":"length"},
+    {"bytes":[3,0,96,0,192,212,1,0,0,0,200,0,0,0,0,0], "error":"version"},
+    {"bytes":[2,0,96,0,192,212,1,0,0,0,200,0,0,0,0,0,255], "error":"value"},
+    {"bytes":[2,0,96,0,192,212,1,0,0,0,200,0,0,0,0,0,2],
+     "fields":{"configuredTxDBm":0,"requestedUnits":96,"activeUs":120000,"latency":0,"timeoutUnits":200,"updateCount":0,"observedLFClock":"RC"}},
+    {"bytes":[2,0,96,0,192,212,1,0,0,0,200,0,0,0,0,0,1],
+     "fields":{"configuredTxDBm":0,"requestedUnits":96,"activeUs":120000,"latency":0,"timeoutUnits":200,"updateCount":0,"observedLFClock":"crystal"}}
   ]
 }

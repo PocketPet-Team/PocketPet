@@ -10,7 +10,7 @@ The optional `observations` object accepts `rq2`, `rq3`, `rq4` and `responses` i
 
 ### RQ2 clock and connection interval
 
-Supply a capture trimmed to the equal-duration charge window. Read the RQ2 characteristic immediately before and after it, using the same uninterrupted connection. Record the running LF clock from the boot log. Insert this object under `observations.rq2` (example values only):
+Supply a capture trimmed to the equal-duration charge window. Read the RQ2 characteristic immediately before and after it on the same connection. Version 2 reports the running LF clock in both packets, including on builds with logging disabled. For a legacy packet, supply the clock observed in the boot log. The following example uses legacy reads.
 
 ```json
 {
@@ -31,7 +31,7 @@ uv run pocketpet-analysis summarize "raw/*.run.json" --output-dir summaries
 uv run pocketpet-analysis clock-savings "summaries/*.summary.json" --seed 1
 ```
 
-The first result for each clock uses short minus long charge, in µC. The interaction uses RC saving minus crystal saving within each four-run block. Its 95% interval resamples whole blocks. Two complete blocks are needed to calculate intervals. Use at least ten for a formal comparison.
+The first result for each clock uses short minus long charge, in µC. The interaction uses RC saving minus crystal saving within each four-run block. Two blocks suffice for a point estimate. With two unequal paired effects, the 95% bootstrap-t interval is null. Use at least ten complete blocks for a formal comparison.
 
 ### RQ3 separation and return
 
@@ -45,7 +45,7 @@ Record when the locked phone leaves and returns to range. The tag may keep its l
 
 Keep before-switch and after-switch returns in separate named conditions. Match the initial advertising interval, clock, TX power, physical board, phone, lock state, feedback and separation schedule for both policies. Freeze `timeout_ms` during the pilot. The per-trial output includes the state at return. The run reports total charge apart, timeout count and mean latency among successful recoveries. A run with no recovery has a null mean latency. Report timeouts alongside any latency comparison.
 
-Record these controls under `metadata` with `board_id`, `initial_adv_interval_units`, `lfclk`, `tx_power_dbm`, `phone_locked`, `command_sequence` and `feedback_settings`. The paired comparison checks supplied control values for equality.
+Record these controls under `metadata` with `board_id`, `initial_adv_interval_units`, `lfclk`, `tx_power_dbm`, `phone_locked`, `command_sequence` and `feedback_settings`. The paired comparison checks each separation duration in recorded order. If the timing reference requires a tolerance, freeze a common nonnegative `observations.rq3.apart_tolerance_ms` before collection. It defaults to zero.
 
 ```sh
 uv run pocketpet-analysis summarize "raw/*.run.json" --output-dir summaries
@@ -140,10 +140,12 @@ uv run pytest -q tests/test_bench.py tests/test_power.py
 The live bench screen writes one JSON object per line in a new file for each session. Identify the PPK2 integration boundaries on the phone's elapsed clock using a shared timing reference. Read parameters once before and once after the window, then extract the observation from the phone log:
 
 ```sh
-uv run pocketpet-analysis phone-window phone.jsonl --start-ms 15000 --end-ms 25000 --lfclk RC --calibration-period-ms 4000 -o rq2.json
+uv run pocketpet-analysis phone-window phone.jsonl --start-ms 15000 --end-ms 25000 --calibration-period-ms 4000 -o rq2.json
 ```
 
-Place the resulting object at `observations.rq2`. A disconnect, service invalidation, changed link epoch, overlapping read or changed parameter count invalidates the window. The tag boot log supplies the observed clock. The firmware configuration supplies the calibration period.
+Place the resulting object at `observations.rq2`. A disconnect, service invalidation, changed link epoch, overlapping parameter read or changed parameter count invalidates the window. Supply the configured calibration period for RC. For legacy firmware, add `--lfclk RC` or `--lfclk crystal` from an independent boot observation. A manual label must agree with any packet clock.
+
+Windows default to quiet. The phone importer rejects Find traffic (including an outstanding write), state notifications and subscription activity in the window. The charge check requires the button, haptic and transfer lines in the marker map and rejects active event samples. For a deliberately active workload, declare it before collection and use `--allow-activity` (`quiet: false` in a manual observation). Compare runs of the same window type. Old summaries with incomplete marker evidence must be regenerated from the capture for quiet comparisons.
 
 ### Timed full-to-cutoff discharge
 

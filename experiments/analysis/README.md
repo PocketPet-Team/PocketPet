@@ -137,9 +137,13 @@ Charge is in microcoulombs (µA·s). `charge_mah` divides by 3.6 × 10⁶.
 
 ## What `compare` computes
 
+Batch `summarize --output-dir` requires distinct, portable output names and refuses to replace existing files. Use a fresh directory for a rerun or select a single output explicitly with `-o`. Run plans also require condition names to remain distinct when lowercased.
+
 `compare` groups summaries by `rq` and `condition`, pairs them by `pair_id`, and refuses a pair whose two runs differ in `board_rev`, `board_id`, `supply_v`, `phone_model`, `os_version` or `workload`. It reports the mean within-pair difference (candidate minus baseline) of `--metric`, which defaults to `total.charge_uc`, and the relative change, each with a 95% bootstrap-t interval that resamples whole pairs.
 
 The output carries `board_revs` and both sets of firmware SHAs. `phase` is `formal-frozen` only when every run is, and `meets_min_pairs` is true from 10 pairs up.
+
+For two pairs with different observed effects, the point estimate remains available and the bootstrap-t interval is null. Every resample with nonzero spread contains both original observations.
 
 The interval is studentized because the percentile bootstrap is too narrow at this sample size. In a simulation with normal differences and 10 pairs (4000 trials), the percentile interval covered the true mean 90.7% of the time and the bootstrap-t interval 95.0%. With lognormal differences both fell short, at 81% and 92%, so check the within-pair differences for strong skew before quoting an interval.
 

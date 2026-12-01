@@ -18,7 +18,10 @@ static const struct pet_service_callbacks *service_callbacks;
 static atomic_t stored_mood;
 
 #ifdef CONFIG_POCKETPET_RQ2
+#include "lf_clock.h"
+
 static const struct bt_uuid_128 rq2_uuid = BT_UUID_INIT_128(PET_RQ2_UUID_VAL);
+static const struct bt_uuid_128 rq2_clock_uuid = BT_UUID_INIT_128(PET_RQ2_CLOCK_UUID_VAL);
 static atomic_t param_updates;
 
 void pet_service_note_param_update(void)
@@ -30,7 +33,7 @@ static ssize_t read_rq2(struct bt_conn *conn, const struct bt_gatt_attr *attr, v
                         uint16_t len, uint16_t offset)
 {
     struct bt_conn_info info;
-    uint8_t value[RQ2_BYTES];
+    uint8_t value[RQ2_CLOCK_BYTES];
     if (bt_conn_get_info(conn, &info) != 0) {
         return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
     }
@@ -42,8 +45,12 @@ static ssize_t read_rq2(struct bt_conn *conn, const struct bt_gatt_attr *attr, v
         .timeout_units = info.le.timeout,
         .update_count = (uint32_t)atomic_get(&param_updates),
     };
+    if (bt_uuid_cmp(attr->uuid, &rq2_clock_uuid.uuid) == 0) {
+        wire_rq2_clocked(value, &params, active_lf_clock());
+        return bt_gatt_attr_read(conn, attr, buf, len, offset, value, RQ2_CLOCK_BYTES);
+    }
     wire_rq2(value, &params);
-    return bt_gatt_attr_read(conn, attr, buf, len, offset, value, sizeof(value));
+    return bt_gatt_attr_read(conn, attr, buf, len, offset, value, RQ2_BYTES);
 }
 #endif
 
@@ -109,6 +116,8 @@ BT_GATT_SERVICE_DEFINE(pet_service,
                            BT_GATT_PERM_WRITE, NULL, write_find, NULL),
     IF_ENABLED(CONFIG_POCKETPET_RQ2,
         (BT_GATT_CHARACTERISTIC(&rq2_uuid.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ,
+                                read_rq2, NULL, NULL),
+         BT_GATT_CHARACTERISTIC(&rq2_clock_uuid.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ,
                                 read_rq2, NULL, NULL),))
 );
 

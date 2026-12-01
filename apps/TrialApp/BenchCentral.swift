@@ -10,6 +10,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   private static let state = CBUUID(string: "D0F80002-B8BF-4FA6-A92B-FAD4AB69A07D")
   private static let find = CBUUID(string: "D0F80003-B8BF-4FA6-A92B-FAD4AB69A07D")
   private static let rq2 = CBUUID(string: "D0F80004-B8BF-4FA6-A92B-FAD4AB69A07D")
+  private static let rq2Clock = CBUUID(string: "D0F80005-B8BF-4FA6-A92B-FAD4AB69A07D")
 
   struct Candidate: Identifiable {
     let peripheral: CBPeripheral
@@ -32,6 +33,8 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   private var find: CBCharacteristic?
   private var rq2: CBCharacteristic?
   private var epoch = 0
+  private var reconnect = BenchReconnect()
+  private var retry: DispatchWorkItem?
 
   private var lastLinkLossMs: Int64?
   private var elapsedMs: Int64 {
@@ -66,6 +69,8 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   func stop() {
     guard active else { return }
     active = false
+    cancelRetry()
+    reconnect = BenchReconnect()
     central?.stopScan()
     if let peer { central?.cancelPeripheralConnection(peer) }
     central?.delegate = nil
@@ -99,13 +104,24 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
 
   func connect(_ candidate: Candidate) {
     guard active, central?.state == .poweredOn, peer == nil else { return }
+    requestConnection(candidate.peripheral)
+  }
+
+  private func cancelRetry() {
+    retry?.cancel()
+    retry = nil
+  }
+
+  private func requestConnection(_ peripheral: CBPeripheral) {
+    cancelRetry()
     central?.stopScan()
-    peer = candidate.peripheral
-    candidate.peripheral.delegate = self
+    peer = peripheral
+    peripheral.delegate = self
     candidates.removeAll()
-    status = "Connecting"
-    note("connectionRequested")
-    central?.connect(candidate.peripheral)
+    let retrying = reconnect.establishedID == peripheral.identifier
+    status = retrying ? "Reconnecting" : "Connecting"
+    note(retrying ? "reconnectionRequested" : "connectionRequested")
+    central?.connect(peripheral)
   }
 
   func sendFind(distance: Int, placement: String, scene: String) {
@@ -134,14 +150,16 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   func centralManagerDidUpdateState(_ manager: CBCentralManager) {
     guard active, manager === central else { return }
     if manager.state == .poweredOn {
-      if let peer {
-        status = "Reconnecting"
-        manager.connect(peer)
+      if let id = reconnect.establishedID,
+        let known = manager.retrievePeripherals(withIdentifiers: [id]).first
+      {
+        requestConnection(known)
       } else {
         status = "Scanning"
         manager.scanForPeripherals(withServices: [Self.service])
       }
     } else {
+      cancelRetry()
       resetCharacteristics()
       candidates.removeAll()
       peer?.delegate = nil
@@ -159,11 +177,17 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     guard active, central === self.central, peer == nil,
       !candidates.contains(where: { $0.id == peripheral.identifier })
     else { return }
-    candidates.append(Candidate(peripheral: peripheral, signal: rssi.intValue))
+    switch reconnect.discovery(of: peripheral.identifier) {
+    case .offer: candidates.append(Candidate(peripheral: peripheral, signal: rssi.intValue))
+    case .reconnect: requestConnection(peripheral)
+    case .ignore: break
+    }
   }
 
   func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-    guard active, peripheral === peer else { return }
+    guard active, central === self.central, peripheral === peer else { return }
+    cancelRetry()
+    reconnect.connected(peripheral.identifier)
     epoch += 1
     status = "Discovering service"
     note("connected")
@@ -174,8 +198,24 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     _ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral,
     error: Error?
   ) {
-    guard active, peripheral === peer else { return }
+    guard active, central === self.central, peripheral === peer else { return }
     note("connectionFailed", details: ["code": (error as NSError?)?.code ?? 0])
+    cancelRetry()
+    if let delay = reconnect.retryDelay(for: peripheral.identifier) {
+      status = "Reconnecting"
+      if central.state == .poweredOn {
+        let next = DispatchWorkItem { [weak self, weak central, weak peripheral] in
+          guard let self, self.active, central === self.central, central?.state == .poweredOn,
+            let peripheral, peripheral === self.peer, peripheral.state == .disconnected
+          else { return }
+          self.requestConnection(peripheral)
+        }
+        retry = next
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay), execute: next)
+      }
+      return
+    }
+    peripheral.delegate = nil
     peer = nil
     status = "Scanning"
     if central.state == .poweredOn { central.scanForPeripherals(withServices: [Self.service]) }
@@ -185,12 +225,12 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     _ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
     error: Error?
   ) {
-    guard active, peripheral === peer else { return }
+    guard active, central === self.central, peripheral === peer else { return }
     resetCharacteristics()
     status = "Reconnecting"
     lastLinkLossMs = elapsedMs
     note("disconnected", details: ["code": (error as NSError?)?.code ?? 0])
-    if central.state == .poweredOn { central.connect(peripheral) }
+    if central.state == .poweredOn { requestConnection(peripheral) }
   }
 
   func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
@@ -210,7 +250,8 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       note("serviceDiscoveryFailed")
       return
     }
-    peripheral.discoverCharacteristics([Self.state, Self.find, Self.rq2], for: service)
+    peripheral.discoverCharacteristics(
+      [Self.state, Self.find, Self.rq2Clock, Self.rq2], for: service)
   }
 
   func peripheral(
@@ -225,12 +266,15 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     }
     let chars = service.characteristics ?? []
     find = chars.first { $0.uuid == Self.find && $0.properties.contains(.write) }
-    rq2 = chars.first { $0.uuid == Self.rq2 && $0.properties.contains(.read) }
+    rq2 =
+      chars.first { $0.uuid == Self.rq2Clock && $0.properties.contains(.read) }
+      ?? chars.first { $0.uuid == Self.rq2 && $0.properties.contains(.read) }
     canFind = find != nil
     canReadParameters = rq2 != nil
     status = "Connected"
     if let state = chars.first(where: { $0.uuid == Self.state && $0.properties.contains(.notify) })
     {
+      note("subscriptionRequested")
       peripheral.setNotifyValue(true, for: state)
     } else {
       note("stateUnavailable")

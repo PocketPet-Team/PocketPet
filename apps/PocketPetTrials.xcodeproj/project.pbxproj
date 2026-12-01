@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		FB0000000000000000000003 /* BenchReconnect.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000003 /* BenchReconnect.swift */; };
 		0FE2434D539CBEEE920CEF33 /* TrialApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5841797778433AC23B3086D6 /* TrialApp.swift */; };
 		FB0000000000000000000002 /* BenchScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000002 /* BenchScreen.swift */; };
 		FB0000000000000000000001 /* BenchCentral.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000001 /* BenchCentral.swift */; };
@@ -16,6 +17,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		FC0000000000000000000003 /* BenchReconnect.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BenchReconnect.swift; sourceTree = "<group>"; };
 		190FD997B79448607AB88623 /* Export.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Export.swift; sourceTree = "<group>"; };
 		284A7A038AB1FDB203A8A418 /* PocketPetTrials.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PocketPetTrials.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5841797778433AC23B3086D6 /* TrialApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TrialApp.swift; sourceTree = "<group>"; };
@@ -39,6 +41,7 @@
 		188CD37473ADD2732063E5F8 /* TrialKit */ = {
 			isa = PBXGroup;
 			children = (
+				FC0000000000000000000003 /* BenchReconnect.swift */,
 				190FD997B79448607AB88623 /* Export.swift */,
 				B008AB5841C344A110330C3B /* Trial.swift */,
 				F1B70045110D66F9EE247B1F /* Wire.swift */,
@@ -158,6 +161,7 @@
 				0FE2434D539CBEEE920CEF33 /* TrialApp.swift in Sources */,
 				FB0000000000000000000002 /* BenchScreen.swift in Sources */,
 				FB0000000000000000000001 /* BenchCentral.swift in Sources */,
+				FB0000000000000000000003 /* BenchReconnect.swift in Sources */,
 				F8C5DB4DE003BD8E1F90A2B9 /* Export.swift in Sources */,
 				BC8768E9503FB5E20E85A059 /* Trial.swift in Sources */,
 				3624B8377A2D33A9BBF8FF44 /* Wire.swift in Sources */,

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pocketpet_analysis.output import check_filename
 from pocketpet_analysis.ppk2 import CHANNEL_COUNT
 
 PHASES = ("pilot", "formal-frozen")
@@ -81,6 +82,7 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> RunManifest:
     run_id = raw["run_id"]
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("run_id must be a non-empty string")
+    check_filename(run_id)
 
     pairing = {name: raw[name] for name in PAIRING_FIELDS if name in raw}
     if "role" in pairing and pairing["role"] not in ROLES:

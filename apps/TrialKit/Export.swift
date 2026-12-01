@@ -46,12 +46,14 @@ extension TrialRecorder {
     let log = try JSONSerialization.jsonObject(with: JSONEncoder().encode(events))
     let parameterReads: [[String: Any]] = try events.filter { $0.input == .parameters }.map {
       let value = try PocketPetWire.parameters($0.bytes ?? [])
-      return [
+      var record: [String: Any] = [
         "ms": $0.ms, "configured_tx_dbm": value.configuredTxDBm,
         "requested_interval_us": value.requestedUs, "active_interval_us": value.activeUs,
         "peripheral_latency": value.latency, "supervision_timeout_ms": value.timeoutMs,
         "update_count": value.updateCount,
       ]
+      if let clock = value.observedLFClock { record["observed_lfclk"] = clock }
+      return record
     }
     let run: [String: Any] = [
       "run_id": id, "capture": "synthetic.csv", "sample_period_s": 0.001,

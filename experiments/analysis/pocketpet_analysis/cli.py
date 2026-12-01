@@ -21,6 +21,7 @@ from pocketpet_analysis.breakeven import break_even
 from pocketpet_analysis.compare import compare_runs
 from pocketpet_analysis.manifest import load_manifest
 from pocketpet_analysis.motion import check_replay, score_motion
+from pocketpet_analysis.output import write_new_files
 from pocketpet_analysis.power import check_load, discharge, mixed_day, positive
 from pocketpet_analysis.ppk2 import DEFAULT_CHUNK_ROWS, read_capture
 from pocketpet_analysis.rq2 import check_window, clock_savings, phone_window
@@ -209,7 +210,12 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("log", type=Path)
     command.add_argument("--start-ms", type=int, required=True)
     command.add_argument("--end-ms", type=int, required=True)
-    command.add_argument("--lfclk", choices=("RC", "crystal"), required=True)
+    command.add_argument(
+        "--lfclk", choices=("RC", "crystal"), help="boot observation for legacy firmware"
+    )
+    command.add_argument(
+        "--allow-activity", action="store_true", help="use a predeclared active RQ2 workload"
+    )
     command.add_argument("--calibration-period-ms", type=int)
 
     command = add("clock-savings", "compare short-to-long charge savings on crystal and RC")
@@ -303,12 +309,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             manifests = _expand(args.manifests)
             if args.output_dir is None and len(manifests) > 1:
                 raise ValueError("several manifests need --output-dir")
-            for manifest in manifests:
-                summary = summarize(manifest)
-                output = args.output
-                if args.output_dir is not None:
-                    output = args.output_dir / f"{summary['run_id']}.summary.json"
-                _emit(summary, output)
+            if args.output_dir is None:
+                _emit(summarize(manifests[0]), args.output)
+            else:
+                files = []
+                for manifest in manifests:
+                    summary = summarize(manifest)
+                    content = json.dumps(summary, indent=2, allow_nan=False) + "\n"
+                    files.append((f"{summary['run_id']}.summary.json", content))
+                write_new_files(args.output_dir, files)
         elif args.command == "compare":
             summaries = [_read_json(path) for path in _expand(args.summaries)]
             result = compare_runs(
@@ -318,7 +327,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "phone-window":
             _emit(
                 phone_window(
-                    args.log, args.start_ms, args.end_ms, args.lfclk, args.calibration_period_ms
+                    args.log,
+                    args.start_ms,
+                    args.end_ms,
+                    args.lfclk,
+                    args.calibration_period_ms,
+                    quiet=not args.allow_activity,
                 ),
                 args.output,
             )

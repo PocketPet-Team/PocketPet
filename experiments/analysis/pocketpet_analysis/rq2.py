@@ -17,6 +17,22 @@ FIELDS = {
     "updateCount": (0, 2**32 - 1),
 }
 
+QUIET_MARKERS = {"button", "haptic", "transfer"}
+PHONE_TRAFFIC = {
+    "findRequested",
+    "findWriteAcknowledged",
+    "findWriteFailed",
+    "stateReceived",
+    "invalidState",
+    "stateReadFailed",
+    "subscription",
+    "subscriptionRequested",
+    "parametersRequested",
+    "parametersReceived",
+    "parametersReadFailed",
+    "invalidParameters",
+}
+
 
 def _check_parameters(observation: dict) -> dict:
     for field in ("before", "after"):
@@ -32,7 +48,14 @@ def _check_parameters(observation: dict) -> dict:
         raise ValueError("phone did not accept the requested interval")
     if observation["same_link"] is not True:
         raise ValueError("RQ2 reads must bracket the capture on one uninterrupted link")
-    clock = observation["observed_lfclk"]
+    clock = observation.get("observed_lfclk")
+    if "observedLFClock" in before or "observedLFClock" in after:
+        measured = before.get("observedLFClock")
+        if measured not in ("crystal", "RC") or after.get("observedLFClock") != measured:
+            raise ValueError("runtime LF clock must agree across both reads")
+        if clock is not None and clock != measured:
+            raise ValueError("declared LF clock disagrees with the running firmware")
+        clock = measured
     if clock not in ("crystal", "RC"):
         raise ValueError("supply the observed LF clock from the running firmware")
     calibration = observation.get("calibration_period_ms")
@@ -47,7 +70,9 @@ def _check_parameters(observation: dict) -> dict:
     }
 
 
-def check_window(observation: dict, summary: dict) -> dict:
+def _check_capture(summary: dict, quiet: bool) -> None:
+    if type(quiet) is not bool:
+        raise ValueError("RQ2 quiet must be a boolean")
     if [row["state"] for row in summary["states"]] != ["connected"] or any(
         summary["capture"][key]
         for key in (
@@ -58,7 +83,17 @@ def check_window(observation: dict, summary: dict) -> dict:
         )
     ):
         raise ValueError("RQ2 needs a continuous connected capture with resolved markers")
-    return _check_parameters(observation)
+    if quiet:
+        if not QUIET_MARKERS.issubset(summary["event_counts"]):
+            raise ValueError("quiet RQ2 windows need the button, haptic and transfer markers")
+        if summary["events"]:
+            raise ValueError("event marker active during a quiet RQ2 window")
+
+
+def check_window(observation: dict, summary: dict) -> dict:
+    quiet = observation.get("quiet", True)
+    _check_capture(summary, quiet)
+    return _check_parameters(observation) | {"quiet": quiet}
 
 
 def clock_savings(runs: list[dict], seed: int, resamples: int) -> dict:
@@ -73,6 +108,8 @@ def clock_savings(runs: list[dict], seed: int, resamples: int) -> dict:
             raise ValueError("supply distinct RQ2 runs")
         ids.add(run["run_id"])
         window, meta = run["rq2"], run["metadata"]
+        quiet = window.get("quiet", True)
+        _check_capture(run, quiet)
         params = window["parameters"]
         fixed = (
             "board_rev",
@@ -92,6 +129,7 @@ def clock_savings(runs: list[dict], seed: int, resamples: int) -> dict:
             (
                 *(meta[k] for k in fixed),
                 run["workload"],
+                quiet,
                 params["configuredTxDBm"],
                 params["latency"],
                 params["timeoutUnits"],
@@ -144,7 +182,7 @@ def clock_savings(runs: list[dict], seed: int, resamples: int) -> dict:
     }
 
 
-def phone_window(path, start_ms, end_ms, clock, calibration):
+def phone_window(path, start_ms, end_ms, clock, calibration, *, quiet=True):
     """Select successful reads bracketing the charge window on the phone's clock."""
     if not 0 <= start_ms < end_ms:
         raise ValueError("supply an increasing charge window on the phone clock")
@@ -210,6 +248,27 @@ def phone_window(path, start_ms, end_ms, clock, calibration):
         for r in rows[first + 1 : request]
     ):
         raise ValueError("parameter read overlaps the integration window")
+    if quiet:
+        # A Find can span the entire window without either endpoint inside it.
+        pending = set()
+        for row in rows:
+            if row["phone_ms"] > end_ms:
+                break
+            event = row["event"]
+            if row["phone_ms"] >= start_ms and (pending or event in PHONE_TRAFFIC):
+                raise ValueError("phone traffic overlaps the quiet RQ2 window")
+            if event == "findRequested":
+                pending.add("find")
+            elif event in ("findWriteAcknowledged", "findWriteFailed"):
+                pending.discard("find")
+            elif event == "subscriptionRequested":
+                pending.add("subscription")
+            elif event == "subscription":
+                pending.discard("subscription")
+            elif event in ("disconnected", "bluetoothState", "serviceInvalidated"):
+                pending.clear()
+        if pending:
+            raise ValueError("a GATT operation is still pending during the quiet RQ2 window")
     observation = {
         "before": rows[first]["details"]["parameters"],
         "after": rows[subsequent]["details"]["parameters"],
@@ -218,5 +277,7 @@ def phone_window(path, start_ms, end_ms, clock, calibration):
     }
     if calibration is not None:
         observation["calibration_period_ms"] = calibration
-    _check_parameters(observation)
+    observation["observed_lfclk"] = _check_parameters(observation)["observed_lfclk"]
+    if not quiet:
+        observation["quiet"] = False
     return observation
