@@ -15,16 +15,22 @@ config POCKETPET_ADV_FAST_INTERVAL
 	range 32 16384
 	default 160
 	help
-	  Interval used right after the link is lost. 160 units is 100 ms.
+	  Initial interval for both advertising policies. 160 units is 100 ms.
+
+config POCKETPET_ADV_FIXED_RATE
+	bool "Keep advertising at the initial interval"
+	help
+	  Select the RQ3 fixed-rate baseline. Advertising uses the fast
+	  interval for the entire separation and does not arm the switch timer.
 
 config POCKETPET_ADV_SLOW_INTERVAL
-	int "Slow advertising interval (0.625 ms units)"
+	int "Slow advertising interval (0.625 ms units)" if !POCKETPET_ADV_FIXED_RATE
 	range 32 16384
+	default POCKETPET_ADV_FAST_INTERVAL if POCKETPET_ADV_FIXED_RATE
 	default 1600
 	help
-	  Interval used after the fast period. Set it equal to
-	  POCKETPET_ADV_FAST_INTERVAL for the fixed-rate baseline. 1600 units
-	  is 1 s.
+	  Interval used after the fast period when fixed-rate advertising is
+	  disabled. 1600 units is 1 s.
 
 config POCKETPET_ADV_FAST_DURATION_MS
 	int "Time at the fast interval before switching (ms)"
@@ -47,6 +53,72 @@ config POCKETPET_SYNC_MAX_HOLD_MS
 	  baseline for RQ4. A larger value holds an update for up to that long
 	  so later updates, or a Find exchange, share its transfer. RQ4 sets
 	  the freshness limit this value must respect.
+
+config POCKETPET_PANEL
+	bool "Render bench frames on the pocketpet-panel devicetree alias"
+	select DISPLAY
+	help
+	  Updates on boot, button and routine state ticks. Supply a byte-aligned
+	  monochrome panel with driver-managed VCOM in the board overlay.
+
+config POCKETPET_DISPLAY_RETAIN
+	bool "Retain an unchanged frame at routine ticks"
+	depends on POCKETPET_PANEL
+	help
+	  Skip writes only when the last successful frame already shows the
+	  desired image. Leave disabled for the matched redraw baseline.
+
+config POCKETPET_MOTION
+	bool "Enable BMA400 acquisition through the pocketpet-motion alias"
+	select I2C
+
+if POCKETPET_MOTION
+
+config POCKETPET_MOTION_POLL
+	bool "Poll BMA400 status and acceleration instead of waiting for the wake input"
+
+config POCKETPET_MOTION_POLL_MS
+	int "Polling period in milliseconds"
+	range 1 60000
+	default 100
+
+config POCKETPET_MOTION_THRESHOLD
+	int "Generic interrupt threshold in BMA400 register units"
+	range 1 255
+	default 10
+
+config POCKETPET_MOTION_DURATION
+	int "Generic interrupt duration in filter samples"
+	range 1 65535
+	default 1
+
+config POCKETPET_MOTION_CAPTURE
+	bool "Collect wake times in RAM for post-run serial export"
+	depends on SHELL
+
+config POCKETPET_WAKE_CAPACITY
+	int "Maximum retained wake timestamps"
+	depends on POCKETPET_MOTION_CAPTURE
+	range 1 4096
+	default 512
+
+endif
+
+config POCKETPET_MOTOR
+	bool "Play Find feedback on a DRV2605 ERM actuator"
+	select I2C
+	select HAPTICS
+
+if POCKETPET_MOTOR
+config POCKETPET_ERM_LIBRARY
+	int "ERM waveform library"
+	range 1 5
+	default 1
+config POCKETPET_ERM_EFFECT
+	int "ROM effect index"
+	range 1 123
+	default 1
+endif
 
 config POCKETPET_FIND_INDICATION_MS
 	int "Find indication length (ms)"

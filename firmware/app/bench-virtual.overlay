@@ -1,0 +1,40 @@
+/* Build fixture. Peripheral and GPIO addresses belong to emulated controllers. */
+#include <zephyr/dt-bindings/gpio/gpio.h>
+/ {
+    aliases {
+        pocketpet-motion = &bench_motion;
+        pocketpet-wake = &bench_wake;
+        pocketpet-motor = &bench_motor;
+    };
+
+    bench_i2c: i2c-emulator@7f000000 {
+        reg = <0x7f000000 0x1000>;
+        compatible = "zephyr,i2c-emul-controller";
+        #address-cells = <1>;
+        #size-cells = <0>;
+        clock-frequency = <100000>;
+        bench_motion: accelerometer@14 {
+            reg = <0x14>;
+        };
+        bench_motor: haptics@5a {
+            compatible = "ti,drv2605";
+            reg = <0x5a>;
+            actuator-mode = "ERM";
+            vib-rated-mv = <1000>;
+            vib-overdrive-mv = <1000>;
+        };
+    };
+
+    bench_gpio: gpio-emulator {
+        compatible = "zephyr,gpio-emul";
+        gpio-controller;
+        #gpio-cells = <2>;
+        ngpios = <2>;
+        rising-edge;
+        falling-edge;
+    };
+    test-inputs {
+        compatible = "gpio-keys";
+        bench_wake: wake { gpios = <&bench_gpio 0 GPIO_ACTIVE_HIGH>; };
+    };
+};

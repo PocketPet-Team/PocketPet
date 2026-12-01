@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 from pocketpet_analysis.manifest import PAIRING_FIELDS
 from pocketpet_analysis.stats import DEFAULT_RESAMPLES, paired_difference_ci
+from pocketpet_analysis.trace import number
 
 # A pair must share these, because a difference in any of them is a competing explanation
 # for a charge difference. ``board_id`` is checked too when a manifest records it.
@@ -88,6 +90,9 @@ def _compare_condition(
         candidates.append(candidate)
 
     runs = baselines + candidates
+    tolerances = {r["rq3"].get("apart_tolerance_ms", 0) for r in runs if "rq3" in r}
+    if len(tolerances) > 1:
+        raise ValueError(f"{condition!r} mixes several frozen separation tolerances")
     result = paired_difference_ci(
         [_metric(run, metric) for run in baselines],
         [_metric(run, metric) for run in candidates],
@@ -110,6 +115,16 @@ def _compare_condition(
     }
 
 
+def _apart_ms(trial: dict) -> Decimal:
+    # Summaries retain both original decimal timestamps, including older
+    # summaries whose stored duration contains binary subtraction roundoff.
+    if "depart_ms" not in trial and "return_ms" not in trial:
+        return Decimal(str(number(trial["apart_ms"], "apart_ms")))
+    start = Decimal(str(number(trial["depart_ms"], "depart_ms")))
+    end = Decimal(str(number(trial["return_ms"], "return_ms")))
+    return end - start
+
+
 def _require_matched(pair_id: str, baseline: dict[str, Any], candidate: dict[str, Any]) -> None:
     mismatched = [
         name
@@ -125,10 +140,20 @@ def _require_matched(pair_id: str, baseline: dict[str, Any], candidate: dict[str
     for section, field in (("rq3", "timeout_ms"), ("rq4", "freshness_limit_ms")):
         if baseline.get(section, {}).get(field) != candidate.get(section, {}).get(field):
             mismatched.append(field)
-    if len(baseline.get("rq3", {}).get("trials", [])) != len(
-        candidate.get("rq3", {}).get("trials", [])
+    base_rq3, cand_rq3 = baseline.get("rq3", {}), candidate.get("rq3", {})
+    base_trials, cand_trials = base_rq3.get("trials", []), cand_rq3.get("trials", [])
+    tolerance = number(base_rq3.get("apart_tolerance_ms", 0), "apart_tolerance_ms")
+    if tolerance < 0 or tolerance != number(
+        cand_rq3.get("apart_tolerance_ms", 0), "apart_tolerance_ms"
     ):
+        mismatched.append("apart_tolerance_ms")
+    elif len(base_trials) != len(cand_trials):
         mismatched.append("number of separations")
+    elif any(
+        abs(_apart_ms(a) - _apart_ms(b)) > Decimal(str(tolerance))
+        for a, b in zip(base_trials, cand_trials, strict=True)
+    ):
+        mismatched.append("separation durations (apart_ms)")
     if baseline.get("rq4", {}).get("updates") != candidate.get("rq4", {}).get("updates"):
         mismatched.append("number of due updates")
     if mismatched:

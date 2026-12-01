@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pocketpet_analysis.output import check_filename
 from pocketpet_analysis.ppk2 import CHANNEL_COUNT
 
 PHASES = ("pilot", "formal-frozen")
@@ -81,6 +82,7 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> RunManifest:
     run_id = raw["run_id"]
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("run_id must be a non-empty string")
+    check_filename(run_id)
 
     pairing = {name: raw[name] for name in PAIRING_FIELDS if name in raw}
     if "role" in pairing and pairing["role"] not in ROLES:
@@ -91,8 +93,8 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> RunManifest:
         raise ValueError("sample_period_s must be a positive number")
 
     observations = raw.get("observations", {})
-    if not isinstance(observations, dict) or set(observations) - {"rq3", "rq4", "responses"}:
-        raise ValueError("observations must be an object with rq3, rq4 or responses sections")
+    if not isinstance(observations, dict) or set(observations) - {"rq2", "rq3", "rq4", "responses"}:
+        raise ValueError("observations must be an object with rq2, rq3, rq4 or responses sections")
     if any(not isinstance(section, dict) for section in observations.values()):
         raise ValueError("each observations section must be an object")
     return RunManifest(

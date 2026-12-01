@@ -4,6 +4,21 @@ import Testing
 @testable import TrialKit
 
 struct RecorderTests {
+  @Test func retryOnlyTheEstablishedTag() {
+    let target = UUID()
+    let other = UUID()
+    var policy = BenchReconnect()
+    #expect(policy.discovery(of: target) == .offer)
+    #expect(policy.retryDelay(for: target) == nil)
+    policy.connected(target)
+    #expect(policy.discovery(of: other) == .ignore)
+    #expect(policy.discovery(of: target) == .reconnect)
+    #expect(policy.retryDelay(for: other) == nil)
+    #expect((0..<7).compactMap { _ in policy.retryDelay(for: target) } == [1, 2, 4, 8, 16, 30, 30])
+    policy.connected(target)
+    #expect(policy.retryDelay(for: target) == 1)
+  }
+
   @Test(arguments: Scenario.allCases)
   func completeReplay(_ scenario: Scenario) throws {
     var recorder = TrialRecorder()

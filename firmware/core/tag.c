@@ -25,6 +25,10 @@ struct tag_actions tag_dispatch(struct tag *tag, enum tag_event event,
         pet_step(&tag->pet, PET_EVENT_LINK_CONNECTED, now_ms, &actions.feedback);
         adv_policy_step(&tag->advertising, ADV_EVENT_LINK_CONNECTED, now_ms, &actions.advertising);
         break;
+    case TAG_DISCONNECTED_PENDING:
+        /* A notification still in flight may have been discarded by the stack. */
+        tag->pet.routine_sync_pending = true;
+        /* fall through */
     case TAG_DISCONNECTED:
         pet_step(&tag->pet, PET_EVENT_LINK_DISCONNECTED, now_ms, &actions.feedback);
         sync_policy_step(&tag->sync, SYNC_EVENT_LINK_LOST, now_ms, &actions.sync);

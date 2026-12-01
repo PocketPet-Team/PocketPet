@@ -1,0 +1,96 @@
+#include <zephyr/drivers/gpio/gpio_emul.h>
+#include <zephyr/kernel.h>
+#include <zephyr/shell/shell.h>
+#include <zephyr/shell/shell_dummy.h>
+#include <string.h>
+#include <zephyr/sys/printk.h>
+#include "bench_peripherals.h"
+#include "tag.h"
+
+void fixture_motion_event(void);
+void fixture_fail_next_sample(void);
+int fixture_wait_for_sample(void);
+unsigned fixture_samples(void);
+bool fixture_sensor_active(void);
+bool fixture_playing(void);
+bool fixture_check_panel(void);
+
+#define CHECK(expr) do { if (!(expr)) { printk("FAIL: %s\n", #expr); return 1; } } while (0)
+
+static int check_routine_transfers(void)
+{
+    struct tag tag;
+    const struct adv_policy_config adv = {32, 1600, 100};
+    const struct sync_policy_config sync = {CONFIG_POCKETPET_SYNC_MAX_HOLD_MS};
+    const uint64_t period = CONFIG_POCKETPET_ROUTINE_SYNC_PERIOD_S * 1000ULL;
+    CHECK(tag_init(&tag, &adv, &sync, 0));
+    tag_dispatch(&tag, TAG_CONNECTED, 0, false);
+    tag_dispatch(&tag, TAG_SUBSCRIBED, 0, true);
+    struct tag_actions first = tag_dispatch(&tag, TAG_UPDATE_DUE, period, true);
+    if (sync.max_hold_ms == 0) {
+        CHECK(first.send_state);
+        CHECK(tag_dispatch(&tag, TAG_UPDATE_DUE, 2 * period, true).send_state);
+        printk("Routine updates: 2, notifications: 2\n");
+    } else {
+        CHECK(!first.send_state && first.sync.arm_hold_timer);
+        CHECK(first.sync.hold_deadline_ms > 2 * period);
+        CHECK(!tag_dispatch(&tag, TAG_UPDATE_DUE, 2 * period, true).send_state);
+        struct tag_actions flush = tag_dispatch(&tag, TAG_HOLD_TIMER, first.sync.hold_deadline_ms, true);
+        CHECK(flush.send_state && flush.sync.flushed_updates == 2);
+        printk("Routine updates: 2, notifications: 1\n");
+    }
+    return 0;
+}
+
+int main(void)
+{
+    CHECK(motion_init() == 0 && fixture_sensor_active());
+    const struct gpio_dt_spec input = GPIO_DT_SPEC_GET(DT_ALIAS(pocketpet_wake), gpios);
+    if (!IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL)) {
+        k_msleep(2 * CONFIG_POCKETPET_MOTION_POLL_MS);
+        CHECK(fixture_samples() == 0);
+        CHECK(gpio_emul_input_set_dt(&input, 1) == 0);
+    }
+    k_msleep(2 * CONFIG_POCKETPET_MOTION_POLL_MS + 1);
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL)) {
+        CHECK(fixture_samples() >= 2);
+    } else {
+        CHECK(fixture_samples() == 1);
+    }
+    const struct shell *shell = shell_backend_dummy_get_ptr();
+    for (int attempts = 1; attempts <= 3; attempts += 2) {
+        CHECK(shell_execute_cmd(shell, "wake_begin") == 0);
+        CHECK(shell_execute_cmd(shell, "wake_begin") == -EBUSY);
+        for (int i = 0; i < attempts; ++i) {
+            fixture_motion_event();
+            if (!IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL)) {
+                CHECK(gpio_emul_input_set_dt(&input, 0) == 0);
+                CHECK(gpio_emul_input_set_dt(&input, 1) == 0);
+            }
+            k_msleep(CONFIG_POCKETPET_MOTION_POLL_MS + 1);
+        }
+        int expected = attempts > CONFIG_POCKETPET_WAKE_CAPACITY ? -ENOSPC : 0;
+        CHECK(shell_execute_cmd(shell, "wake_end") == expected);
+        size_t length;
+        const char *csv = shell_backend_dummy_get_output(shell, &length);
+        CHECK(length > 0 && strstr(csv, "time_ms") != NULL);
+        CHECK(shell_execute_cmd(shell, "wake_end") == -EINVAL);
+    }
+    CHECK(shell_execute_cmd(shell, "wake_begin") == 0);
+    fixture_fail_next_sample();
+    if (!IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL)) {
+        CHECK(gpio_emul_input_set_dt(&input, 0) == 0);
+        CHECK(gpio_emul_input_set_dt(&input, 1) == 0);
+    }
+    CHECK(fixture_wait_for_sample() == 0);
+    CHECK(shell_execute_cmd(shell, "wake_end") == -EIO);
+    CHECK(shell_execute_cmd(shell, "wake_begin") == 0);
+    CHECK(shell_execute_cmd(shell, "wake_end") == 0);
+    CHECK(check_routine_transfers() == 0);
+    CHECK(fixture_check_panel());
+    CHECK(motor_init() == 0);
+    CHECK(motor_start() == 0 && fixture_playing());
+    CHECK(motor_stop() == 0 && !fixture_playing());
+    printk("PASS: active sensor, %u samples, display updates and motor start/stop\n", fixture_samples());
+    return 0;
+}

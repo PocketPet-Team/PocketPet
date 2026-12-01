@@ -15,6 +15,14 @@ manifest:
       url-base: https://github.com/nrfconnect
 
   projects:
+    - name: bma400-api
+      url: https://github.com/boschsensortec/BMA400_SensorAPI
+      revision: 7d2a223fa5a4080292367c8056bfe1faece96da0
+    # NCS filters out the STM32 HAL; use its Zephyr manifest's exact revision for the rig.
+    - name: hal_stm32
+      url: https://github.com/zephyrproject-rtos/hal_stm32
+      revision: fc11896dd39cfca37bf9b4aeaaa2df8861b81875
+      path: modules/hal/stm32
     - name: nrf
       remote: ncs
       repo-path: sdk-nrf

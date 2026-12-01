@@ -86,3 +86,5 @@ The lines must be SoC GPIOs because the firmware drives them from interrupt cont
 - **A state change that flips both lines is written one line at a time.** Interrupts are masked during the write, so the gap should be far below one sample, but a capture can still show the code in between for a single sample. `adv_fast` to `adv_slow` passes through `idle`, and `connected` to `idle` passes through `adv_slow`.
 - **The state lines follow the firmware's decisions.** If the stack refuses to start advertising, the log reports the error and the lines still read `adv_fast` or `adv_slow`.
 - **The marker lines are a load on the measured supply.** How much current the logic port draws from a high line has not been measured. Compare a capture with `CONFIG_POCKETPET_PPK2_MARKERS=n` before treating marked captures as representative.
+
+Overlapping State notifications keep the transfer line asserted until all submissions on that link complete or fail. Disconnect clears the line and preserves a pending snapshot for the next subscriber. A completion from a previous connection cannot end a new transfer pulse.

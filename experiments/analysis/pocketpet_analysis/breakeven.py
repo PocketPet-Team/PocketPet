@@ -128,8 +128,11 @@ def _rate_row(
         resamples=resamples,
     )
     fitted = fit["intercept"] + fit["slope"] * rate
-    low, high = result["mean_difference_ci"]
-    if not low <= fitted <= high:
+    interval = result["mean_difference_ci"]
+    if interval is None:
+        warnings.append(f"at {rate:g} triggers/h the paired interval is unavailable")
+    elif not interval[0] <= fitted <= interval[1]:
+        low, high = interval
         warnings.append(
             f"at {rate:g} triggers/h the fitted line ({fitted:.3g} uA) is outside the measured "
             f"interval [{low:.3g}, {high:.3g}] uA; check that the cost per trigger is constant"

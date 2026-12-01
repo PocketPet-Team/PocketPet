@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "schedule_id": "replay-smoke",
+  "duration_ms": 150,
+  "min_gap_ms": 10,
+  "source": {"type": "synthetic", "purpose": "virtual GPIO regression"},
+  "times_ms": [15, 70]
+}

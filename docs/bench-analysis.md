@@ -6,7 +6,32 @@ Run the commands below from `experiments/analysis/`. Start with a [run manifest]
 
 Use the timestamp column of the PPK2 export as the clock for each run, in milliseconds. Align phone, rig and video timestamps to that clock before entering them. Keep the original observations, synchronization reference and trial order with the raw capture. Copy the [marker map](../firmware/app/ppk2-markers.json) for the flashed firmware into the manifest. Start recording before the first relevant edge and continue past the last outcome or deadline.
 
-The optional `observations` object accepts `rq3`, `rq4` and `responses` independently. For these sections, export continuous, uniformly sampled data with resolved levels on the lines the trial needs. An averaged transition marked `X`, an undriven line or a dropped sample makes edge timing ambiguous. RQ3 needs the state lines. RQ4 needs all mapped lines to identify concurrent events. Ordinary charge summaries still report capture-quality counts.
+The optional `observations` object accepts `rq2`, `rq3`, `rq4` and `responses` independently. For these sections, export continuous, uniformly sampled data with resolved levels on the lines the trial needs. An averaged transition marked `X`, an undriven line or a dropped sample makes edge timing ambiguous. RQ3 needs the state lines. RQ4 needs all mapped lines to identify concurrent events. Ordinary charge summaries still report capture-quality counts.
+
+### RQ2 clock and connection interval
+
+Supply a capture trimmed to the equal-duration charge window. Read the RQ2 characteristic immediately before and after it on the same connection. Version 2 reports the running LF clock in both packets, including on builds with logging disabled. For a legacy packet, supply the clock observed in the boot log. The following example uses legacy reads.
+
+```json
+{
+  "observed_lfclk": "RC",
+  "calibration_period_ms": 4000,
+  "same_link": true,
+  "before": {"requestedUnits": 24, "activeUs": 30000, "configuredTxDBm": 0, "latency": 0, "timeoutUnits": 400, "updateCount": 3},
+  "after":  {"requestedUnits": 24, "activeUs": 30000, "configuredTxDBm": 0, "latency": 0, "timeoutUnits": 400, "updateCount": 3}
+}
+```
+
+Use `"crystal"` and omit the calibration period for crystal runs. The packet fields match the companion's decoded `LinkParameters`. The active interval must equal the request in microseconds, both reads must agree (including the update count), and the entire PPK2 window must decode as connected. Keep rejected or renegotiated runs with their original observations for separate review.
+
+Within a workload, use a shared `pair_id` for a randomized block of four runs, one per clock and active interval. Record `rq: RQ2`, `workload`, the common `board_id`, `command_sequence`, `feedback_settings` and the usual metadata. Process one matched condition at a time:
+
+```sh
+uv run pocketpet-analysis summarize "raw/*.run.json" --output-dir summaries
+uv run pocketpet-analysis clock-savings "summaries/*.summary.json" --seed 1
+```
+
+The first result for each clock uses short minus long charge, in µC. The interaction uses RC saving minus crystal saving within each four-run block. Two blocks suffice for a point estimate. With two unequal paired effects, the 95% bootstrap-t interval is null. Use at least ten complete blocks for a formal comparison.
 
 ### RQ3 separation and return
 
@@ -20,7 +45,7 @@ Record when the locked phone leaves and returns to range. The tag may keep its l
 
 Keep before-switch and after-switch returns in separate named conditions. Match the initial advertising interval, clock, TX power, physical board, phone, lock state, feedback and separation schedule for both policies. Freeze `timeout_ms` during the pilot. The per-trial output includes the state at return. The run reports total charge apart, timeout count and mean latency among successful recoveries. A run with no recovery has a null mean latency. Report timeouts alongside any latency comparison.
 
-Record these controls under `metadata` with `board_id`, `initial_adv_interval_units`, `lfclk`, `tx_power_dbm`, `phone_locked`, `command_sequence` and `feedback_settings`. The paired comparison checks supplied control values for equality.
+Record these controls under `metadata` with `board_id`, `initial_adv_interval_units`, `lfclk`, `tx_power_dbm`, `phone_locked`, `command_sequence` and `feedback_settings`. The paired comparison checks each separation duration in recorded order. If the timing reference requires a tolerance, freeze a common nonnegative `observations.rq3.apart_tolerance_ms` before collection. It defaults to zero.
 
 ```sh
 uv run pocketpet-analysis summarize "raw/*.run.json" --output-dir summaries
@@ -30,6 +55,33 @@ uv run pocketpet-analysis compare "summaries/*.summary.json" --metric rq3.mean_r
 ```
 
 Use the manifest filenames from your own run plan. Compare at least ten randomized matched pairs per formal condition. Each confidence interval resamples whole pairs. An unavailable metric is reported as an error identifying the run. For a zero baseline mean the absolute difference remains defined and the relative change is null.
+
+#### First RQ3 pilot
+
+1. Build the [fixed and switching images](../firmware/README.md#rq3-advertising-profiles).
+   Start with a logging-enabled bring-up. On the same DK and iPhone, establish the
+   link in [Live bench session](../apps/README.md#live-bench-session) and send a Find
+   request. LED2 checks the command path on the default DK build. A physical Find
+   trial needs the motor and its onset reference. Use the UART log to check that
+   advertising restarts at the same interval after link loss on both images and
+   that the switching image later changes interval.
+2. Use the logging-disabled images for charge captures. Run one matched pair per
+   return condition to check the workflow. In each condition use
+   `uv run pocketpet-analysis plan --pairs 1 --seed 1` to order the images, using
+   a different recorded seed for the second condition.
+   Use the same physical route, separation duration and locked iPhone in each pair.
+   Do a short and a long separation that put the candidate in `adv_fast` and
+   `adv_slow` respectively when the phone returns. Confirm the phase from the
+   markers, since the switch timer starts when the tag begins advertising after
+   link loss.
+3. Record physical departure and return with a synchronized external reference.
+   Keep the phone log and PPK2 capture, and enter the aligned times and a pilot
+   deadline in `observations.rq3`. Keep recording through the deadline.
+   Run `uv run pocketpet-analysis summarize <run.json>` for each capture and check
+   `state_at_return`, `apart_charge_uc`, `recovery_ms` and `timeouts`. The fixed
+   profile should show `adv_fast` at return in both conditions. Inspect the individual
+   summaries for the first pair. The paired report needs at least two pairs per
+   condition.
 
 ### RQ4 transfers and state freshness
 
@@ -109,3 +161,19 @@ Run the executable synthetic examples and their failure cases with pytest.
 ```sh
 uv run pytest -q tests/test_bench.py tests/test_power.py
 ```
+
+### Import a phone window
+
+The live bench screen writes one JSON object per line in a new file for each session. Identify the PPK2 integration boundaries on the phone's elapsed clock using a shared timing reference. Read parameters once before and once after the window, then extract the observation from the phone log:
+
+```sh
+uv run pocketpet-analysis phone-window phone.jsonl --start-ms 15000 --end-ms 25000 --calibration-period-ms 4000 -o rq2.json
+```
+
+Place the resulting object at `observations.rq2`. A disconnect, service invalidation, changed link epoch, overlapping parameter read or changed parameter count invalidates the window. Supply the configured calibration period for RC. For legacy firmware, add `--lfclk RC` or `--lfclk crystal` from an independent boot observation. A manual label must agree with any packet clock.
+
+Windows default to quiet. The phone importer rejects Find traffic (including an outstanding write), state notifications and subscription activity in the window. The charge check requires the button, haptic and transfer lines in the marker map and rejects active event samples. For a deliberately active workload, declare it before collection and use `--allow-activity` (`quiet: false` in a manual observation). Compare runs of the same window type. Old summaries with incomplete marker evidence must be regenerated from the capture for quiet comparisons.
+
+### Timed full-to-cutoff discharge
+
+Run `uv run pocketpet-analysis discharge discharge.json` on a separate discharge record. Supply the usual `metadata`, `run_id`, `workload`, a description of the observed `cutoff_criterion`, `full_at_start: true`, and monotonic `start_s` and `end_s` from a single clock. For a finished discharge set `cutoff_observed: true` and supply increasing cumulative delivered-charge meter readings `meter_start_mah` and `meter_end_mah` taken at the boundaries. The result reports elapsed runtime, measured usable capacity, and capacity divided by 60 in mAh/day. For an interrupted capture set `cutoff_observed: false`. Its elapsed time is retained and capacity and runtime stay null.

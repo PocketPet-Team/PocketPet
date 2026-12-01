@@ -1,4 +1,5 @@
 #include "tag.h"
+#include "tag_queue.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,12 +53,46 @@ static bool separation(bool timer_first)
     CHECK(action.send_state && action.sync.flushed_updates == 1);
     CHECK(!action.sync.arm_hold_timer);
     CHECK(!tag_dispatch(&tag, TAG_HOLD_TIMER, 182, true).send_state);
+    tag_dispatch(&tag, TAG_DISCONNECTED_PENDING, 190, false);
+    tag_dispatch(&tag, TAG_CONNECTED, 200, false);
+    CHECK(tag_dispatch(&tag, TAG_SUBSCRIBED, 201, true).send_state);
+    CHECK(!tag_dispatch(&tag, TAG_SUBSCRIBED, 202, true).send_state);
+    return true;
+}
+
+static bool reconnect_when_full(void)
+{
+    struct tag_queue queue = {0};
+    struct tag tag;
+    struct adv_policy_config adv = {32, 1600, 100};
+    struct sync_policy_config sync = {30};
+    CHECK(tag_init(&tag, &adv, &sync, 0));
+    for (int i = 0; i < TAG_QUEUE_NORMAL_LIMIT; ++i) {
+        CHECK(tag_queue_push(&queue, TAG_BUTTON));
+    }
+    CHECK(!tag_queue_push(&queue, TAG_FIND));
+    CHECK(tag_queue_push(&queue, TAG_CONNECTED));
+    for (int i = 0; i < 100; ++i) {
+        CHECK(tag_queue_push(&queue, TAG_SUBSCRIBED));
+        CHECK(tag_queue_push(&queue, TAG_UNSUBSCRIBED));
+    }
+    CHECK(tag_queue_push(&queue, TAG_DISCONNECTED_PENDING));
+    CHECK(tag_queue_push(&queue, TAG_DISCONNECTED));
+    CHECK(tag_queue_push(&queue, TAG_CAN_ADVERTISE));
+    CHECK(queue.count == TAG_QUEUE_NORMAL_LIMIT + 4);
+    enum tag_event event;
+    bool restarted = false;
+    while (tag_queue_pop(&queue, &event)) {
+        struct tag_actions actions = tag_dispatch(&tag, event, 10, false);
+        restarted |= actions.advertising.start;
+    }
+    CHECK(!tag.pet.connected && restarted && tag.pet.routine_sync_pending);
     return true;
 }
 
 int main(void)
 {
-    if (!separation(false) || !separation(true)) {
+    if (!separation(false) || !separation(true) || !reconnect_when_full()) {
         return EXIT_FAILURE;
     }
     puts("Both reconnect/timer orderings passed, including resubscription and Find.");

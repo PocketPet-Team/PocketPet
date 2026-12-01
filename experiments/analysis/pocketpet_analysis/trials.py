@@ -22,6 +22,9 @@ def _deadline(section: dict, field: str) -> float:
 
 def reconnect(trace: MarkerTrace, section: dict) -> dict:
     timeout = _deadline(section, "timeout_ms")
+    tolerance = number(section.get("apart_tolerance_ms", 0), "apart_tolerance_ms")
+    if tolerance < 0:
+        raise ValueError("apart_tolerance_ms must be nonnegative")
     if "connected" not in trace.markers.state_names.values() or any(
         trace.markers.state_of(key).startswith("unmapped_") for key in set(trace.keys)
     ):
@@ -68,6 +71,7 @@ def reconnect(trace: MarkerTrace, section: dict) -> dict:
     latencies = [r["recovery_ms"] for r in rows if r["recovery_ms"] is not None]
     return {
         "timeout_ms": timeout,
+        "apart_tolerance_ms": tolerance,
         "trials": rows,
         "timeouts": len(rows) - len(latencies),
         "apart_charge_uc": sum(r["apart_charge_uc"] for r in rows),

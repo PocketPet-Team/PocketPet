@@ -7,12 +7,18 @@ on:
       - firmware/app/**
       - firmware/core/**
       - firmware/west.yml
+      - firmware/tests/**
+      - experiments/replay-controller/**
+      - experiments/workloads/replay-smoke.schedule.json
       - .github/workflows/firmware-zephyr.yml
   pull_request:
     paths:
       - firmware/app/**
       - firmware/core/**
       - firmware/west.yml
+      - firmware/tests/**
+      - experiments/replay-controller/**
+      - experiments/workloads/replay-smoke.schedule.json
       - .github/workflows/firmware-zephyr.yml
 
 permissions:
@@ -42,6 +48,10 @@ jobs:
         run: >
           west build -b "$BOARD" -d build/default pocketpet/firmware/app --
           -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+      - name: Build the RQ3 fixed-rate baseline
+        run: >
+          west build -b "$BOARD" -d build/rq3-fixed pocketpet/firmware/app --
+          -DEXTRA_CONF_FILE=rq3-fixed.conf -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
       - name: Build the RC clock image
         run: >
           west build -b "$BOARD" -d build/clock-rc pocketpet/firmware/app --
@@ -58,6 +68,15 @@ jobs:
           grep -x 'CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y' build/clock-rc/app/zephyr/.config
           grep -x 'CONFIG_POCKETPET_PPK2_MARKERS=y' build/default/app/zephyr/.config
           grep -x '# CONFIG_POCKETPET_PPK2_MARKERS is not set' build/no-markers/app/zephyr/.config
+          default_config=build/default/app/zephyr/.config
+          fixed_config=build/rq3-fixed/app/zephyr/.config
+          grep -x '# CONFIG_POCKETPET_ADV_FIXED_RATE is not set' "$default_config"
+          grep -x 'CONFIG_POCKETPET_ADV_FIXED_RATE=y' "$fixed_config"
+          initial=$(sed -n 's/^CONFIG_POCKETPET_ADV_FAST_INTERVAL=//p' "$default_config")
+          switching=$(sed -n 's/^CONFIG_POCKETPET_ADV_SLOW_INTERVAL=//p' "$default_config")
+          test "$switching" -gt "$initial"
+          grep -x "CONFIG_POCKETPET_ADV_FAST_INTERVAL=$initial" "$fixed_config"
+          grep -x "CONFIG_POCKETPET_ADV_SLOW_INTERVAL=$initial" "$fixed_config"
       - name: Build both RQ2 intervals on each clock
         run: |
           for clock in xtal rc; do
@@ -66,7 +85,7 @@ jobs:
               if [[ $clock == rc ]]; then config+=";clock-rc.conf"; fi
               out="build/rq2-$clock-$interval"
               west build -b "$BOARD" -d "$out" pocketpet/firmware/app -- \
-                "-DEXTRA_CONF_FILE=$config" -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+                "-DEXTRA_CONF_FILE=$config" -DCONFIG_LOG=n -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
               grep -x 'CONFIG_POCKETPET_RQ2=y' "$out/app/zephyr/.config"
               expected=24
               if [[ $interval == long ]]; then expected=96; fi
@@ -78,3 +97,14 @@ jobs:
               grep -x "CONFIG_CLOCK_CONTROL_NRF_K32SRC_${clock^^}=y" "$out/app/zephyr/.config"
             done
           done
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: Run virtual bench and target builds
+        run: |
+          export BENCH_BUILD_DIR="$PWD/build/bench"
+          export BMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
+          export TRIAL_SOURCE="$BENCH_BUILD_DIR/smoke.c"
+          mkdir -p "$BENCH_BUILD_DIR"
+          uv run --project pocketpet/experiments/analysis --locked pocketpet-analysis \
+            compile-schedule pocketpet/experiments/workloads/replay-smoke.schedule.json \
+            --pulse-ms 5 -o "$TRIAL_SOURCE"
+          bash pocketpet/firmware/tests/verify-bench.sh

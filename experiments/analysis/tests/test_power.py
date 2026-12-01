@@ -132,3 +132,35 @@ def test_precision_load(tmp_path, profile, reference, passed):
     (tmp_path / "test.csv").write_text("Timestamp(ms),Current(uA)\n0,100\n2000,104\n")
     with pytest.raises(ValueError, match="missing samples"):
         cli.summarize(path)
+
+
+def test_timed_discharge_requires_observed_cutoff():
+    from pocketpet_analysis.power import discharge
+
+    run = {
+        "run_id": "discharge-test",
+        "workload": "mixed-day",
+        "full_at_start": True,
+        "cutoff_criterion": "synthetic cutoff signal",
+        "start_s": 1,
+        "end_s": 86401,
+        "cutoff_observed": False,
+        "metadata": {
+            "board_rev": "synthetic",
+            "firmware_sha": "abc1234",
+            "phase": "pilot",
+            "phone_model": "sim",
+            "os_version": "sim",
+            "supply_v": 3.7,
+            "ambient_temp_c": 20,
+        },
+    }
+    partial = discharge(run)
+    assert partial["elapsed_days"] == 1 and partial["runtime_days"] is None
+    assert partial["measured_usable_capacity_mah"] is None
+    run.update(cutoff_observed=True, meter_start_mah=22, meter_end_mah=82)
+    final = discharge(run)
+    assert (final["runtime_days"], final["allowance_mah_per_day_60d"]) == (1, 1)
+    for change in (dict(full_at_start=False), dict(end_s=1), dict(meter_end_mah=0)):
+        with pytest.raises(ValueError):
+            discharge(run | change)
