@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "PocketPet")(type "KiCad")(uri "${KIPRJMOD}/PocketPet.kicad_sym")(options "")(descr "Compact tag symbols"))
+)
