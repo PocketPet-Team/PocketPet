@@ -298,3 +298,29 @@ def test_each_separation_must_match_within_the_frozen_tolerance(bench):
     cand[0]["depart_ms"] += 1
     candidate = cli.summarize(save(root / "candidate.json", raw))
     assert len(matched_pairs([baseline, candidate])["RQ3", "return"]) == 1
+
+
+@pytest.mark.parametrize(("back", "matches"), [(250.3, True), (250.300001, False)])
+def test_decimal_separation_tolerance_is_inclusive(bench, back, matches):
+    root, raw = bench
+    raw.update(
+        rq="RQ3", condition="return", workload="w", pair_id="p1", role="baseline", variant="a"
+    )
+    section = raw["observations"]["rq3"]
+    section["apart_tolerance_ms"] = 0.1
+    section["trials"][0].update(depart_ms=10.1, return_ms=250.2)
+    baseline = cli.summarize(save(root / "base.json", raw))
+    raw.update(role="candidate", variant="b", run_id="candidate")
+    section["trials"][0]["return_ms"] = back
+    candidate = cli.summarize(save(root / "candidate.json", raw))
+    if matches:
+        assert matched_pairs([baseline, candidate])["RQ3", "return"]
+        second_pair = [
+            run | {"pair_id": "p2", "rq3": run["rq3"] | {"apart_tolerance_ms": 0.2}}
+            for run in (baseline, candidate)
+        ]
+        with pytest.raises(ValueError, match="frozen separation tolerances"):
+            cli.compare_runs([baseline, candidate, *second_pair], seed=0)
+    else:
+        with pytest.raises(ValueError, match="apart_ms"):
+            matched_pairs([baseline, candidate])

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import math
+from decimal import Decimal
 from typing import Any
 
 from pocketpet_analysis.manifest import PAIRING_FIELDS
@@ -90,6 +90,9 @@ def _compare_condition(
         candidates.append(candidate)
 
     runs = baselines + candidates
+    tolerances = {r["rq3"].get("apart_tolerance_ms", 0) for r in runs if "rq3" in r}
+    if len(tolerances) > 1:
+        raise ValueError(f"{condition!r} mixes several frozen separation tolerances")
     result = paired_difference_ci(
         [_metric(run, metric) for run in baselines],
         [_metric(run, metric) for run in candidates],
@@ -110,6 +113,16 @@ def _compare_condition(
         **result,
         "warnings": warnings,
     }
+
+
+def _apart_ms(trial: dict) -> Decimal:
+    # Summaries retain both original decimal timestamps, including older
+    # summaries whose stored duration contains binary subtraction roundoff.
+    if "depart_ms" not in trial and "return_ms" not in trial:
+        return Decimal(str(number(trial["apart_ms"], "apart_ms")))
+    start = Decimal(str(number(trial["depart_ms"], "depart_ms")))
+    end = Decimal(str(number(trial["return_ms"], "return_ms")))
+    return end - start
 
 
 def _require_matched(pair_id: str, baseline: dict[str, Any], candidate: dict[str, Any]) -> None:
@@ -137,7 +150,7 @@ def _require_matched(pair_id: str, baseline: dict[str, Any], candidate: dict[str
     elif len(base_trials) != len(cand_trials):
         mismatched.append("number of separations")
     elif any(
-        not math.isclose(a["apart_ms"], b["apart_ms"], rel_tol=0, abs_tol=tolerance)
+        abs(_apart_ms(a) - _apart_ms(b)) > Decimal(str(tolerance))
         for a, b in zip(base_trials, cand_trials, strict=True)
     ):
         mismatched.append("separation durations (apart_ms)")
