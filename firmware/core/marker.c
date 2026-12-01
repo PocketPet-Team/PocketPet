@@ -71,3 +71,25 @@ const char *marker_event_name(enum marker_event event)
         return NULL;
     }
 }
+
+
+uintptr_t marker_transfer_begin(struct marker_transfers *state)
+{
+    ++state->outstanding;
+    return state->generation;
+}
+
+void marker_transfer_end(struct marker_transfers *state, uintptr_t generation)
+{
+    if (generation == state->generation && state->outstanding) {
+        --state->outstanding;
+    }
+}
+
+bool marker_transfers_lost(struct marker_transfers *state)
+{
+    bool pending = state->outstanding != 0;
+    ++state->generation;
+    state->outstanding = 0;
+    return pending;
+}

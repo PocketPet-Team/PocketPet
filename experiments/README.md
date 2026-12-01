@@ -1,12 +1,12 @@
 # Experiments & Power Analysis
 
-> **Status:** The [analysis pipeline](analysis/README.md) is available and tested on synthetic captures. It can generate wake trigger schedules and compute the RQ1 break-even rate. The replay controller firmware, committed workload traces, and measured datasets are planned.
+> **Status:** The [analysis pipeline](analysis/README.md) is available and tested on synthetic captures. It can generate wake trigger schedules and compute the RQ1 break-even rate. The [replay controller core](replay-controller/README.md) previews trigger edges on the host. The STM32F103 adapter builds with virtual GPIO, and QEMU exercises its output timing. Physical wiring and measured datasets await rig bring-up.
 
 ## Directory Layout
 
 ```text
 experiments/
-├── replay-controller/   # Planned: STM32F103 firmware driving LTV-817 optocouplers and LED video markers
+├── replay-controller/   # C11 wake pulse cursor and host preview for the STM32F103 rig
 ├── workloads/           # Planned: trace definitions (desk, graded bag-carry, pickup, active-use, 24h mixed-use, wake-rate sweep schedules)
 ├── analysis/            # Python package for PPK2 charge integration, event attribution, and 95% CIs
 └── data/                # Planned: compact processed CSV/JSON summaries (data/raw/ is gitignored)

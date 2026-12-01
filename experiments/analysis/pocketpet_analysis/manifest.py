@@ -91,8 +91,8 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> RunManifest:
         raise ValueError("sample_period_s must be a positive number")
 
     observations = raw.get("observations", {})
-    if not isinstance(observations, dict) or set(observations) - {"rq3", "rq4", "responses"}:
-        raise ValueError("observations must be an object with rq3, rq4 or responses sections")
+    if not isinstance(observations, dict) or set(observations) - {"rq2", "rq3", "rq4", "responses"}:
+        raise ValueError("observations must be an object with rq2, rq3, rq4 or responses sections")
     if any(not isinstance(section, dict) for section in observations.values()):
         raise ValueError("each observations section must be an object")
     return RunManifest(

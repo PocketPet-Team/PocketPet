@@ -34,6 +34,10 @@ target_link_libraries(tag_replay PRIVATE pet_state adv_policy sync_policy)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(display_policy_test display_policy_test.c ../core/display_policy.c)
+    target_include_directories(display_policy_test PRIVATE ../core)
+    add_test(NAME display_policy_test COMMAND display_policy_test)
+
     add_test(NAME tag_replay COMMAND tag_replay)
 
     add_executable(pet_state_test pet_state_test.c)

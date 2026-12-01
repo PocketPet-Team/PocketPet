@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		0FE2434D539CBEEE920CEF33 /* TrialApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5841797778433AC23B3086D6 /* TrialApp.swift */; };
+		FB0000000000000000000002 /* BenchScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000002 /* BenchScreen.swift */; };
+		FB0000000000000000000001 /* BenchCentral.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000001 /* BenchCentral.swift */; };
 		3624B8377A2D33A9BBF8FF44 /* Wire.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1B70045110D66F9EE247B1F /* Wire.swift */; };
 		BC8768E9503FB5E20E85A059 /* Trial.swift in Sources */ = {isa = PBXBuildFile; fileRef = B008AB5841C344A110330C3B /* Trial.swift */; };
 		F8C5DB4DE003BD8E1F90A2B9 /* Export.swift in Sources */ = {isa = PBXBuildFile; fileRef = 190FD997B79448607AB88623 /* Export.swift */; };
@@ -17,6 +19,8 @@
 		190FD997B79448607AB88623 /* Export.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Export.swift; sourceTree = "<group>"; };
 		284A7A038AB1FDB203A8A418 /* PocketPetTrials.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PocketPetTrials.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5841797778433AC23B3086D6 /* TrialApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TrialApp.swift; sourceTree = "<group>"; };
+		FC0000000000000000000002 /* BenchScreen.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BenchScreen.swift; sourceTree = "<group>"; };
+		FC0000000000000000000001 /* BenchCentral.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BenchCentral.swift; sourceTree = "<group>"; };
 		B008AB5841C344A110330C3B /* Trial.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Trial.swift; sourceTree = "<group>"; };
 		F1B70045110D66F9EE247B1F /* Wire.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Wire.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -73,6 +77,8 @@
 			isa = PBXGroup;
 			children = (
 				5841797778433AC23B3086D6 /* TrialApp.swift */,
+				FC0000000000000000000002 /* BenchScreen.swift */,
+				FC0000000000000000000001 /* BenchCentral.swift */,
 			);
 			name = TrialApp;
 			path = TrialApp;
@@ -150,6 +156,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				0FE2434D539CBEEE920CEF33 /* TrialApp.swift in Sources */,
+				FB0000000000000000000002 /* BenchScreen.swift in Sources */,
+				FB0000000000000000000001 /* BenchCentral.swift in Sources */,
 				F8C5DB4DE003BD8E1F90A2B9 /* Export.swift in Sources */,
 				BC8768E9503FB5E20E85A059 /* Trial.swift in Sources */,
 				3624B8377A2D33A9BBF8FF44 /* Wire.swift in Sources */,
@@ -220,6 +228,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = TrialApp/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "PocketPet Trials";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -240,6 +249,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = TrialApp/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "PocketPet Trials";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;

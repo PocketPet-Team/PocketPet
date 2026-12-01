@@ -145,3 +145,18 @@ These commands run from the directory that contains the clone, which becomes the
 `west flash -d <build-dir>` is the standard command for the DK, but it has not been run against a board yet. It needs SEGGER J-Link installed. Logging over the DK's UART is on for bring-up and adds current draw, so disable `CONFIG_LOG` before power measurements.
 
 See [../README.md](../README.md) and [../docs/architecture.md](../docs/architecture.md) for system targets and measurement constraints.
+
+## Optional bench peripherals
+
+Enable the adapters separately from the default LED firmware. The tag uses the same event dispatcher, button reaction and Find priority in each build. Both virtual overlays are software fixtures. Physical builds need the actual board's reviewed devicetree and motor settings.
+
+| Option | Behavior and hardware contract |
+| --- | --- |
+| `POCKETPET_PANEL` | `pocketpet-panel` selects a full-width, byte-aligned monochrome display. Boot draws the first frame. Buttons change the expression immediately. Routine ticks update the mood bar. For a SHARP LS0XX panel, configure continuous VCOM via its driver (EXTCOMIN or serial inversion) independently of frame traffic. |
+| `POCKETPET_DISPLAY_RETAIN` | Retention skips an unchanged frame after a successful write. The redraw baseline sends the identical pixels on every routine tick. Use both configurations with and without `POCKETPET_SYNC_MAX_HOLD_MS` to separate display and transfer effects. |
+| `POCKETPET_MOTOR` | `pocketpet-motor` selects a `ti,drv2605` I²C device configured for ERM. Set rated and maximum drive voltage for the actual motor. Select the same ROM effect and library for both runs. The haptic marker covers the firmware command window. Establish actual motor onset using the physical reference. |
+| `POCKETPET_MOTION` | The Bosch SensorAPI initializes a BMA400 on the `pocketpet-motion` I²C node and keeps it in normal sensing mode. Both roles use 100 Hz, ±2 g and the same GEN1 any-axis detector. Threshold and duration are Kconfig inputs. Their defaults are bring-up values. |
+| `POCKETPET_MOTION_POLL` | The baseline reads latched status and acceleration at the configured period. The interrupt candidate attaches the `pocketpet-wake` GPIO and reads the sensor after an active edge. For physical acquisition use INT1. For an isolated bench replay route the rig to the MCU wake input while the sensor remains active. Avoid electrically joining driven outputs. |
+| `POCKETPET_MOTION_CAPTURE` | Enable `CONFIG_SHELL` for a battery-powered recording build. Use `wake_begin` to set the recording origin, then `wake_end` to stop and dump `time_ms` rows. Save the reported duration, origin and sensor settings with the recording. An overflow or sample error invalidates the recording. Duration includes the final millisecond bin. The candidate timestamps IRQ arrival. The baseline timestamps detection at a poll. Keep the label clock aligned. Disable shell capture for quiet charge measurements. |
+
+The [virtual bench checks](../docs/hardware-free-acceptance.md) cross-compile the real motion, haptic and panel paths. The Bosch source is pinned in [west.yml](west.yml). Pass `-DBMA400_API_DIR=<absolute-bosch-checkout>` when building the motion adapter with `west build --no-sysbuild`.

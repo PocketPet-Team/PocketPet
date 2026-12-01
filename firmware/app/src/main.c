@@ -19,6 +19,8 @@
 
 #include <hal/nrf_clock.h>
 
+#include "bench_peripherals.h"
+#include "panel.h"
 #include "marker.h"
 #include "markers.h"
 #include "pet_service.h"
@@ -49,8 +51,8 @@ static struct k_msgq event_queue;
 static char __aligned(4) event_queue_buffer[EVENT_QUEUE_LENGTH * sizeof(enum tag_event)];
 
 static const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
-static const struct gpio_dt_spec display_led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
-static const struct gpio_dt_spec haptic_led = GPIO_DT_SPEC_GET(DT_ALIAS(led1), gpios);
+static const struct gpio_dt_spec display_led = GPIO_DT_SPEC_GET_OR(DT_ALIAS(led0), gpios, {0});
+static const struct gpio_dt_spec haptic_led = GPIO_DT_SPEC_GET_OR(DT_ALIAS(led1), gpios, {0});
 static struct gpio_callback button_callback;
 
 static const struct bt_data advertising_data[] = {
@@ -65,6 +67,8 @@ static const struct bt_data scan_response_data[] = {
 static struct tag tag;
 
 /* Shared with the Bluetooth RX thread. */
+static struct k_spinlock link_lock;
+static struct marker_transfers transfers;
 static struct bt_conn *current_conn;
 static atomic_t notifications_enabled;
 
@@ -121,26 +125,65 @@ static void apply_adv_action(const struct adv_action *action, uint64_t now_ms)
     }
 }
 
+static void state_sent(uintptr_t generation)
+{
+    k_spinlock_key_t key = k_spin_lock(&link_lock);
+    marker_transfer_end(&transfers, generation);
+    markers_set_event(MARKER_EVENT_TRANSFER, transfers.outstanding != 0);
+    k_spin_unlock(&link_lock, key);
+}
+
+static int send_state(void)
+{
+    k_spinlock_key_t key = k_spin_lock(&link_lock);
+    if (!current_conn || !atomic_get(&notifications_enabled)) {
+        k_spin_unlock(&link_lock, key);
+        return -ENOTCONN;
+    }
+    struct bt_conn *conn = bt_conn_ref(current_conn);
+    uintptr_t generation = marker_transfer_begin(&transfers);
+    markers_set_event(MARKER_EVENT_TRANSFER, true);
+    k_spin_unlock(&link_lock, key);
+
+    int err = pet_service_notify_state(conn, generation);
+    if (err) {
+        state_sent(generation);
+    }
+    bt_conn_unref(conn);
+    return err;
+}
+
 static void apply_pet_action(enum pet_action action)
 {
     switch (action) {
     case PET_ACTION_REFRESH_DISPLAY:
-        (void)gpio_pin_toggle_dt(&display_led);
+        if (IS_ENABLED(CONFIG_POCKETPET_PANEL)) {
+            if (panel_present(tag.pet.mood, true) != 0) {
+                LOG_WRN("Button frame write failed");
+            }
+        } else {
+            (void)gpio_pin_toggle_dt(&display_led);
+        }
         LOG_INF("Display refresh, mood %u", tag.pet.mood);
         break;
     case PET_ACTION_START_HAPTIC:
         markers_set_event(MARKER_EVENT_HAPTIC, true);
-        (void)gpio_pin_set_dt(&haptic_led, 1);
+        if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
+            if (motor_start() != 0) {
+                markers_set_event(MARKER_EVENT_HAPTIC, false);
+                LOG_ERR("Find playback failed");
+                break;
+            }
+        } else {
+            (void)gpio_pin_set_dt(&haptic_led, 1);
+        }
         (void)k_work_reschedule(&find_indication_timer,
                                 K_MSEC(CONFIG_POCKETPET_FIND_INDICATION_MS));
         LOG_INF("Find indication");
         break;
     case PET_ACTION_SEND_STATE: {
-        markers_set_event(MARKER_EVENT_TRANSFER, true);
-        const int err = pet_service_notify_state();
+        const int err = send_state();
         if (err != 0) {
-            // Nothing was queued, so state_sent() will not end the marker.
-            markers_set_event(MARKER_EVENT_TRANSFER, false);
             tag.pet.routine_sync_pending = true;
             LOG_WRN("State notification failed (%d)", err);
         }
@@ -163,6 +206,10 @@ static void process_events(struct k_work *work)
             tag_dispatch(&tag, event, now_ms, atomic_get(&notifications_enabled));
         pet_service_set_mood(tag.pet.mood);
         apply_pet_action(actions.feedback);
+        if (IS_ENABLED(CONFIG_POCKETPET_PANEL) && event == TAG_UPDATE_DUE &&
+            panel_present(tag.pet.mood, false) != 0) {
+            LOG_WRN("Routine frame write failed");
+        }
         if (event == TAG_BUTTON) {
             markers_set_event(MARKER_EVENT_BUTTON, false);
         }
@@ -202,7 +249,13 @@ static void hold_timer_expired(struct k_work *work)
 static void find_indication_done(struct k_work *work)
 {
     ARG_UNUSED(work);
-    (void)gpio_pin_set_dt(&haptic_led, 0);
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
+        if (motor_stop() != 0) {
+            LOG_ERR("Find playback stop failed");
+        }
+    } else {
+        (void)gpio_pin_set_dt(&haptic_led, 0);
+    }
     markers_set_event(MARKER_EVENT_HAPTIC, false);
 }
 
@@ -254,7 +307,9 @@ static void connected(struct bt_conn *conn, uint8_t err)
         LOG_WRN("Connection failed (0x%02x)", err);
         return;
     }
+    k_spinlock_key_t key = k_spin_lock(&link_lock);
     current_conn = bt_conn_ref(conn);
+    k_spin_unlock(&link_lock, key);
     log_connection_parameters(conn, "Connected");
     // The pet learns of the link first, so the state marker goes straight from
     // advertising to connected without passing through idle.
@@ -266,13 +321,17 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
     ARG_UNUSED(conn);
     LOG_INF("Disconnected (0x%02x)", reason);
     atomic_set(&notifications_enabled, false);
-    // The stack drops an unsent notification without calling state_sent().
+    k_spinlock_key_t key = k_spin_lock(&link_lock);
+    struct bt_conn *old_conn = current_conn;
+    current_conn = NULL;
+    bool pending = marker_transfers_lost(&transfers);
     markers_set_event(MARKER_EVENT_TRANSFER, false);
-    if (current_conn != NULL) {
-        bt_conn_unref(current_conn);
-        current_conn = NULL;
+    k_spin_unlock(&link_lock, key);
+    // Queue the loss before releasing the final reference can enable advertising.
+    queue_event(pending ? TAG_DISCONNECTED_PENDING : TAG_DISCONNECTED);
+    if (old_conn) {
+        bt_conn_unref(old_conn);
     }
-    queue_event(TAG_DISCONNECTED);
 }
 
 /*
@@ -303,20 +362,15 @@ BT_CONN_CB_DEFINE(connection_callbacks) = {
     .le_param_updated = parameters_updated,
 };
 
-static void find_requested(void)
+static bool find_requested(void)
 {
-    queue_event(TAG_FIND);
+    return queue_event(TAG_FIND);
 }
 
 static void notifications_changed(bool enabled)
 {
     atomic_set(&notifications_enabled, enabled);
     queue_event(enabled ? TAG_SUBSCRIBED : TAG_UNSUBSCRIBED);
-}
-
-static void state_sent(void)
-{
-    markers_set_event(MARKER_EVENT_TRANSFER, false);
 }
 
 static const struct pet_service_callbacks service_callbacks = {
@@ -327,13 +381,19 @@ static const struct pet_service_callbacks service_callbacks = {
 
 static int init_gpio(void)
 {
-    if (!gpio_is_ready_dt(&button) || !gpio_is_ready_dt(&display_led) ||
-        !gpio_is_ready_dt(&haptic_led)) {
+    if (!gpio_is_ready_dt(&button) ||
+        (!IS_ENABLED(CONFIG_POCKETPET_PANEL) && !gpio_is_ready_dt(&display_led)) ||
+        (!IS_ENABLED(CONFIG_POCKETPET_MOTOR) && !gpio_is_ready_dt(&haptic_led))) {
         return -ENODEV;
     }
 
-    int err = gpio_pin_configure_dt(&display_led, GPIO_OUTPUT_INACTIVE);
-    err = err ? err : gpio_pin_configure_dt(&haptic_led, GPIO_OUTPUT_INACTIVE);
+    int err = 0;
+    if (!IS_ENABLED(CONFIG_POCKETPET_PANEL)) {
+        err = gpio_pin_configure_dt(&display_led, GPIO_OUTPUT_INACTIVE);
+    }
+    if (!err && !IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
+        err = gpio_pin_configure_dt(&haptic_led, GPIO_OUTPUT_INACTIVE);
+    }
     err = err ? err : gpio_pin_configure_dt(&button, GPIO_INPUT);
     err = err ? err : gpio_pin_interrupt_configure_dt(&button, GPIO_INT_EDGE_TO_ACTIVE);
     if (err != 0) {
@@ -387,6 +447,10 @@ int main(void)
         return 0;
     }
 
+    if (IS_ENABLED(CONFIG_POCKETPET_PANEL) && panel_present(tag.pet.mood, false) != 0) {
+        LOG_ERR("Initial frame write failed");
+        return 0;
+    }
     pet_service_set_mood(tag.pet.mood);
     int err = init_gpio();
     if (err != 0) {
@@ -396,6 +460,15 @@ int main(void)
     err = markers_init();
     if (err != 0) {
         LOG_ERR("Marker init failed (%d)", err);
+        return 0;
+    }
+
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTOR) && motor_init() != 0) {
+        LOG_ERR("Motor initialization failed");
+        return 0;
+    }
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTION) && motion_init() != 0) {
+        LOG_ERR("Motion initialization failed");
         return 0;
     }
 

@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Run in the project's Nordic toolchain environment with west, QEMU and Python.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+: "${BMA400_API_DIR:?Set BMA400_API_DIR to the pinned Bosch SensorAPI checkout}"
+: "${BENCH_BUILD_DIR:?Set BENCH_BUILD_DIR to an absolute build directory}"
+mkdir -p "$BENCH_BUILD_DIR"
+compile=(west build --no-sysbuild)
+strict=-DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+
+run_qemu() {
+    local image=$1 transcript=$2
+    python3 - "$image" "$transcript" <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+
+cmd = ["qemu-system-arm", "-machine", "lm3s6965evb", "-nographic", "-icount",
+       "shift=0,align=off,sleep=off", "-kernel", sys.argv[1]]
+try:
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5)
+    output = result.stdout
+except subprocess.TimeoutExpired as timeout:
+    # A completed Zephyr application remains in its idle thread.
+    output = timeout.stdout or b""
+Path(sys.argv[2]).write_bytes(output)
+print(output.decode(errors="replace"))
+PY
+}
+
+for poll in n y; do
+    out="$BENCH_BUILD_DIR/peripheral-qemu-$poll"
+    "${compile[@]}" -b qemu_cortex_m3 -d "$out" "$repo/firmware/tests/peripherals" -- \
+        -DEXTRA_DTC_OVERLAY_FILE=panel.overlay "-DCONFIG_POCKETPET_DISPLAY_RETAIN=$poll" \
+        "-DBMA400_API_DIR=$BMA400_API_DIR" "-DDTC_OVERLAY_FILE=$repo/firmware/app/bench-virtual.overlay" \
+        "-DCONFIG_POCKETPET_MOTION_POLL=$poll" "$strict"
+    run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log"
+    grep -q 'PASS: active sensor' "$out/replay.log"
+
+    "${compile[@]}" -b nrf52840dk/nrf52840 -d "$BENCH_BUILD_DIR/motion-$poll" \
+        "$repo/firmware/app" -- -DEXTRA_DTC_OVERLAY_FILE=bench-virtual.overlay \
+        "-DBMA400_API_DIR=$BMA400_API_DIR" -DPOCKETPET_REGISTER_FIXTURES=ON -DCONFIG_EMUL=y \
+        -DCONFIG_POCKETPET_MOTOR=y -DCONFIG_POCKETPET_MOTION=y "-DCONFIG_POCKETPET_MOTION_POLL=$poll" \
+        -DCONFIG_SHELL=y -DCONFIG_POCKETPET_MOTION_CAPTURE=y "$strict"
+done
+
+for retain in n y; do
+    for hold_ms in 0 500; do
+        "${compile[@]}" -b nrf52840dk/nrf52840 -d "$BENCH_BUILD_DIR/display-$retain-$hold_ms" \
+            "$repo/firmware/app" -- -DEXTRA_DTC_OVERLAY_FILE=rq4-virtual.overlay \
+            -DCONFIG_POCKETPET_PANEL=y "-DCONFIG_POCKETPET_DISPLAY_RETAIN=$retain" \
+            "-DCONFIG_POCKETPET_SYNC_MAX_HOLD_MS=$hold_ms" "$strict"
+    done
+done
+
+# Generate this with the project CLI before entering the toolchain container.
+: "${TRIAL_SOURCE:?Set TRIAL_SOURCE to the compiled replay-smoke schedule with --pulse-ms 5}"
+rig="$repo/experiments/replay-controller/zephyr"
+out="$BENCH_BUILD_DIR/rig-qemu"
+"${compile[@]}" -b qemu_cortex_m3 -d "$out" "$rig" -- "-DTRIAL_SOURCE=$TRIAL_SOURCE" \
+    -DDTC_OVERLAY_FILE=virtual.overlay -DRIG_EMULATE=ON "$strict"
+run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log"
+python3 - "$out/replay.log" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text()
+edges = re.findall(r"Output (\d+) ms: ([01])", text)
+if edges != [("15", "1"), ("20", "0"), ("70", "1"), ("75", "0")] or "Schedule complete" not in text:
+    sys.exit("Virtual rig output differs from the smoke schedule")
+PY
+
+"${compile[@]}" -b stm32_min_dev -d "$BENCH_BUILD_DIR/rig-stm32" "$rig" -- \
+    "-DTRIAL_SOURCE=$TRIAL_SOURCE" -DDTC_OVERLAY_FILE=virtual.overlay "$strict"

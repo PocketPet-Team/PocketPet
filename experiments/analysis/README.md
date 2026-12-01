@@ -210,7 +210,7 @@ Each figure has a 95% bootstrap-t interval. Whole pairs are resampled, and only 
 - the saving with no triggers is not distinguishable from zero;
 - a run's length differs from its schedule's by more than 1%.
 
-The trigger rate comes from the schedule, not from the capture. Nothing checks yet that the tag woke once per trigger, because the firmware has no wake marker.
+The trigger rate comes from the schedule, not from the capture. Validate the delivered wake edges separately with `check-replay` and an aligned interrupt recording before interpreting the fitted break-even rate.
 
 The interval was chosen by simulation, as for `compare`. With five rates, ten pairs per rate, and normal noise, it covered the true break-even rate in 94.3% and 94.9% of 2000 trials at two noise levels. With lognormal noise it covered 92.7%. With three pairs per rate it covered 97.7% at low noise and 93.4% at high noise, and in the high-noise case 3.5% of trials had no bounded interval. A percentile interval covered 85% to 94% in the same designs.
 
@@ -239,3 +239,22 @@ Pass the measured usable capacity once it exists. `covers_24h` is false for a sh
 - Logic channels other than those named in the manifest are ignored.
 
 The export format was checked against [`exportChartAction.ts`](https://github.com/NordicSemiconductor/pc-nrfconnect-ppk/blob/aff05f489d52dfa062bb03184224ec45aa9ac5aa/src/actions/exportChartAction.ts) in Power Profiler 4.4.1.
+
+### Labeled motion captures
+
+Run `uv run pocketpet-analysis score-motion motion.json` on each battery-powered recording. Use the unfiltered interrupt CSV with a `time_ms` column from the same clock as the pickup annotations. The JSON sidecar needs the usual `metadata` block plus the following fields (illustrative timing):
+
+```json
+{
+  "run_id": "pickup-example", "condition": "graded-bag-carry",
+  "interrupts_csv": "wakes.csv", "duration_ms": 30000,
+  "pickup_times_ms": [9000, 20000], "pickup_window_ms": 300
+}
+```
+
+Append the run metadata before use. Each label matches the first interrupt from its onset through its inclusive deadline. Extra interrupts, including duplicates and additional interrupts within a pickup window, count as unnecessary wakes. Their hourly rate uses the entire recording duration. Pass an empty label list for a desk or carry segment with no deliberate pickups. Keep conditions separate and use fully observed, disjoint windows on the half-open recording interval. Select the window in the pilot and freeze it for formal comparisons. The compact output retains per-pickup outcomes and board/firmware metadata.
+
+Use the [replay cursor and host preview](../replay-controller/README.md) to turn the recorded or generated schedule into C data and check pulse timing before connecting the rig.
+
+
+To verify a bench replay, use the same motion sidecar with `schedule_origin_ms` (the synchronized arm edge on the recording clock) and `tolerance_ms`. Run `uv run pocketpet-analysis check-replay motion.json workload.schedule.json`. The recording must cover the full schedule. Record any RAM capture faults as `overflow` and `sample_error` booleans. Faulted runs are rejected. The checker matches the nearest wake within each inclusive timing window, reports missing and extra edges on the schedule clock, and sets `matches_schedule`. Wakes outside the scheduled run are excluded. Keep the tolerance below half the separation of adjacent triggers.

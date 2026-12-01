@@ -1,0 +1,210 @@
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/i2c.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#ifdef CONFIG_POCKETPET_MOTION_CAPTURE
+#include <zephyr/shell/shell.h>
+#endif
+
+#include "bench_peripherals.h"
+#include "bma400.h"
+
+LOG_MODULE_REGISTER(pocketpet_motion, LOG_LEVEL_INF);
+
+#define SENSOR DT_ALIAS(pocketpet_motion)
+#define INPUT DT_ALIAS(pocketpet_wake)
+static const struct i2c_dt_spec bus = I2C_DT_SPEC_GET(SENSOR);
+static const struct gpio_dt_spec wake = GPIO_DT_SPEC_GET(INPUT, gpios);
+static struct gpio_callback wake_callback;
+static struct k_work work;
+static struct k_timer poll_timer;
+
+static int8_t read_reg(uint8_t reg, uint8_t *data, uint32_t len, void *context)
+{
+    ARG_UNUSED(context);
+    return i2c_burst_read_dt(&bus, reg, data, len) == 0 ? 0 : -1;
+}
+
+static int8_t write_reg(uint8_t reg, const uint8_t *data, uint32_t len, void *context)
+{
+    ARG_UNUSED(context);
+    return i2c_burst_write_dt(&bus, reg, data, len) == 0 ? 0 : -1;
+}
+
+static void delay_us(uint32_t us, void *context)
+{
+    ARG_UNUSED(context);
+    k_usleep(us);
+}
+
+static struct bma400_dev sensor = {
+    .intf = BMA400_I2C_INTF,
+    .intf_ptr = (void *)&bus,
+    .read = read_reg, .write = write_reg, .delay_us = delay_us, .read_write_len = 32,
+};
+
+#ifdef CONFIG_POCKETPET_MOTION_CAPTURE
+static struct k_spinlock capture_lock;
+static int64_t origin;
+static uint32_t timestamps[CONFIG_POCKETPET_WAKE_CAPACITY];
+static size_t count;
+static bool overflow;
+static bool recording;
+static bool dumping;
+static bool sample_failed;
+
+static void record_wake(int64_t now)
+{
+    k_spinlock_key_t key = k_spin_lock(&capture_lock);
+    if (recording) {
+        if (count == ARRAY_SIZE(timestamps) || now - origin > UINT32_MAX) {
+            overflow = true;
+        } else if (now >= origin) {
+            timestamps[count++] = (uint32_t)(now - origin);
+        }
+    }
+    k_spin_unlock(&capture_lock, key);
+}
+
+static int capture_begin(const struct shell *sh, size_t argc, char **argv)
+{
+    ARG_UNUSED(argc);
+    ARG_UNUSED(argv);
+    k_spinlock_key_t key = k_spin_lock(&capture_lock);
+    if (recording || dumping) {
+        k_spin_unlock(&capture_lock, key);
+        return -EBUSY;
+    }
+    count = 0;
+    overflow = false;
+    sample_failed = false;
+    origin = k_uptime_get();
+    recording = true;
+    k_spin_unlock(&capture_lock, key);
+    shell_print(sh, "Recording from uptime %lld ms", origin);
+    return 0;
+}
+
+static int capture_end(const struct shell *sh, size_t argc, char **argv)
+{
+    ARG_UNUSED(argc);
+    ARG_UNUSED(argv);
+    k_spinlock_key_t key = k_spin_lock(&capture_lock);
+    if (!recording) {
+        k_spin_unlock(&capture_lock, key);
+        return -EINVAL;
+    }
+    recording = false;
+    dumping = true;
+    /* Timestamps are quantized down to ms. Include the final timestamp bin. */
+    int64_t duration = k_uptime_get() - origin + 1;
+    k_spin_unlock(&capture_lock, key);
+    shell_print(sh, "Duration %lld ms, overflow %u, sample error %u", duration,
+                (unsigned)overflow, (unsigned)sample_failed);
+    shell_print(sh, "time_ms");
+    for (size_t i = 0; i < count; ++i) {
+        shell_print(sh, "%u", timestamps[i]);
+    }
+    int result = overflow ? -ENOSPC : (sample_failed ? -EIO : 0);
+    key = k_spin_lock(&capture_lock);
+    dumping = false;
+    k_spin_unlock(&capture_lock, key);
+    return result;
+}
+SHELL_CMD_REGISTER(wake_begin, NULL, "Start a new RAM capture", capture_begin);
+SHELL_CMD_REGISTER(wake_end, NULL, "Stop and dump the interrupt CSV", capture_end);
+#else
+#define record_wake(now) ((void)0)
+#endif
+
+static void sample(struct k_work *item)
+{
+    ARG_UNUSED(item);
+    uint16_t status;
+    struct bma400_sensor_data xyz;
+    if (bma400_get_interrupt_status(&status, &sensor) != BMA400_OK ||
+        bma400_get_accel_data(BMA400_DATA_ONLY, &xyz, &sensor) != BMA400_OK) {
+#ifdef CONFIG_POCKETPET_MOTION_CAPTURE
+        k_spinlock_key_t key = k_spin_lock(&capture_lock);
+        if (recording) {
+            sample_failed = true;
+        }
+        k_spin_unlock(&capture_lock, key);
+#endif
+        LOG_ERR("Motion sample failed; repeat this run");
+        return;
+    }
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL) && (status & BMA400_ASSERTED_GEN1_INT)) {
+        record_wake(k_uptime_get());
+    }
+}
+
+static void polled(struct k_timer *timer)
+{
+    ARG_UNUSED(timer);
+    k_work_submit(&work);
+}
+
+static void interrupted(const struct device *port, struct gpio_callback *cb, gpio_port_pins_t pins)
+{
+    ARG_UNUSED(port);
+    ARG_UNUSED(cb);
+    ARG_UNUSED(pins);
+    record_wake(k_uptime_get());
+    k_work_submit(&work);
+}
+
+int motion_init(void)
+{
+    if (!i2c_is_ready_dt(&bus) || !gpio_is_ready_dt(&wake)) {
+        return -ENODEV;
+    }
+    k_work_init(&work, sample);
+    struct bma400_sensor_conf settings[2] = {
+        {.type = BMA400_ACCEL},
+        {.type = BMA400_GEN1_INT},
+    };
+    if (bma400_init(&sensor) || bma400_soft_reset(&sensor) ||
+        bma400_get_sensor_conf(settings, ARRAY_SIZE(settings), &sensor)) {
+        return -EIO;
+    }
+    settings[0].param.accel.odr = BMA400_ODR_100HZ;
+    settings[0].param.accel.range = BMA400_RANGE_2G;
+    settings[0].param.accel.data_src = BMA400_DATA_SRC_ACCEL_FILT_1;
+    settings[1].param.gen_int = (struct bma400_gen_int_conf){
+        .axes_sel = BMA400_AXIS_XYZ_EN, .criterion_sel = BMA400_ACTIVITY_INT,
+        .evaluate_axes = BMA400_ANY_AXES_INT, .ref_update = BMA400_UPDATE_EVERY_TIME,
+        .data_src = BMA400_DATA_SRC_ACC_FILT1, .int_chan = BMA400_INT_CHANNEL_1,
+        .gen_int_thres = CONFIG_POCKETPET_MOTION_THRESHOLD,
+        .gen_int_dur = CONFIG_POCKETPET_MOTION_DURATION,
+    };
+    struct bma400_device_conf pin = {.type = BMA400_INT_PIN_CONF};
+    pin.param.int_conf.int_chan = BMA400_INT_CHANNEL_1;
+    pin.param.int_conf.pin_conf = (wake.dt_flags & GPIO_ACTIVE_LOW) ?
+        BMA400_INT_PUSH_PULL_ACTIVE_0 : BMA400_INT_PUSH_PULL_ACTIVE_1;
+    struct bma400_int_enable enable[] = {
+        {.type = BMA400_GEN1_INT_EN, .conf = BMA400_ENABLE},
+        {.type = BMA400_LATCH_INT_EN, .conf = BMA400_ENABLE},
+    };
+    if (bma400_set_sensor_conf(settings, ARRAY_SIZE(settings), &sensor) ||
+        bma400_set_device_conf(&pin, 1, &sensor) ||
+        bma400_set_power_mode(BMA400_MODE_NORMAL, &sensor)) {
+        return -EIO;
+    }
+    if (!IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL)) {
+        gpio_init_callback(&wake_callback, interrupted, BIT(wake.pin));
+        if (gpio_pin_configure_dt(&wake, GPIO_INPUT) || gpio_add_callback(wake.port, &wake_callback) ||
+            gpio_pin_interrupt_configure_dt(&wake, GPIO_INT_EDGE_TO_ACTIVE)) {
+            return -EIO;
+        }
+    }
+    if (bma400_enable_interrupt(enable, ARRAY_SIZE(enable), &sensor)) {
+        return -EIO;
+    }
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL)) {
+        k_timer_init(&poll_timer, polled, NULL);
+        k_timeout_t period = K_MSEC(CONFIG_POCKETPET_MOTION_POLL_MS);
+        k_timer_start(&poll_timer, period, period);
+    }
+    return 0;
+}

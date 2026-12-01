@@ -24,7 +24,7 @@ A notification on State is a routine update. One becomes due every routine sync 
 
 The tag can hold a routine update for a configured time so that later updates share its notification. The hold is zero by default, which sends each update when it is due. With a hold, the central sees mood changes up to that much later, and a Find write makes the tag send a held update early. The policy is in [`firmware/core/sync_policy.h`](../firmware/core/sync_policy.h).
 
-Writing `0x01` to Find starts the Find indication if the link is up. Any other length or value is rejected with an ATT error: Invalid Attribute Value Length for a length other than 1, Value Not Allowed for another byte, and Invalid Offset for a non-zero offset.
+Writing `0x01` to Find starts the Find indication if the link is up. Any other length or value is rejected with an ATT error: Invalid Attribute Value Length for a length other than 1, Value Not Allowed for another byte, and Invalid Offset for a non-zero offset. A write with response returns Insufficient Resources when the action queue is full. A successful write acknowledgement means the tag queued Find. Physical motor onset requires a separate observation.
 
 ## RQ2 connection parameters
 

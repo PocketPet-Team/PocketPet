@@ -6,7 +6,32 @@ Run the commands below from `experiments/analysis/`. Start with a [run manifest]
 
 Use the timestamp column of the PPK2 export as the clock for each run, in milliseconds. Align phone, rig and video timestamps to that clock before entering them. Keep the original observations, synchronization reference and trial order with the raw capture. Copy the [marker map](../firmware/app/ppk2-markers.json) for the flashed firmware into the manifest. Start recording before the first relevant edge and continue past the last outcome or deadline.
 
-The optional `observations` object accepts `rq3`, `rq4` and `responses` independently. For these sections, export continuous, uniformly sampled data with resolved levels on the lines the trial needs. An averaged transition marked `X`, an undriven line or a dropped sample makes edge timing ambiguous. RQ3 needs the state lines. RQ4 needs all mapped lines to identify concurrent events. Ordinary charge summaries still report capture-quality counts.
+The optional `observations` object accepts `rq2`, `rq3`, `rq4` and `responses` independently. For these sections, export continuous, uniformly sampled data with resolved levels on the lines the trial needs. An averaged transition marked `X`, an undriven line or a dropped sample makes edge timing ambiguous. RQ3 needs the state lines. RQ4 needs all mapped lines to identify concurrent events. Ordinary charge summaries still report capture-quality counts.
+
+### RQ2 clock and connection interval
+
+Supply a capture trimmed to the equal-duration charge window. Read the RQ2 characteristic immediately before and after it, using the same uninterrupted connection. Record the running LF clock from the boot log. Insert this object under `observations.rq2` (example values only):
+
+```json
+{
+  "observed_lfclk": "RC",
+  "calibration_period_ms": 4000,
+  "same_link": true,
+  "before": {"requestedUnits": 24, "activeUs": 30000, "configuredTxDBm": 0, "latency": 0, "timeoutUnits": 400, "updateCount": 3},
+  "after":  {"requestedUnits": 24, "activeUs": 30000, "configuredTxDBm": 0, "latency": 0, "timeoutUnits": 400, "updateCount": 3}
+}
+```
+
+Use `"crystal"` and omit the calibration period for crystal runs. The packet fields match the companion's decoded `LinkParameters`. The active interval must equal the request in microseconds, both reads must agree (including the update count), and the entire PPK2 window must decode as connected. Keep rejected or renegotiated runs with their original observations for separate review.
+
+Within a workload, use a shared `pair_id` for a randomized block of four runs, one per clock and active interval. Record `rq: RQ2`, `workload`, the common `board_id`, `command_sequence`, `feedback_settings` and the usual metadata. Process one matched condition at a time:
+
+```sh
+uv run pocketpet-analysis summarize "raw/*.run.json" --output-dir summaries
+uv run pocketpet-analysis clock-savings "summaries/*.summary.json" --seed 1
+```
+
+The first result for each clock uses short minus long charge, in µC. The interaction uses RC saving minus crystal saving within each four-run block. Its 95% interval resamples whole blocks. Two complete blocks are needed to calculate intervals. Use at least ten for a formal comparison.
 
 ### RQ3 separation and return
 
@@ -109,3 +134,17 @@ Run the executable synthetic examples and their failure cases with pytest.
 ```sh
 uv run pytest -q tests/test_bench.py tests/test_power.py
 ```
+
+### Import a phone window
+
+The live bench screen writes one JSON object per line in a new file for each session. Identify the PPK2 integration boundaries on the phone's elapsed clock using a shared timing reference. Read parameters once before and once after the window, then extract the observation from the phone log:
+
+```sh
+uv run pocketpet-analysis phone-window phone.jsonl --start-ms 15000 --end-ms 25000 --lfclk RC --calibration-period-ms 4000 -o rq2.json
+```
+
+Place the resulting object at `observations.rq2`. A disconnect, service invalidation, changed link epoch, overlapping read or changed parameter count invalidates the window. The tag boot log supplies the observed clock. The firmware configuration supplies the calibration period.
+
+### Timed full-to-cutoff discharge
+
+Run `uv run pocketpet-analysis discharge discharge.json` on a separate discharge record. Supply the usual `metadata`, `run_id`, `workload`, a description of the observed `cutoff_criterion`, `full_at_start: true`, and monotonic `start_s` and `end_s` from a single clock. For a finished discharge set `cutoff_observed: true` and supply increasing cumulative delivered-charge meter readings `meter_start_mah` and `meter_end_mah` taken at the boundaries. The result reports elapsed runtime, measured usable capacity, and capacity divided by 60 in mAh/day. For an interrupted capture set `cutoff_observed: false`. Its elapsed time is retained and capacity and runtime stay null.

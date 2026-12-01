@@ -7,12 +7,18 @@ on:
       - firmware/app/**
       - firmware/core/**
       - firmware/west.yml
+      - firmware/tests/**
+      - experiments/replay-controller/**
+      - experiments/workloads/replay-smoke.schedule.json
       - .github/workflows/firmware-zephyr.yml
   pull_request:
     paths:
       - firmware/app/**
       - firmware/core/**
       - firmware/west.yml
+      - firmware/tests/**
+      - experiments/replay-controller/**
+      - experiments/workloads/replay-smoke.schedule.json
       - .github/workflows/firmware-zephyr.yml
 
 permissions:
@@ -78,3 +84,14 @@ jobs:
               grep -x "CONFIG_CLOCK_CONTROL_NRF_K32SRC_${clock^^}=y" "$out/app/zephyr/.config"
             done
           done
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: Run virtual bench and target builds
+        run: |
+          export BENCH_BUILD_DIR="$PWD/build/bench"
+          export BMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
+          export TRIAL_SOURCE="$BENCH_BUILD_DIR/smoke.c"
+          mkdir -p "$BENCH_BUILD_DIR"
+          uv run --project pocketpet/experiments/analysis --locked pocketpet-analysis \
+            compile-schedule pocketpet/experiments/workloads/replay-smoke.schedule.json \
+            --pulse-ms 5 -o "$TRIAL_SOURCE"
+          bash pocketpet/firmware/tests/verify-bench.sh

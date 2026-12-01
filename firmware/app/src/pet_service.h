@@ -17,16 +17,18 @@
 #define PET_FIND_UUID_VAL PET_UUID_ENCODE(0x0003)
 #define PET_RQ2_UUID_VAL PET_UUID_ENCODE(0x0004)
 
+struct bt_conn;
+
 struct pet_service_callbacks {
     /* A peer wrote the Find characteristic. Runs in the Bluetooth RX thread. */
-    void (*find_requested)(void);
+    bool (*find_requested)(void);
     /* A peer enabled or disabled state notifications. Runs in the Bluetooth RX thread. */
     void (*notifications_changed)(bool enabled);
     /*
      * A state notification has been transmitted. Not called for one the stack
      * drops, for example on disconnection. May run in a Bluetooth thread.
      */
-    void (*state_sent)(void);
+    void (*state_sent)(uintptr_t generation);
 };
 
 void pet_service_init(const struct pet_service_callbacks *callbacks);
@@ -40,6 +42,6 @@ void pet_service_note_param_update(void);
 #endif
 
 /* Notify subscribed peers of the stored mood; returns 0 or a negative errno. */
-int pet_service_notify_state(void);
+int pet_service_notify_state(struct bt_conn *conn, uintptr_t generation);
 
 #endif

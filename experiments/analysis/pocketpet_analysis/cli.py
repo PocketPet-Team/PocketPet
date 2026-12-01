@@ -20,8 +20,10 @@ from pocketpet_analysis.attribution import attribute_charge
 from pocketpet_analysis.breakeven import break_even
 from pocketpet_analysis.compare import compare_runs
 from pocketpet_analysis.manifest import load_manifest
-from pocketpet_analysis.power import check_load, mixed_day, positive
+from pocketpet_analysis.motion import check_replay, score_motion
+from pocketpet_analysis.power import check_load, discharge, mixed_day, positive
 from pocketpet_analysis.ppk2 import DEFAULT_CHUNK_ROWS, read_capture
+from pocketpet_analysis.rq2 import check_window, clock_savings, phone_window
 from pocketpet_analysis.runplan import load_definition, write_run_files
 from pocketpet_analysis.stats import DEFAULT_RESAMPLES, success_rate_ci
 from pocketpet_analysis.synthetic import write_synthetic_pairs, write_synthetic_sweep
@@ -34,7 +36,8 @@ HOURS_PER_DAY = 24.0
 def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict[str, Any]:
     """Build the compact summary for one run: labels, totals, and attributed charge."""
     manifest = load_manifest(manifest_path)
-    trace = MarkerTrace(manifest.markers, manifest.observations) if manifest.observations else None
+    obs = manifest.observations
+    trace = MarkerTrace(manifest.markers, obs) if obs.keys() & {"rq3", "rq4", "responses"} else None
     result = attribute_charge(
         read_capture(manifest.capture, chunk_rows),
         manifest.markers,
@@ -56,8 +59,9 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
         summary["notes"] = manifest.notes
     if manifest.calibration is not None:
         summary["calibration"] = check_load(manifest.calibration, summary)
+    if "rq2" in obs:
+        summary["rq2"] = check_window(obs["rq2"], summary)
     if trace is not None:
-        obs = manifest.observations
         if "rq3" in obs:
             summary["rq3"] = trials.reconnect(trace, obs["rq3"])
         if "rq4" in obs:
@@ -201,6 +205,17 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--metric", default="total.charge_uc")
     add_bootstrap_options(command)
 
+    command = add("phone-window", "extract RQ2 observations from a live phone JSONL log")
+    command.add_argument("log", type=Path)
+    command.add_argument("--start-ms", type=int, required=True)
+    command.add_argument("--end-ms", type=int, required=True)
+    command.add_argument("--lfclk", choices=("RC", "crystal"), required=True)
+    command.add_argument("--calibration-period-ms", type=int)
+
+    command = add("clock-savings", "compare short-to-long charge savings on crystal and RC")
+    command.add_argument("summaries", type=Path, nargs="+")
+    add_bootstrap_options(command)
+
     command = add("response", "share of trials that responded within a latency threshold")
     command.add_argument("trials", type=Path, help="CSV with run_id and latency_ms columns")
     command.add_argument("--threshold-ms", type=float, required=True)
@@ -214,6 +229,9 @@ def _parser() -> argparse.ArgumentParser:
     command = add("response-criteria", "score button and nearby Find trials by run and condition")
     command.add_argument("summaries", type=Path, nargs="+")
     add_bootstrap_options(command)
+
+    command = add("discharge", "report elapsed time and usable capacity at observed cutoff")
+    command.add_argument("record", type=Path)
 
     command = add("mixed-day", "project a 24-hour workload from a profiled run")
     command.add_argument("profile", type=Path, help="run summary with state and event attribution")
@@ -254,6 +272,17 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--seed", type=int, default=0)
     command.add_argument("--prefix", default="wake-sweep", help="start of each schedule_id")
 
+    command = add("score-motion", "score labeled pickups and unnecessary wakes in one recording")
+    command.add_argument("recording", type=Path, help="JSON sidecar with labels and interrupt CSV")
+
+    command = add("check-replay", "match recorded wake edges to an aligned trigger schedule")
+    command.add_argument("recording", type=Path)
+    command.add_argument("schedule", type=Path)
+
+    command = add("compile-schedule", "emit a C schedule for the replay controller")
+    command.add_argument("schedule", type=Path)
+    command.add_argument("--pulse-ms", type=int, required=True)
+
     command = add("import-schedule", "turn recorded interrupt times into a trigger schedule")
     command.add_argument("recording", type=Path, help="CSV with a time_ms column")
     command.add_argument("--schedule-id", required=True)
@@ -286,6 +315,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 summaries, metric=args.metric, seed=args.seed, resamples=args.resamples
             )
             _emit(result, args.output)
+        elif args.command == "phone-window":
+            _emit(
+                phone_window(
+                    args.log, args.start_ms, args.end_ms, args.lfclk, args.calibration_period_ms
+                ),
+                args.output,
+            )
+        elif args.command == "clock-savings":
+            summaries = [_read_json(path) for path in _expand(args.summaries)]
+            _emit(clock_savings(summaries, args.seed, args.resamples), args.output)
         elif args.command == "response":
             result = response_rate(
                 args.trials, args.threshold_ms, args.target, args.seed, args.resamples
@@ -294,6 +333,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "response-criteria":
             summaries = [_read_json(path) for path in _expand(args.summaries)]
             _emit(trials.response_criteria(summaries, args.seed, args.resamples), args.output)
+        elif args.command == "discharge":
+            _emit(discharge(_read_json(args.record)), args.output)
         elif args.command == "mixed-day":
             measured = _read_json(args.measured_day) if args.measured_day else None
             _emit(
@@ -337,6 +378,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             for schedule in generated:
                 print(schedules.save(schedule, args.out_dir))
+        elif args.command == "score-motion":
+            _emit(score_motion(args.recording), args.output)
+        elif args.command == "check-replay":
+            _emit(check_replay(args.recording, schedules.load(args.schedule)), args.output)
+        elif args.command == "compile-schedule":
+            source = schedules.replay_source(schedules.load(args.schedule), args.pulse_ms)
+            if args.output:
+                args.output.write_text(source, encoding="utf-8")
+            else:
+                sys.stdout.write(source)
         elif args.command == "import-schedule":
             schedule = schedules.from_recording(
                 args.recording,

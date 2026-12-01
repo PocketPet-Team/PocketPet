@@ -79,8 +79,9 @@ static ssize_t write_find(struct bt_conn *conn, const struct bt_gatt_attr *attr,
         break;
     }
 
-    if (service_callbacks != NULL && service_callbacks->find_requested != NULL) {
-        service_callbacks->find_requested();
+    if (service_callbacks == NULL || service_callbacks->find_requested == NULL ||
+        !service_callbacks->find_requested()) {
+        return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_RESOURCES);
     }
     return len;
 }
@@ -127,14 +128,14 @@ void pet_service_set_mood(uint8_t mood)
 static void state_notification_sent(struct bt_conn *conn, void *user_data)
 {
     ARG_UNUSED(conn);
-    ARG_UNUSED(user_data);
+
 
     if (service_callbacks != NULL && service_callbacks->state_sent != NULL) {
-        service_callbacks->state_sent();
+        service_callbacks->state_sent((uintptr_t)user_data);
     }
 }
 
-int pet_service_notify_state(void)
+int pet_service_notify_state(struct bt_conn *conn, uintptr_t generation)
 {
     uint8_t value[STATE_BYTES];
     struct bt_gatt_notify_params params = {
@@ -142,8 +143,12 @@ int pet_service_notify_state(void)
         .data = value,
         .len = sizeof(value),
         .func = state_notification_sent,
+        .user_data = (void *)generation,
     };
 
     encode_state(value);
-    return bt_gatt_notify_cb(NULL, &params);
+    if (!bt_gatt_is_subscribed(conn, params.attr, BT_GATT_CCC_NOTIFY)) {
+        return -ENOTCONN;
+    }
+    return bt_gatt_notify_cb(conn, &params);
 }

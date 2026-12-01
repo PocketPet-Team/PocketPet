@@ -54,6 +54,16 @@ unsigned int marker_event_channel(enum marker_event event);
  */
 uint8_t marker_levels(enum marker_state state, uint8_t active_events);
 
+/* One transfer marker covers all submissions still outstanding on a link.
+ * The caller serializes these operations with the corresponding GPIO writes. */
+struct marker_transfers {
+    uintptr_t generation;
+    unsigned int outstanding;
+};
+uintptr_t marker_transfer_begin(struct marker_transfers *state);
+void marker_transfer_end(struct marker_transfers *state, uintptr_t generation);
+bool marker_transfers_lost(struct marker_transfers *state);
+
 /* Names used in run manifests and summaries; NULL for an out-of-range value. */
 const char *marker_state_name(enum marker_state state);
 const char *marker_event_name(enum marker_event event);

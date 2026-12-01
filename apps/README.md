@@ -1,6 +1,6 @@
 # PocketPet trial recorder
 
-Run a simulated BLE trial on an iPhone simulator or from the Mac terminal. Both use the same Swift recorder, virtual clock and packet decoder. The transport is scripted. Live Core Bluetooth discovery, locked-phone trials and physical timing still require a device integration.
+Run a simulated BLE trial on an iPhone simulator or from the Mac terminal. Both use the same Swift recorder, virtual clock and packet decoder. A separate live bench screen uses Core Bluetooth and stores timestamped phone observations. The wireless path and locked-phone behavior await verification on a tag and phone.
 
 ## Run a trial on Mac
 
@@ -54,6 +54,10 @@ swift test --disable-xctest -Xswiftc -plugin-path \
   -Xswiftc "$(xcode-select -p)/usr/lib/swift/host/plugins/testing"
 ```
 
-## Device work after bring-up
+## Live bench session
 
-The live transport will discover and connect to the tag, read negotiated connection parameters and record locked-phone separations. Nearby Find trials cover 1 m, 5 m and 10 m in line-of-sight and in-bag conditions. State freshness trials require synchronized phone receipts and transfer markers. The [bench protocol](../docs/bench-analysis.md) defines the observations used to score each trial.
+Open **Live bench session**, choose **Start scanning**, and select the intended tag. The scanner filters by the PocketPet service UUID. After each connection it discovers characteristics, subscribes to State and enables Find and the optional RQ2 read as each becomes available. After link loss it requests reconnection to the same peripheral. The app declares the Bluetooth central background mode.
+
+Set the distance and placement before a Find request. The phone log distinguishes the request from the GATT write acknowledgement. Use synchronized video or a calibrated marker for physical motor onset. Use **Read link parameters** before and after a quiet RQ2 window. Foreground departure and return buttons timestamp operator marks. Use an external synchronized reference for physical departure and return during locked-phone trials.
+
+Each live session creates a unique JSONL file in the app's Documents folder. Rows carry elapsed `phone_ms`, `link_epoch` and decoded parameters or raw bytes where applicable. Scene changes are logged while the screen is active. Keep the screen open during a session. **End session** closes the log and enables sharing. Earlier and interrupted logs remain available through Files. Preserve the phone log with its run manifest and align its clock to the capture before analysis. [Bench analysis](../docs/bench-analysis.md#import-a-phone-window)

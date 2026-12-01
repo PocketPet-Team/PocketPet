@@ -1,0 +1,283 @@
+import Combine
+import CoreBluetooth
+import Foundation
+
+/// All callbacks and UI actions run on the main queue. Only an explicitly
+/// selected peripheral is eligible for reconnect during this session.
+final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate
+{
+  private static let service = CBUUID(string: "D0F80001-B8BF-4FA6-A92B-FAD4AB69A07D")
+  private static let state = CBUUID(string: "D0F80002-B8BF-4FA6-A92B-FAD4AB69A07D")
+  private static let find = CBUUID(string: "D0F80003-B8BF-4FA6-A92B-FAD4AB69A07D")
+  private static let rq2 = CBUUID(string: "D0F80004-B8BF-4FA6-A92B-FAD4AB69A07D")
+
+  struct Candidate: Identifiable {
+    let peripheral: CBPeripheral
+    let signal: Int
+    var id: UUID { peripheral.identifier }
+  }
+
+  @Published private(set) var candidates: [Candidate] = []
+  @Published private(set) var active = false
+  @Published private(set) var status = "Ready"
+  @Published private(set) var lastEvent = ""
+  @Published private(set) var canFind = false
+  @Published private(set) var canReadParameters = false
+  @Published private(set) var file: URL?
+  @Published private(set) var logError: String?
+  private var log: FileHandle?
+  private var start = ContinuousClock.now
+  private var central: CBCentralManager?
+  private var peer: CBPeripheral?
+  private var find: CBCharacteristic?
+  private var rq2: CBCharacteristic?
+  private var epoch = 0
+
+  private var lastLinkLossMs: Int64?
+  private var elapsedMs: Int64 {
+    let d = start.duration(to: .now).components
+    return d.seconds * 1000 + d.attoseconds / 1_000_000_000_000_000
+  }
+
+  func begin(scene: String) {
+    guard !active else { return }
+    do {
+      let directory = try FileManager.default.url(
+        for: .documentDirectory, in: .userDomainMask,
+        appropriateFor: nil, create: true)
+      let url = directory.appendingPathComponent("phone-\(UUID().uuidString).jsonl")
+      try Data().write(to: url, options: .withoutOverwriting)
+      log = try FileHandle(forWritingTo: url)
+      file = url
+    } catch {
+      logError = error.localizedDescription
+      return
+    }
+    logError = nil
+    active = true
+    epoch = 0
+    lastLinkLossMs = nil
+    start = .now
+    status = "Checking Bluetooth"
+    note("sessionStarted", details: ["scene": scene])
+    central = CBCentralManager(delegate: self, queue: .main)
+  }
+
+  func stop() {
+    guard active else { return }
+    active = false
+    central?.stopScan()
+    if let peer { central?.cancelPeripheralConnection(peer) }
+    central?.delegate = nil
+    peer?.delegate = nil
+    central = nil
+    peer = nil
+    candidates.removeAll()
+    resetCharacteristics()
+    note("sessionEnded")
+    do { try log?.close() } catch { logError = error.localizedDescription }
+    log = nil
+    status = "Session ended"
+  }
+
+  func note(_ event: String, details: [String: Any] = [:]) {
+    guard let log else { return }
+    let ms = elapsedMs
+    let record: [String: Any] = [
+      "event": event, "phone_ms": ms, "link_epoch": epoch,
+      "details": details,
+    ]
+    do {
+      var row = try JSONSerialization.data(withJSONObject: record, options: .sortedKeys)
+      row.append(10)
+      try log.write(contentsOf: row)
+      lastEvent = "\(ms) ms · \(event)"
+    } catch {
+      logError = error.localizedDescription
+    }
+  }
+
+  func connect(_ candidate: Candidate) {
+    guard active, central?.state == .poweredOn, peer == nil else { return }
+    central?.stopScan()
+    peer = candidate.peripheral
+    candidate.peripheral.delegate = self
+    candidates.removeAll()
+    status = "Connecting"
+    note("connectionRequested")
+    central?.connect(candidate.peripheral)
+  }
+
+  func sendFind(distance: Int, placement: String, scene: String) {
+    guard canFind, let find, let peer, peer.state == .connected else { return }
+    canFind = false
+    var details: [String: Any] = ["distance_m": distance, "placement": placement, "scene": scene]
+    if let lastLinkLossMs { details["since_link_loss_ms"] = elapsedMs - lastLinkLossMs }
+    note("findRequested", details: details)
+    peer.writeValue(Data(PocketPetWire.findRequest), for: find, type: .withResponse)
+  }
+
+  func readParameters() {
+    guard canReadParameters, let rq2, let peer, peer.state == .connected else { return }
+    canReadParameters = false
+    note("parametersRequested")
+    peer.readValue(for: rq2)
+  }
+
+  private func resetCharacteristics() {
+    find = nil
+    rq2 = nil
+    canFind = false
+    canReadParameters = false
+  }
+
+  func centralManagerDidUpdateState(_ manager: CBCentralManager) {
+    guard active, manager === central else { return }
+    if manager.state == .poweredOn {
+      if let peer {
+        status = "Reconnecting"
+        manager.connect(peer)
+      } else {
+        status = "Scanning"
+        manager.scanForPeripherals(withServices: [Self.service])
+      }
+    } else {
+      resetCharacteristics()
+      candidates.removeAll()
+      peer?.delegate = nil
+      peer = nil
+      status =
+        manager.state == .unauthorized ? "Bluetooth permission required" : "Bluetooth unavailable"
+    }
+    note("bluetoothState", details: ["value": manager.state.rawValue])
+  }
+
+  func centralManager(
+    _ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+    advertisementData: [String: Any], rssi: NSNumber
+  ) {
+    guard active, central === self.central, peer == nil,
+      !candidates.contains(where: { $0.id == peripheral.identifier })
+    else { return }
+    candidates.append(Candidate(peripheral: peripheral, signal: rssi.intValue))
+  }
+
+  func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+    guard active, peripheral === peer else { return }
+    epoch += 1
+    status = "Discovering service"
+    note("connected")
+    peripheral.discoverServices([Self.service])
+  }
+
+  func centralManager(
+    _ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral,
+    error: Error?
+  ) {
+    guard active, peripheral === peer else { return }
+    note("connectionFailed", details: ["code": (error as NSError?)?.code ?? 0])
+    peer = nil
+    status = "Scanning"
+    if central.state == .poweredOn { central.scanForPeripherals(withServices: [Self.service]) }
+  }
+
+  func centralManager(
+    _ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
+    error: Error?
+  ) {
+    guard active, peripheral === peer else { return }
+    resetCharacteristics()
+    status = "Reconnecting"
+    lastLinkLossMs = elapsedMs
+    note("disconnected", details: ["code": (error as NSError?)?.code ?? 0])
+    if central.state == .poweredOn { central.connect(peripheral) }
+  }
+
+  func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+    guard active, peripheral === peer,
+      invalidatedServices.contains(where: { $0.uuid == Self.service })
+    else { return }
+    resetCharacteristics()
+    note("serviceInvalidated")
+    peripheral.discoverServices([Self.service])
+  }
+
+  func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+    guard active, peripheral === peer else { return }
+    guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == Self.service })
+    else {
+      status = "Service unavailable"
+      note("serviceDiscoveryFailed")
+      return
+    }
+    peripheral.discoverCharacteristics([Self.state, Self.find, Self.rq2], for: service)
+  }
+
+  func peripheral(
+    _ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService,
+    error: Error?
+  ) {
+    guard active, peripheral === peer else { return }
+    guard error == nil else {
+      status = "Discovery failed"
+      note("characteristicDiscoveryFailed")
+      return
+    }
+    let chars = service.characteristics ?? []
+    find = chars.first { $0.uuid == Self.find && $0.properties.contains(.write) }
+    rq2 = chars.first { $0.uuid == Self.rq2 && $0.properties.contains(.read) }
+    canFind = find != nil
+    canReadParameters = rq2 != nil
+    status = "Connected"
+    if let state = chars.first(where: { $0.uuid == Self.state && $0.properties.contains(.notify) })
+    {
+      peripheral.setNotifyValue(true, for: state)
+    } else {
+      note("stateUnavailable")
+    }
+  }
+
+  func peripheral(
+    _ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
+    error: Error?
+  ) {
+    guard active, peripheral === peer else { return }
+    note("subscription", details: ["enabled": characteristic.isNotifying && error == nil])
+  }
+
+  func peripheral(
+    _ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic,
+    error: Error?
+  ) {
+    guard active, peripheral === peer, characteristic === find else { return }
+    canFind = true
+    if let error = error as NSError? {
+      note("findWriteFailed", details: ["domain": error.domain, "code": error.code])
+    } else {
+      note("findWriteAcknowledged")
+    }
+  }
+
+  func peripheral(
+    _ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic,
+    error: Error?
+  ) {
+    guard active, peripheral === peer else { return }
+    if characteristic === rq2 { canReadParameters = true }
+    guard error == nil, let bytes = characteristic.value.map(Array.init) else {
+      note(characteristic === rq2 ? "parametersReadFailed" : "stateReadFailed")
+      return
+    }
+    do {
+      if characteristic === rq2 {
+        let params = try PocketPetWire.parameters(bytes)
+        let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(params))
+        note("parametersReceived", details: ["parameters": fields, "bytes": bytes])
+      } else if characteristic.uuid == Self.state {
+        note("stateReceived", details: ["mood": try PocketPetWire.mood(bytes), "bytes": bytes])
+      }
+    } catch {
+      note(characteristic === rq2 ? "invalidParameters" : "invalidState", details: ["bytes": bytes])
+    }
+  }
+}

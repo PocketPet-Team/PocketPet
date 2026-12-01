@@ -48,6 +48,72 @@ config POCKETPET_SYNC_MAX_HOLD_MS
 	  so later updates, or a Find exchange, share its transfer. RQ4 sets
 	  the freshness limit this value must respect.
 
+config POCKETPET_PANEL
+	bool "Render bench frames on the pocketpet-panel devicetree alias"
+	select DISPLAY
+	help
+	  Updates on boot, button and routine state ticks. Supply a byte-aligned
+	  monochrome panel with driver-managed VCOM in the board overlay.
+
+config POCKETPET_DISPLAY_RETAIN
+	bool "Retain an unchanged frame at routine ticks"
+	depends on POCKETPET_PANEL
+	help
+	  Skip writes only when the last successful frame already shows the
+	  desired image. Leave disabled for the matched redraw baseline.
+
+config POCKETPET_MOTION
+	bool "Enable BMA400 acquisition through the pocketpet-motion alias"
+	select I2C
+
+if POCKETPET_MOTION
+
+config POCKETPET_MOTION_POLL
+	bool "Poll BMA400 status and acceleration instead of waiting for the wake input"
+
+config POCKETPET_MOTION_POLL_MS
+	int "Polling period in milliseconds"
+	range 1 60000
+	default 100
+
+config POCKETPET_MOTION_THRESHOLD
+	int "Generic interrupt threshold in BMA400 register units"
+	range 1 255
+	default 10
+
+config POCKETPET_MOTION_DURATION
+	int "Generic interrupt duration in filter samples"
+	range 1 65535
+	default 1
+
+config POCKETPET_MOTION_CAPTURE
+	bool "Collect wake times in RAM for post-run serial export"
+	depends on SHELL
+
+config POCKETPET_WAKE_CAPACITY
+	int "Maximum retained wake timestamps"
+	depends on POCKETPET_MOTION_CAPTURE
+	range 1 4096
+	default 512
+
+endif
+
+config POCKETPET_MOTOR
+	bool "Play Find feedback on a DRV2605 ERM actuator"
+	select I2C
+	select HAPTICS
+
+if POCKETPET_MOTOR
+config POCKETPET_ERM_LIBRARY
+	int "ERM waveform library"
+	range 1 5
+	default 1
+config POCKETPET_ERM_EFFECT
+	int "ROM effect index"
+	range 1 123
+	default 1
+endif
+
 config POCKETPET_FIND_INDICATION_MS
 	int "Find indication length (ms)"
 	default 500

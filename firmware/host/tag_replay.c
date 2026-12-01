@@ -52,6 +52,10 @@ static bool separation(bool timer_first)
     CHECK(action.send_state && action.sync.flushed_updates == 1);
     CHECK(!action.sync.arm_hold_timer);
     CHECK(!tag_dispatch(&tag, TAG_HOLD_TIMER, 182, true).send_state);
+    tag_dispatch(&tag, TAG_DISCONNECTED_PENDING, 190, false);
+    tag_dispatch(&tag, TAG_CONNECTED, 200, false);
+    CHECK(tag_dispatch(&tag, TAG_SUBSCRIBED, 201, true).send_state);
+    CHECK(!tag_dispatch(&tag, TAG_SUBSCRIBED, 202, true).send_state);
     return true;
 }
 

@@ -30,6 +30,7 @@ private struct RecorderScreen: View {
   var body: some View {
     NavigationStack {
       List {
+        Section { NavigationLink("Live bench session") { BenchScreen() } }
         Section("Simulated BLE trial") {
           Picker("Scenario", selection: $scenario) {
             ForEach(Scenario.allCases) { Text($0.title).tag($0) }
@@ -102,8 +103,8 @@ private struct RecorderScreen: View {
   }
 }
 
-private extension Input {
-  var title: String {
+extension Input {
+  fileprivate var title: String {
     switch self {
     case .connected: return "Link restored"
     case .disconnected: return "Link lost"
