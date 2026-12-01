@@ -48,6 +48,10 @@ jobs:
         run: >
           west build -b "$BOARD" -d build/default pocketpet/firmware/app --
           -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+      - name: Build the RQ3 fixed-rate baseline
+        run: >
+          west build -b "$BOARD" -d build/rq3-fixed pocketpet/firmware/app --
+          -DEXTRA_CONF_FILE=rq3-fixed.conf -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
       - name: Build the RC clock image
         run: >
           west build -b "$BOARD" -d build/clock-rc pocketpet/firmware/app --
@@ -64,6 +68,15 @@ jobs:
           grep -x 'CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y' build/clock-rc/app/zephyr/.config
           grep -x 'CONFIG_POCKETPET_PPK2_MARKERS=y' build/default/app/zephyr/.config
           grep -x '# CONFIG_POCKETPET_PPK2_MARKERS is not set' build/no-markers/app/zephyr/.config
+          default_config=build/default/app/zephyr/.config
+          fixed_config=build/rq3-fixed/app/zephyr/.config
+          grep -x '# CONFIG_POCKETPET_ADV_FIXED_RATE is not set' "$default_config"
+          grep -x 'CONFIG_POCKETPET_ADV_FIXED_RATE=y' "$fixed_config"
+          initial=$(sed -n 's/^CONFIG_POCKETPET_ADV_FAST_INTERVAL=//p' "$default_config")
+          switching=$(sed -n 's/^CONFIG_POCKETPET_ADV_SLOW_INTERVAL=//p' "$default_config")
+          test "$switching" -gt "$initial"
+          grep -x "CONFIG_POCKETPET_ADV_FAST_INTERVAL=$initial" "$fixed_config"
+          grep -x "CONFIG_POCKETPET_ADV_SLOW_INTERVAL=$initial" "$fixed_config"
       - name: Build both RQ2 intervals on each clock
         run: |
           for clock in xtal rc; do

@@ -140,6 +140,28 @@ west build -b nrf52840dk/nrf52840 -d build/default <clone>/firmware/app
 
 These commands run from the directory that contains the clone, which becomes the west workspace. They have only been run in the CI container. Keep the SDK version in `west.yml`, in the container tag in [`firmware-zephyr.yml`](../.github/workflows/firmware-zephyr.yml), and in the install command above the same.
 
+### RQ3 advertising profiles
+
+Build the two nRF52840 DK images from the same source. The baseline adds
+[`rq3-fixed.conf`](app/rq3-fixed.conf). Both images use the same initial interval.
+The baseline keeps it for the entire separation. The defaults are 100 ms initially,
+then 1 s after 30 s of advertising in the candidate. These are bring-up settings.
+
+From a configured west workspace with the clone at `pocketpet`:
+
+```sh
+west build -b nrf52840dk/nrf52840 -d build/rq3-fixed pocketpet/firmware/app -- \
+  -DEXTRA_CONF_FILE=rq3-fixed.conf -DCONFIG_LOG=n -DCONFIG_BT_CTLR_TX_PWR_0=y
+west build -b nrf52840dk/nrf52840 -d build/rq3-switching pocketpet/firmware/app -- \
+  -DCONFIG_LOG=n -DCONFIG_BT_CTLR_TX_PWR_0=y
+```
+
+For a UART bring-up check, enable logging in both images. Apply any pilot changes
+to the initial interval to both builds. Before measuring, check each generated
+`app/zephyr/.config` for matching initial interval, LF clock, TX power and marker
+settings. Follow the [first separation trial](../docs/bench-analysis.md#first-rq3-pilot)
+to capture and score the two profiles.
+
 ### Flash
 
 `west flash -d <build-dir>` is the standard command for the DK, but it has not been run against a board yet. It needs SEGGER J-Link installed. Logging over the DK's UART is on for bring-up and adds current draw, so disable `CONFIG_LOG` before power measurements.

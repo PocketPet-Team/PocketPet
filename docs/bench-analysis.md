@@ -56,6 +56,33 @@ uv run pocketpet-analysis compare "summaries/*.summary.json" --metric rq3.mean_r
 
 Use the manifest filenames from your own run plan. Compare at least ten randomized matched pairs per formal condition. Each confidence interval resamples whole pairs. An unavailable metric is reported as an error identifying the run. For a zero baseline mean the absolute difference remains defined and the relative change is null.
 
+#### First RQ3 pilot
+
+1. Build the [fixed and switching images](../firmware/README.md#rq3-advertising-profiles).
+   Start with a logging-enabled bring-up. On the same DK and iPhone, establish the
+   link in [Live bench session](../apps/README.md#live-bench-session) and send a Find
+   request. LED2 checks the command path on the default DK build. A physical Find
+   trial needs the motor and its onset reference. Use the UART log to check that
+   advertising restarts at the same interval after link loss on both images and
+   that the switching image later changes interval.
+2. Use the logging-disabled images for charge captures. Run one matched pair per
+   return condition to check the workflow. In each condition use
+   `uv run pocketpet-analysis plan --pairs 1 --seed 1` to order the images, using
+   a different recorded seed for the second condition.
+   Use the same physical route, separation duration and locked iPhone in each pair.
+   Do a short and a long separation that put the candidate in `adv_fast` and
+   `adv_slow` respectively when the phone returns. Confirm the phase from the
+   markers, since the switch timer starts when the tag begins advertising after
+   link loss.
+3. Record physical departure and return with a synchronized external reference.
+   Keep the phone log and PPK2 capture, and enter the aligned times and a pilot
+   deadline in `observations.rq3`. Keep recording through the deadline.
+   Run `uv run pocketpet-analysis summarize <run.json>` for each capture and check
+   `state_at_return`, `apart_charge_uc`, `recovery_ms` and `timeouts`. The fixed
+   profile should show `adv_fast` at return in both conditions. Inspect the individual
+   summaries for the first pair. The paired report needs at least two pairs per
+   condition.
+
 ### RQ4 transfers and state freshness
 
 ```json
