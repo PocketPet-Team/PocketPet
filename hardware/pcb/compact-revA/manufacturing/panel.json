@@ -1,0 +1,43 @@
+{
+  "layout": {
+    "type": "grid",
+    "rows": 1,
+    "cols": 1,
+    "renamenet": "{orig}",
+    "renameref": "{orig}"
+  },
+  "framing": {
+    "type": "frame",
+    "width": "8mm",
+    "space": "2mm",
+    "cuts": "none",
+    "fillet": "2mm"
+  },
+  "tabs": {
+    "type": "fixed",
+    "hcount": 2,
+    "vcount": 1,
+    "width": "4.9mm"
+  },
+  "cuts": {
+    "type": "mousebites",
+    "drill": "0.60mm",
+    "spacing": "0.96mm",
+    "offset": "0mm"
+  },
+  "fiducials": {
+    "type": "3fid",
+    "hoffset": "4.5mm",
+    "voffset": "4.5mm",
+    "coppersize": "1mm",
+    "opening": "2mm",
+    "paste": false
+  },
+  "tooling": {
+    "type": "4hole",
+    "hoffset": "11mm",
+    "voffset": "4mm",
+    "size": "2mm",
+    "paste": false
+  }
+}

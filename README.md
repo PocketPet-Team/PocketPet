@@ -3,9 +3,11 @@
 An embedded virtual pet in keychain and fridge-magnet form factor with companion mobile experiences and low-power hardware/firmware co-design research at UC Irvine (UCI UROP Research Experience Fellowship, 2026–2027).
 
 > **Project Status: Early setup (pre-prototype).**
-> This repository has been initialized with documentation and module scaffolds. Production firmware, KiCad schematics/layouts, companion app code, and measured power datasets are not yet committed. Hardware choices, research protocols, and timelines described below reflect working engineering plans subject to faculty-mentor review and pilot calibration.
+> The [compact-revA schematic and pinout](hardware/pcb/compact-revA/README.md), routed PCB and [China-site manufacturing files](hardware/pcb/compact-revA/manufacturing/README.md) are available for pilot fabrication. Hardware bring-up, production firmware, companion app code and measured power datasets are pending on this branch. Hardware choices, research protocols, and timelines described below reflect working engineering plans subject to faculty-mentor review and pilot calibration.
 
 ## Overview & Engineering Targets
+
+PocketPet's sole engineering proposal is the battery-life hardware and firmware co-design study. The research questions and measurement plan are summarized in [System & Measurement Architecture](docs/architecture.md).
 
 PocketPet aims to combine responsive physical interactions (button presses, motion wakeup, haptic alerts, and a persistent low-power display) with multi-week battery autonomy on a tiny LiPo cell:
 
@@ -45,7 +47,7 @@ Evaluate power policies on the same board with matched workloads. Compare charge
 | **Compute & BLE** | Nordic nRF52840 DK | Raytac MDBT50Q-1MV2 | Primary BLE SoC; DK also serves as debugger-isolated fallback |
 | **LF Clock** | On-DK 32.768 kHz XTAL / RC | Abracon ABS07-32.768KHZ-9-T | External crystal vs. calibrated internal RC evaluation (RQ2) |
 | **Accelerometer** | SparkFun SEN-21208 (BMA400) | Bosch BMA400 (12-LGA) | Motion sensing and programmable interrupt wakeup (RQ1) |
-| **Display** | Adafruit 3502 SHARP Memory LCD (1.3") | Adafruit 3502 (via 2.54 mm headers) | Low-power reflective display with polarity inversion and resting-image retention |
+| **Display** | Adafruit 3502 SHARP Memory LCD (1.3") | Modified 3502-R1 on J5, with host 3.0 V supply and DISP driver | Low-power reflective display with polarity inversion and resting-image retention |
 | **Haptics** | Adafruit 2305 (DRV2605L) + ERM | TI DRV2605L + Vybronics VCLP1020B002L | Tactile vibration for nearby find requests and feedback |
 | **Power & Cell** | TI TPS63900EVM + Adafruit 1570 (100 mAh LiPo) | TI TPS63900 (3.3 V) + 100 mAh LiPo | High-efficiency regulation; battery-side profiling upstream of regulator |
 | **Bench Rig** | Nordic PPK2, STM32F103 + LTV-817, PCT2075, 0.1% resistors, LEDs | — | Upstream power integration, isolated workload replay, ambient temp, and video timing calibration |
