@@ -19,12 +19,10 @@
 
 #include <hal/nrf_clock.h>
 
-#include "adv_policy.h"
 #include "marker.h"
 #include "markers.h"
 #include "pet_service.h"
-#include "pet_state.h"
-#include "sync_policy.h"
+#include "tag.h"
 
 LOG_MODULE_REGISTER(pocketpet, LOG_LEVEL_INF);
 
@@ -43,23 +41,12 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_BT_CTLR_LE_POWER_CONTROL));
 #define BUTTON_LOCKOUT_MS 50
 #define EVENT_QUEUE_LENGTH 16
 
-enum app_event_source {
-    SOURCE_PET,
-    SOURCE_ADV,
-    SOURCE_SYNC,
-};
-
-struct app_event {
-    uint8_t source;
-    uint8_t code;
-};
-
 /*
  * Initialized in main() instead of with K_MSGQ_DEFINE, which names a linker
  * section after __FILE__ and breaks the build when the path contains a space.
  */
 static struct k_msgq event_queue;
-static char __aligned(4) event_queue_buffer[EVENT_QUEUE_LENGTH * sizeof(struct app_event)];
+static char __aligned(4) event_queue_buffer[EVENT_QUEUE_LENGTH * sizeof(enum tag_event)];
 
 static const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 static const struct gpio_dt_spec display_led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
@@ -75,9 +62,7 @@ static const struct bt_data scan_response_data[] = {
 };
 
 /* Owned by the event work item. */
-static struct pet_state pet;
-static struct adv_policy advertising;
-static struct sync_policy routine_sync;
+static struct tag tag;
 
 /* Shared with the Bluetooth RX thread. */
 static struct bt_conn *current_conn;
@@ -96,12 +81,10 @@ static K_WORK_DELAYABLE_DEFINE(hold_timer, hold_timer_expired);
 static K_WORK_DELAYABLE_DEFINE(find_indication_timer, find_indication_done);
 
 /* Safe from interrupts and any thread. Returns false if the event was dropped. */
-static bool queue_event(enum app_event_source source, uint8_t code)
+static bool queue_event(enum tag_event event)
 {
-    const struct app_event event = {.source = source, .code = code};
-
     if (k_msgq_put(&event_queue, &event, K_NO_WAIT) != 0) {
-        LOG_ERR("Event queue full, dropped source %u code %u", source, code);
+        LOG_ERR("Event queue full, dropped event %d", (int)event);
         return false;
     }
     k_work_submit(&event_work);
@@ -143,7 +126,7 @@ static void apply_pet_action(enum pet_action action)
     switch (action) {
     case PET_ACTION_REFRESH_DISPLAY:
         (void)gpio_pin_toggle_dt(&display_led);
-        LOG_INF("Display refresh, mood %u", pet.mood);
+        LOG_INF("Display refresh, mood %u", tag.pet.mood);
         break;
     case PET_ACTION_START_HAPTIC:
         markers_set_event(MARKER_EVENT_HAPTIC, true);
@@ -158,6 +141,7 @@ static void apply_pet_action(enum pet_action action)
         if (err != 0) {
             // Nothing was queued, so state_sent() will not end the marker.
             markers_set_event(MARKER_EVENT_TRANSFER, false);
+            tag.pet.routine_sync_pending = true;
             LOG_WRN("State notification failed (%d)", err);
         }
         break;
@@ -168,89 +152,51 @@ static void apply_pet_action(enum pet_action action)
     }
 }
 
-static void process_pet_event(enum pet_event event, uint64_t now_ms)
-{
-    // Keep a routine update pending until a peer can receive it.
-    if (event == PET_EVENT_FLUSH_ROUTINE_SYNC && !atomic_get(&notifications_enabled)) {
-        return;
-    }
-    enum pet_action action;
-    if (pet_step(&pet, event, now_ms, &action)) {
-        pet_service_set_mood(pet.mood);
-        apply_pet_action(action);
-    }
-    if (event == PET_EVENT_BUTTON) {
-        // Raised in button_pressed(); the press is handled once its action is applied.
-        markers_set_event(MARKER_EVENT_BUTTON, false);
-    }
-}
-
-static void process_sync_event(enum sync_event event, uint64_t now_ms)
-{
-    struct sync_action action;
-
-    if (!sync_policy_step(&routine_sync, event, now_ms, &action)) {
-        return;
-    }
-    if (action.cancel_hold_timer) {
-        (void)k_work_cancel_delayable(&hold_timer);
-    }
-    if (action.arm_hold_timer) {
-        (void)k_work_reschedule(&hold_timer, K_MSEC(action.hold_deadline_ms - now_ms));
-    }
-    if (action.flush) {
-        LOG_INF("Routine transfer for %u updates", action.flushed_updates);
-    }
-    // A new subscriber also gets an update that a flush could not deliver
-    // because the previous peer had just left.
-    if (action.flush || event == SYNC_EVENT_LINK_READY) {
-        process_pet_event(PET_EVENT_FLUSH_ROUTINE_SYNC, now_ms);
-    }
-}
-
 static void process_events(struct k_work *work)
 {
     ARG_UNUSED(work);
-    struct app_event event;
+    enum tag_event event;
 
     while (k_msgq_get(&event_queue, &event, K_NO_WAIT) == 0) {
-        // Timestamps are taken here, in processing order, so they never go backwards.
         const uint64_t now_ms = (uint64_t)k_uptime_get();
-
-        if (event.source == SOURCE_ADV) {
-            struct adv_action action;
-            if (adv_policy_step(&advertising, (enum adv_event)event.code, now_ms, &action)) {
-                apply_adv_action(&action, now_ms);
-            }
-        } else if (event.source == SOURCE_SYNC) {
-            process_sync_event((enum sync_event)event.code, now_ms);
-        } else {
-            process_pet_event((enum pet_event)event.code, now_ms);
+        const struct tag_actions actions =
+            tag_dispatch(&tag, event, now_ms, atomic_get(&notifications_enabled));
+        pet_service_set_mood(tag.pet.mood);
+        apply_pet_action(actions.feedback);
+        if (event == TAG_BUTTON) {
+            markers_set_event(MARKER_EVENT_BUTTON, false);
         }
-        // After the action, so the state line changes once advertising has restarted.
-        markers_set_state(marker_state_for(pet.connected, advertising.phase));
+        apply_adv_action(&actions.advertising, now_ms);
+        if (actions.sync.cancel_hold_timer) {
+            (void)k_work_cancel_delayable(&hold_timer);
+        }
+        if (actions.sync.arm_hold_timer) {
+            (void)k_work_reschedule(&hold_timer, K_MSEC(actions.sync.hold_deadline_ms - now_ms));
+        }
+        if (actions.send_state) {
+            apply_pet_action(PET_ACTION_SEND_STATE);
+        }
+        markers_set_state(marker_state_for(tag.pet.connected, tag.advertising.phase));
     }
 }
 
 static void switch_timer_expired(struct k_work *work)
 {
     ARG_UNUSED(work);
-    queue_event(SOURCE_ADV, ADV_EVENT_SWITCH_TIMER);
+    queue_event(TAG_SWITCH_TIMER);
 }
 
 static void routine_sync_due(struct k_work *work)
 {
     ARG_UNUSED(work);
-    queue_event(SOURCE_PET, PET_EVENT_ROUTINE_SYNC_DUE);
-    // The sync policy decides when the update goes out.
-    queue_event(SOURCE_SYNC, SYNC_EVENT_UPDATE);
+    queue_event(TAG_UPDATE_DUE);
     (void)k_work_schedule(&routine_sync_timer, K_SECONDS(CONFIG_POCKETPET_ROUTINE_SYNC_PERIOD_S));
 }
 
 static void hold_timer_expired(struct k_work *work)
 {
     ARG_UNUSED(work);
-    queue_event(SOURCE_SYNC, SYNC_EVENT_HOLD_TIMER);
+    queue_event(TAG_HOLD_TIMER);
 }
 
 static void find_indication_done(struct k_work *work)
@@ -276,7 +222,7 @@ static void button_pressed(const struct device *port, struct gpio_callback *call
     last_press_ms = now_ms;
     // Raised here so the marker covers the wait for the work item as well.
     markers_set_event(MARKER_EVENT_BUTTON, true);
-    if (!queue_event(SOURCE_PET, PET_EVENT_BUTTON)) {
+    if (!queue_event(TAG_BUTTON)) {
         markers_set_event(MARKER_EVENT_BUTTON, false);
     }
 }
@@ -312,8 +258,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
     log_connection_parameters(conn, "Connected");
     // The pet learns of the link first, so the state marker goes straight from
     // advertising to connected without passing through idle.
-    queue_event(SOURCE_PET, PET_EVENT_LINK_CONNECTED);
-    queue_event(SOURCE_ADV, ADV_EVENT_LINK_CONNECTED);
+    queue_event(TAG_CONNECTED);
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
@@ -327,8 +272,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
         bt_conn_unref(current_conn);
         current_conn = NULL;
     }
-    queue_event(SOURCE_PET, PET_EVENT_LINK_DISCONNECTED);
-    queue_event(SOURCE_SYNC, SYNC_EVENT_LINK_LOST);
+    queue_event(TAG_DISCONNECTED);
 }
 
 /*
@@ -337,7 +281,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
  */
 static void recycled(void)
 {
-    queue_event(SOURCE_ADV, ADV_EVENT_LINK_LOST);
+    queue_event(TAG_CAN_ADVERTISE);
 }
 
 static void parameters_updated(struct bt_conn *conn, uint16_t interval, uint16_t latency,
@@ -361,16 +305,13 @@ BT_CONN_CB_DEFINE(connection_callbacks) = {
 
 static void find_requested(void)
 {
-    queue_event(SOURCE_PET, PET_EVENT_FIND);
-    // Queued behind the Find itself, so a held update shares this exchange
-    // without delaying the indication.
-    queue_event(SOURCE_SYNC, SYNC_EVENT_RADIO_ACTIVE);
+    queue_event(TAG_FIND);
 }
 
 static void notifications_changed(bool enabled)
 {
     atomic_set(&notifications_enabled, enabled);
-    queue_event(SOURCE_SYNC, enabled ? SYNC_EVENT_LINK_READY : SYNC_EVENT_LINK_LOST);
+    queue_event(enabled ? TAG_SUBSCRIBED : TAG_UNSUBSCRIBED);
 }
 
 static void state_sent(void)
@@ -440,15 +381,13 @@ int main(void)
     };
     const uint64_t now_ms = (uint64_t)k_uptime_get();
 
-    k_msgq_init(&event_queue, event_queue_buffer, sizeof(struct app_event), EVENT_QUEUE_LENGTH);
-    pet_init(&pet, now_ms);
-    sync_policy_init(&routine_sync, &sync_config, now_ms);
-    pet_service_set_mood(pet.mood);
-    if (!adv_policy_init(&advertising, &adv_config, now_ms)) {
+    k_msgq_init(&event_queue, event_queue_buffer, sizeof(enum tag_event), EVENT_QUEUE_LENGTH);
+    if (!tag_init(&tag, &adv_config, &sync_config, now_ms)) {
         LOG_ERR("Invalid advertising configuration");
         return 0;
     }
 
+    pet_service_set_mood(tag.pet.mood);
     int err = init_gpio();
     if (err != 0) {
         LOG_ERR("GPIO init failed (%d)", err);
@@ -469,7 +408,7 @@ int main(void)
     log_lf_clock();
 
     // Boot counts as a lost link, so advertising starts at the fast rate.
-    queue_event(SOURCE_ADV, ADV_EVENT_LINK_LOST);
+    queue_event(TAG_CAN_ADVERTISE);
     (void)k_work_schedule(&routine_sync_timer, K_SECONDS(CONFIG_POCKETPET_ROUTINE_SYNC_PERIOD_S));
     return 0;
 }

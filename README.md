@@ -22,7 +22,7 @@ This stack is the starting point for the first prototype.
 | Component | Stack | Role |
 | --- | --- | --- |
 | [Tag firmware](firmware/README.md) | C, Nordic nRF Connect SDK (NCS), and its bundled Zephyr RTOS | Zephyr provides BLE, timers, GPIO interrupts, and power management. Keep the pet state machine portable C so it can be tested on a Mac and built into the nRF52840 firmware. Pin the NCS and toolchain versions when setting up the firmware build. |
-| [iPhone test app](apps/README.md) | Swift, Core Bluetooth, and SwiftUI | Discover and connect to the tag, send Find requests, receive events, and export trial logs. Record the negotiated BLE connection interval on the tag for power comparisons. |
+| [iPhone test app](apps/README.md) | Swift, Core Bluetooth, and SwiftUI | Replay synthetic BLE events and export trial logs for the analysis pipeline. Live discovery and device trials are planned. |
 | [Experiment tooling](experiments/README.md) | Python and CSV | Replay timestamped workloads, integrate current traces exported from the Nordic PPK2, and compare charge use and response times across firmware configurations. |
 
 Use event-driven updates so the tag can idle between interactions. Compute time-dependent pet state from elapsed time and schedule a timer when a state change must happen at a specific time. Prioritize button feedback and Find requests, batch routine BLE transfers within the state-freshness limit, and maintain the LCD's required VCOM inversion when retaining a resting image.

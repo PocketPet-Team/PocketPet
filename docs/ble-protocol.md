@@ -42,6 +42,10 @@ RQ2 builds expose a read-only characteristic at `d0f80004-b8bf-4fa6-a92b-fad4ab6
 
 Read the characteristic on the same uninterrupted link immediately before and after a charge window. Check that the active parameters meet the trial definition and that the counter stays constant. The read itself uses the radio, so keep it outside the integration window. The characteristic works independently of UART logging. A reconnect starts a new trial.
 
+## Compatibility tests
+
+The [shared vectors](../apps/TrialKitTests/Fixtures/wire.json) exercise the C encoder used by the GATT service and the Swift decoder. They include short packets, unknown versions, signed TX power, a wrapping counter at its maximum, different requested and active intervals, and invalid Find writes. Run them with the [recorder checks](../apps/README.md#verify).
+
 ## Security
 
 No characteristic requires pairing or encryption yet. Any central in range can read the mood and trigger Find.

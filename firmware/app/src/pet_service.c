@@ -6,9 +6,8 @@
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/sys/atomic.h>
-#include <zephyr/sys/byteorder.h>
 
-#define FIND_REQUEST 0x01
+#include "wire.h"
 
 static const struct bt_uuid_128 service_uuid = BT_UUID_INIT_128(PET_SERVICE_UUID_VAL);
 static const struct bt_uuid_128 state_uuid = BT_UUID_INIT_128(PET_STATE_UUID_VAL);
@@ -31,31 +30,32 @@ static ssize_t read_rq2(struct bt_conn *conn, const struct bt_gatt_attr *attr, v
                         uint16_t len, uint16_t offset)
 {
     struct bt_conn_info info;
-    uint8_t value[16];
+    uint8_t value[RQ2_BYTES];
     if (bt_conn_get_info(conn, &info) != 0) {
         return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
     }
-    value[0] = 1;
-    value[1] = (uint8_t)(int8_t)CONFIG_BT_CTLR_TX_PWR_DBM;
-    sys_put_le16(CONFIG_BT_PERIPHERAL_PREF_MIN_INT, &value[2]);
-    sys_put_le32(info.le.interval_us, &value[4]);
-    sys_put_le16(info.le.latency, &value[8]);
-    sys_put_le16(info.le.timeout, &value[10]);
-    sys_put_le32((uint32_t)atomic_get(&param_updates), &value[12]);
+    const struct rq2_parameters params = {
+        .tx_dbm = CONFIG_BT_CTLR_TX_PWR_DBM,
+        .requested_units = CONFIG_BT_PERIPHERAL_PREF_MIN_INT,
+        .active_us = info.le.interval_us,
+        .latency = info.le.latency,
+        .timeout_units = info.le.timeout,
+        .update_count = (uint32_t)atomic_get(&param_updates),
+    };
+    wire_rq2(value, &params);
     return bt_gatt_attr_read(conn, attr, buf, len, offset, value, sizeof(value));
 }
 #endif
 
-static void encode_state(uint8_t value[2])
+static void encode_state(uint8_t value[STATE_BYTES])
 {
-    value[0] = PET_STATE_FORMAT_VERSION;
-    value[1] = (uint8_t)atomic_get(&stored_mood);
+    wire_state(value, (uint8_t)atomic_get(&stored_mood));
 }
 
 static ssize_t read_state(struct bt_conn *conn, const struct bt_gatt_attr *attr, void *buf,
                           uint16_t len, uint16_t offset)
 {
-    uint8_t value[2];
+    uint8_t value[STATE_BYTES];
 
     encode_state(value);
     return bt_gatt_attr_read(conn, attr, buf, len, offset, value, sizeof(value));
@@ -68,14 +68,15 @@ static ssize_t write_find(struct bt_conn *conn, const struct bt_gatt_attr *attr,
     ARG_UNUSED(attr);
     ARG_UNUSED(flags);
 
-    if (offset != 0) {
+    switch (wire_find(buf, len, offset)) {
+    case FIND_INVALID_OFFSET:
         return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
-    }
-    if (len != 1) {
+    case FIND_INVALID_LENGTH:
         return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
-    }
-    if (((const uint8_t *)buf)[0] != FIND_REQUEST) {
+    case FIND_INVALID_VALUE:
         return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+    case FIND_ACCEPTED:
+        break;
     }
 
     if (service_callbacks != NULL && service_callbacks->find_requested != NULL) {
@@ -135,7 +136,7 @@ static void state_notification_sent(struct bt_conn *conn, void *user_data)
 
 int pet_service_notify_state(void)
 {
-    uint8_t value[2];
+    uint8_t value[STATE_BYTES];
     struct bt_gatt_notify_params params = {
         .attr = &pet_service.attrs[STATE_VALUE_ATTR],
         .data = value,

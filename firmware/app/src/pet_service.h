@@ -17,9 +17,6 @@
 #define PET_FIND_UUID_VAL PET_UUID_ENCODE(0x0003)
 #define PET_RQ2_UUID_VAL PET_UUID_ENCODE(0x0004)
 
-/* Version byte at the start of the state characteristic value. */
-#define PET_STATE_FORMAT_VERSION 1
-
 struct pet_service_callbacks {
     /* A peer wrote the Find characteristic. Runs in the Bluetooth RX thread. */
     void (*find_requested)(void);

@@ -13,11 +13,14 @@ ctest --test-dir build/pet-host --output-on-failure
 ./build/pet-host/pet_replay
 ./build/pet-host/adv_replay
 ./build/pet-host/sync_replay
+./build/pet-host/tag_replay
 ```
 
 CI runs the same build and tests on Linux and macOS with strict warnings, AddressSanitizer, and UndefinedBehaviorSanitizer.
 
 The replay connects at time zero and advances the simulated clock by 30 minutes. A button press then brings mood to 98 and returns a display refresh. A routine sync becomes pending, a connected Find returns a haptic action, and the final event flushes the pending state update.
+
+The combined `tag_replay` runs the [same event dispatcher](core/tag.c) as the Zephyr work item. It delivers the switch timer and reconnect at the same virtual timestamp in both orders, restores the subscription, checks one transfer for two pending updates and issues Find during a new hold. The board adapter applies feedback before the transfer.
 
 ### Portable state machine
 

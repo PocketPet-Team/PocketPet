@@ -152,8 +152,8 @@ def transfers(trace: MarkerTrace, section: dict, summary: dict) -> dict:
 
 def responses(trace: MarkerTrace, section: dict) -> dict:
     source = section["source"]
-    if source not in ("physical", "firmware-proxy"):
-        raise ValueError("response source must be physical or firmware-proxy")
+    if source not in ("physical", "firmware-proxy", "synthetic"):
+        raise ValueError("response source must be physical, firmware-proxy or synthetic")
     grouped: dict[str, list] = defaultdict(list)
     requests, outcomes = set(), set()
     for row in records(section, "trials"):

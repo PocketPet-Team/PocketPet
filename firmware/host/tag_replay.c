@@ -1,0 +1,65 @@
+#include "tag.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return false; \
+} } while (0)
+
+static bool separation(bool timer_first)
+{
+    struct tag tag;
+    const struct adv_policy_config adv = {32, 1600, 100};
+    const struct sync_policy_config sync = {30};
+    CHECK(tag_init(&tag, &adv, &sync, 0));
+    tag_dispatch(&tag, TAG_CONNECTED, 0, false);
+    tag_dispatch(&tag, TAG_SUBSCRIBED, 1, true);
+    tag_dispatch(&tag, TAG_DISCONNECTED, 10, false);
+    struct tag_actions action = tag_dispatch(&tag, TAG_CAN_ADVERTISE, 10, false);
+    CHECK(action.advertising.start && action.advertising.interval_units == 32);
+    CHECK(action.advertising.switch_deadline_ms == 110);
+    CHECK(!tag_dispatch(&tag, TAG_UPDATE_DUE, 20, false).send_state);
+    CHECK(!tag_dispatch(&tag, TAG_UPDATE_DUE, 30, false).send_state);
+    CHECK(tag_dispatch(&tag, TAG_FIND, 40, false).feedback == PET_ACTION_NONE);
+
+    if (timer_first) {
+        action = tag_dispatch(&tag, TAG_SWITCH_TIMER, 110, false);
+        CHECK(action.advertising.start && action.advertising.interval_units == 1600);
+        CHECK(tag.advertising.phase == ADV_PHASE_SLOW);
+        tag_dispatch(&tag, TAG_CONNECTED, 110, false);
+    } else {
+        action = tag_dispatch(&tag, TAG_CONNECTED, 110, false);
+        CHECK(action.advertising.cancel_switch_timer);
+        CHECK(!tag_dispatch(&tag, TAG_SWITCH_TIMER, 110, false).advertising.start);
+    }
+    CHECK(tag.pet.connected && tag.advertising.phase == ADV_PHASE_STOPPED);
+    CHECK(tag.pet.routine_sync_pending);
+    action = tag_dispatch(&tag, TAG_SUBSCRIBED, 115, true);
+    CHECK(action.send_state && action.sync.flushed_updates == 2);
+    CHECK(!tag_dispatch(&tag, TAG_SUBSCRIBED, 116, true).send_state);
+
+    action = tag_dispatch(&tag, TAG_UPDATE_DUE, 120, true);
+    CHECK(!action.send_state && action.sync.hold_deadline_ms == 150);
+    action = tag_dispatch(&tag, TAG_FIND, 121, true);
+    CHECK(action.feedback == PET_ACTION_START_HAPTIC && action.send_state);
+    CHECK(action.sync.cancel_hold_timer && action.sync.flushed_updates == 1);
+    CHECK(!tag_dispatch(&tag, TAG_HOLD_TIMER, 150, true).send_state);
+
+    tag_dispatch(&tag, TAG_UNSUBSCRIBED, 151, false);
+    CHECK(!tag_dispatch(&tag, TAG_UPDATE_DUE, 152, false).send_state);
+    action = tag_dispatch(&tag, TAG_SUBSCRIBED, 153, true);
+    CHECK(action.send_state && action.sync.flushed_updates == 1);
+    CHECK(!action.sync.arm_hold_timer);
+    CHECK(!tag_dispatch(&tag, TAG_HOLD_TIMER, 182, true).send_state);
+    return true;
+}
+
+int main(void)
+{
+    if (!separation(false) || !separation(true)) {
+        return EXIT_FAILURE;
+    }
+    puts("Both reconnect/timer orderings passed, including resubscription and Find.");
+    return EXIT_SUCCESS;
+}
