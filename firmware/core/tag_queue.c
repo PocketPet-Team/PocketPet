@@ -2,11 +2,13 @@
 
 #include <string.h>
 
-static int link_transition(enum tag_event event)
+static int reserved_class(enum tag_event event)
 {
     switch (event) {
     case TAG_CONNECTED:
     case TAG_CAN_ADVERTISE:
+    case TAG_SWITCH_TIMER:
+    case TAG_HOLD_TIMER:
         return event;
     case TAG_DISCONNECTED:
     case TAG_DISCONNECTED_PENDING:
@@ -35,14 +37,14 @@ bool tag_queue_push(struct tag_queue *queue, enum tag_event event)
         return false;
     }
     if (queue->count >= TAG_QUEUE_NORMAL_LIMIT && !release) {
-        const int transition = link_transition(event);
+        const int transition = reserved_class(event);
         if (transition < 0) {
             return false;
         }
         /* The latest transition goes after intervening events. Once normal
          * slots fill, each class can add at most one further entry. */
         for (size_t i = queue->count; i > 0; --i) {
-            if (link_transition(queue->events[i - 1]) == transition) {
+            if (reserved_class(queue->events[i - 1]) == transition) {
                 if (queue->events[i - 1] == TAG_DISCONNECTED_PENDING) {
                     event = TAG_DISCONNECTED_PENDING;
                 }

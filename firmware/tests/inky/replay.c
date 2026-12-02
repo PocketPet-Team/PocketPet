@@ -9,6 +9,7 @@
 #include <zephyr/ztest.h>
 
 #include "inky.h"
+#include "marker.h"
 #include "bag_watch.h"
 #include "pet_care.h"
 #include "pet_service.h"
@@ -33,8 +34,26 @@ int __wrap_settings_load_subtree(const char *subtree)
     return subtree && !strcmp(subtree, "bt") ? 0 : __real_settings_load_subtree(subtree);
 }
 int __wrap_bt_enable(bt_ready_cb_t cb) { return 0; }
+static bool fail_fast_start = true, fail_slow_start = true;
+static int64_t fast_started, slow_started;
+static unsigned adv_attempts;
 int __wrap_bt_le_adv_start(const struct bt_le_adv_param *param, const struct bt_data *ad,
-                           size_t ad_len, const struct bt_data *sd, size_t sd_len) { return 0; }
+                           size_t ad_len, const struct bt_data *sd, size_t sd_len)
+{
+    ++adv_attempts;
+    bool fast = param->interval_min == CONFIG_POCKETPET_ADV_FAST_INTERVAL;
+    bool *fail = fast ? &fail_fast_start : &fail_slow_start;
+    if (*fail) {
+        *fail = false;
+        return -ENOMEM;
+    }
+    if (fast) {
+        fast_started = k_uptime_get();
+    } else {
+        slow_started = k_uptime_get();
+    }
+    return 0;
+}
 int __wrap_bt_le_adv_stop(void) { return 0; }
 struct bt_conn *__wrap_bt_conn_ref(struct bt_conn *conn) { return conn; }
 void __wrap_bt_conn_unref(struct bt_conn *conn) {}
@@ -309,6 +328,29 @@ static void watch_bag(void)
     printk("PASS: bag GATT permissions, settled and moved packets, one-shot delivery and stop\n");
 }
 
+static int link_marker(void)
+{
+    static const struct gpio_dt_spec low = GPIO_DT_SPEC_GET_BY_IDX(DT_NODELABEL(bench_markers), gpios, 0);
+    static const struct gpio_dt_spec high = GPIO_DT_SPEC_GET_BY_IDX(DT_NODELABEL(bench_markers), gpios, 1);
+    return gpio_emul_output_get_dt(&low) | (gpio_emul_output_get_dt(&high) << 1);
+}
+
+static void connection_during_retry(void)
+{
+    const struct bt_conn_cb *cb = tag_callbacks();
+    fail_fast_start = true;
+    cb->disconnected(link, 0);
+    cb->recycled();
+    k_msleep(10);
+    zassert_false(fail_fast_start);
+    zassert_equal(link_marker(), MARKER_STATE_IDLE, "a rejected start must not mark advertising");
+    unsigned before = adv_attempts;
+    cb->connected(link, 0);
+    k_msleep(250);
+    zassert_equal(adv_attempts, before, "a new link must cancel the retry");
+    zassert_equal(link_marker(), MARKER_STATE_CONNECTED);
+}
+
 ZTEST(inky, test_tag_inputs_and_pixels)
 {
     zassert_ok(boot_tag());
@@ -318,7 +360,14 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     unsigned before = attempts;
     k_msleep(150);
     zassert_equal(attempts, before);
+    zassert_true(fast_started > 0, "A transient controller error left the tag undiscoverable");
+    zassert_equal(link_marker(), MARKER_STATE_ADV_FAST);
     buttons_and_food();
+    if (!IS_ENABLED(CONFIG_POCKETPET_ADV_FIXED_RATE)) {
+        zassert_true(slow_started - fast_started >= CONFIG_POCKETPET_ADV_FAST_DURATION_MS,
+                     "The slow advertiser must recover after a full fast window");
+        zassert_equal(link_marker(), MARKER_STATE_ADV_SLOW);
+    }
     movement();
     links_and_power();
 
@@ -350,6 +399,7 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     input(&warning, false);
     expect_pose(INKY_ATTENTIVE, 0, 100);
     watch_bag();
+    connection_during_retry();
     printk("PASS: all 16 Inky clips, real workqueue deadlines, retained pixels and I/O recovery\n");
 }
 ZTEST_SUITE(inky, NULL, NULL, NULL, NULL, NULL);

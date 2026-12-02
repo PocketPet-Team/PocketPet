@@ -66,6 +66,11 @@ static const struct bt_data scan_response_data[] = {
 
 /* Owned by the event work item. */
 static struct tag tag;
+/* The controller can reject a requested interval. Track what actually started
+ * for the PPK2 marker and keep the request until it succeeds or a link forms. */
+static enum adv_phase on_air;
+static struct adv_action pending_adv;
+static unsigned int adv_retry_ms;
 
 /* Shared with the Bluetooth RX thread. */
 static struct k_spinlock link_lock;
@@ -78,12 +83,14 @@ static bt_addr_le_t last_peer;
 #endif
 
 static void process_events(struct k_work *work);
+static void try_advertising(struct k_work *work);
 static void switch_timer_expired(struct k_work *work);
 static void routine_sync_due(struct k_work *work);
 static void hold_timer_expired(struct k_work *work);
 static void find_indication_done(struct k_work *work);
 
 static K_WORK_DEFINE(event_work, process_events);
+static K_WORK_DELAYABLE_DEFINE(adv_retry, try_advertising);
 static K_WORK_DELAYABLE_DEFINE(switch_timer, switch_timer_expired);
 static K_WORK_DELAYABLE_DEFINE(routine_sync_timer, routine_sync_due);
 static K_WORK_DELAYABLE_DEFINE(hold_timer, hold_timer_expired);
@@ -113,33 +120,63 @@ static bool queue_event(enum tag_event event)
     return true;
 }
 
-static void start_advertising(uint16_t interval_units)
+static void try_advertising(struct k_work *work)
 {
+    ARG_UNUSED(work);
+    if (!pending_adv.start) {
+        return;
+    }
+    const uint16_t interval_units = pending_adv.interval_units;
     const struct bt_le_adv_param param =
         BT_LE_ADV_PARAM_INIT(BT_LE_ADV_OPT_CONN, interval_units, interval_units, NULL);
 
-    // The new interval only takes effect after a restart.
-    (void)bt_le_adv_stop();
-    const int err = bt_le_adv_start(&param, advertising_data, ARRAY_SIZE(advertising_data),
-                                    scan_response_data, ARRAY_SIZE(scan_response_data));
-    if (err != 0) {
-        LOG_ERR("Advertising start failed (%d)", err);
+    int err = 0;
+    if (on_air != ADV_PHASE_STOPPED) {
+        err = bt_le_adv_stop();
+        if (!err) {
+            on_air = ADV_PHASE_STOPPED;
+            markers_set_state(MARKER_STATE_IDLE);
+        }
+    }
+    if (!err) {
+        err = bt_le_adv_start(&param, advertising_data, ARRAY_SIZE(advertising_data),
+                              scan_response_data, ARRAY_SIZE(scan_response_data));
+    }
+    if (err) {
+        if (!adv_retry_ms) {
+            LOG_WRN("Advertising interval change failed (%d), retrying", err);
+        }
+        adv_retry_ms = adv_retry_ms ? MIN(2 * adv_retry_ms, 5000U) : 100;
+        markers_set_state(marker_state_for(false, on_air));
+        (void)k_work_reschedule(&adv_retry, K_MSEC(adv_retry_ms));
         return;
     }
+    adv_retry_ms = 0;
+    on_air = tag.advertising.phase;
+    markers_set_state(marker_state_for(false, on_air));
+    if (pending_adv.arm_switch_timer) {
+        /* The matched fast window starts when the controller accepts the rate. */
+        uint32_t duration = tag.advertising.config.fast_duration_ms;
+        tag.advertising.switch_deadline_ms = (uint64_t)k_uptime_get() + duration;
+        (void)k_work_reschedule(&switch_timer, K_MSEC(duration));
+    }
+    pending_adv.start = false;
     LOG_INF("Advertising every %u.%03u ms", (interval_units * 625U) / 1000U,
             (interval_units * 625U) % 1000U);
 }
 
-static void apply_adv_action(const struct adv_action *action, uint64_t now_ms)
+static void apply_adv_action(const struct adv_action *action, enum tag_event event)
 {
-    if (action->cancel_switch_timer) {
+    if (event == TAG_CONNECTED) {
+        /* A connection automatically stops the controller's advertiser. */
+        on_air = ADV_PHASE_STOPPED;
+        pending_adv.start = false;
+        adv_retry_ms = 0;
+        (void)k_work_cancel_delayable(&adv_retry);
         (void)k_work_cancel_delayable(&switch_timer);
-    }
-    if (action->start) {
-        start_advertising(action->interval_units);
-    }
-    if (action->arm_switch_timer) {
-        (void)k_work_reschedule(&switch_timer, K_MSEC(action->switch_deadline_ms - now_ms));
+    } else if (action->start) {
+        pending_adv = *action;
+        try_advertising(NULL);
     }
 }
 
@@ -236,6 +273,9 @@ static void process_events(struct k_work *work)
         if (!available) {
             break;
         }
+        if (event == TAG_SWITCH_TIMER && on_air != ADV_PHASE_FAST) {
+            continue; /* A queued timer from an earlier advertising window. */
+        }
         const uint64_t now_ms = (uint64_t)k_uptime_get();
         const struct tag_actions actions =
             tag_dispatch(&tag, event, now_ms, atomic_get(&notifications_enabled));
@@ -264,7 +304,7 @@ static void process_events(struct k_work *work)
         }
 #endif
 #endif
-        apply_adv_action(&actions.advertising, now_ms);
+        apply_adv_action(&actions.advertising, event);
         if (actions.sync.cancel_hold_timer) {
             (void)k_work_cancel_delayable(&hold_timer);
         }
@@ -274,7 +314,7 @@ static void process_events(struct k_work *work)
         if (actions.send_state) {
             apply_pet_action(PET_ACTION_SEND_STATE);
         }
-        markers_set_state(marker_state_for(tag.pet.connected, tag.advertising.phase));
+        markers_set_state(marker_state_for(tag.pet.connected, on_air));
     }
 }
 

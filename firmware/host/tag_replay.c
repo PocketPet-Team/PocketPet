@@ -101,10 +101,21 @@ static bool release_when_full(void)
     CHECK(tag_queue_push(&queue, TAG_SUBSCRIBED));
     CHECK(tag_queue_push(&queue, TAG_DISCONNECTED));
     CHECK(tag_queue_push(&queue, TAG_CAN_ADVERTISE));
+    for (int i = 0; i < 2; ++i) {
+        CHECK(tag_queue_push(&queue, TAG_SWITCH_TIMER));
+        CHECK(tag_queue_push(&queue, TAG_HOLD_TIMER));
+    }
     CHECK(tag_queue_push(&queue, TAG_LOCAL_MEAL));
     CHECK(queue.count == sizeof(queue.events) / sizeof(queue.events[0]));
     CHECK(!tag_queue_push(&queue, TAG_TOUCH_DOWN));
     CHECK(!tag_queue_push(&queue, TAG_LOCAL_MEAL));
+    enum tag_event event;
+    unsigned int switches = 0, flushes = 0;
+    while (tag_queue_pop(&queue, &event)) {
+        switches += event == TAG_SWITCH_TIMER;
+        flushes += event == TAG_HOLD_TIMER;
+    }
+    CHECK(switches == 1 && flushes == 1);
     return true;
 }
 

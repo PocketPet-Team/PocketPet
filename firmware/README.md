@@ -147,6 +147,11 @@ Build the two nRF52840 DK images from the same source. The baseline adds
 The baseline keeps it for the entire separation. The defaults are 100 ms initially,
 then 1 s after 30 s of advertising in the candidate. These are bring-up settings.
 
+The fast window begins when the controller accepts the initial interval. If a
+stop or start fails, the tag retries after 100 ms, doubling the delay up to 5 s.
+A connection cancels the retry. During recovery the PPK2 state lines report the
+last active interval, or idle once advertising has stopped.
+
 From a configured west workspace with the clone at `pocketpet`:
 
 ```sh

@@ -4,12 +4,12 @@
 #include <stddef.h>
 #include "tag.h"
 
-enum { TAG_QUEUE_NORMAL_LIMIT = 16 };
+enum { TAG_QUEUE_NORMAL_LIMIT = 16, TAG_QUEUE_RESERVED_CLASSES = 6 };
 
-/* Reserve one entry per link transition class and one release for an admitted
- * physical press. The adapter serializes push and pop, including in ISRs. */
+/* Four link transitions and the two one-shot timers must survive a full queue.
+ * An admitted physical press also reserves its release. */
 struct tag_queue {
-    enum tag_event events[TAG_QUEUE_NORMAL_LIMIT + 4 + 1];
+    enum tag_event events[TAG_QUEUE_NORMAL_LIMIT + TAG_QUEUE_RESERVED_CLASSES + 1];
     size_t count;
     bool button_release_reserved;
 };
