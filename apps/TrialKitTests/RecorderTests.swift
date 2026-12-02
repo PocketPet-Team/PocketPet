@@ -27,6 +27,9 @@ struct RecorderTests {
     #expect(recorder.reconnectTimeouts == (scenario == .timeouts ? 1 : 0))
     #expect(recorder.findTimeouts == (scenario == .timeouts ? 1 : 0))
     let export = try recorder.export()
+    let repeated = try recorder.export()
+    #expect(repeated.runID == export.runID)
+    #expect(repeated.files == export.files)
     let run = try #require(JSONSerialization.jsonObject(with: export.manifest) as? [String: Any])
     let obs = try #require(run["observations"] as? [String: Any])
     let rq4 = try #require(obs["rq4"] as? [String: Any])
@@ -56,5 +59,17 @@ struct RecorderTests {
     try recorder.record(.init(2012, .end))
     #expect(recorder.findTimeouts == 0)
     #expect(recorder.finds[0].receipt == 2010)
+  }
+
+  @Test func copiesOfAnUnfinishedTrialCanFinishIndependently() throws {
+    var first = TrialRecorder()
+    try first.record(.init(0, .connected))
+    var second = first
+    try first.record(.init(10, .end))
+    try second.record(.init(20, .end))
+    let export = try first.export()
+    let finishedCopy = first
+    #expect(try second.export().runID != export.runID)
+    #expect(try finishedCopy.export().files == export.files)
   }
 }

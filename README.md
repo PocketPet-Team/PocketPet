@@ -17,6 +17,8 @@ PocketPet aims to combine responsive physical interactions (button presses, moti
 
 ## Software Stack
 
+The [daily companion](docs/companion.md) adds one-button care, motion gestures, synchronized pet state, nearby Find and delayed separation alerts. Its optional firmware profile and iPhone settings support matched polling and interrupt experiments.
+
 This stack is the starting point for the first prototype.
 
 | Component | Stack | Role |

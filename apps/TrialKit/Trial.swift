@@ -73,12 +73,13 @@ struct Sample {
 }
 
 public struct TrialRecorder {
+  private(set) var runID: String?
   public static let reconnectLimit = 200
   public static let freshnessLimit = 100
   public static let findLimit = 2000
 
   public private(set) var events: [TrialEvent] = []
-  public private(set) var isFinished = false
+  public var isFinished: Bool { runID != nil }
   public private(set) var parameters: LinkParameters?
   public private(set) var mood: UInt8?
   var separations: [Separation] = []
@@ -211,7 +212,7 @@ public struct TrialRecorder {
       try require(
         updates.allSatisfy { $0.receipt != nil || t - $0.start >= Self.freshnessLimit },
         "freshness deadline has not elapsed")
-      isFinished = true
+      runID = "synthetic-" + UUID().uuidString.lowercased()
     }
     let mask = state | (haptic ? 8 : 0) | (transfer ? 16 : 0)
     samples.append(Sample(ms: t, mask: mask))

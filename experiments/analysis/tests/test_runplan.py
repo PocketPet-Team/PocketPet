@@ -132,6 +132,48 @@ def test_each_role_can_name_its_own_firmware_commit(tmp_path):
     assert shas == {"baseline": {"abc1234"}, "candidate": {"def5678"}}
 
 
+def test_prepare_freezes_candidate_schedule_and_return_phase_before_collection(tmp_path):
+    base = json.loads(write_definition(tmp_path).read_text())["metadata"]
+    plan = definition(
+        tmp_path,
+        rq="RQ3",
+        pairs=10,
+        metadata=base
+        | dict(
+            phase="formal-frozen",
+            phone_model="fixture",
+            os_version="test",
+            phone_locked=True,
+            lfclk="XTAL",
+            tx_power_dbm=0,
+            initial_adv_interval_units=160,
+            feedback_settings="fixed",
+            command_sequence=[],
+        ),
+        baseline={"variant": "fixed"},
+        candidate={
+            "variant": "switching",
+            "adv_fast_duration_ms": 30000,
+            "slow_adv_interval_units": 1600,
+        },
+        conditions=[
+            {"condition": name, "workload": "route", "candidate_return_phase": stage}
+            for name, stage in [("before-switch", "adv_fast"), ("after-switch", "adv_slow")]
+        ],
+    )
+    for path in write_run_files(plan, tmp_path / "runs")[1:]:
+        raw = json.loads(path.read_text())
+        meta = raw["metadata"]
+        if raw["role"] == "candidate":
+            assert meta["adv_fast_duration_ms"] == 30000
+            assert meta["slow_adv_interval_units"] == 1600
+            assert meta["candidate_return_phase"] == (
+                "adv_fast" if raw["condition"] == "before-switch" else "adv_slow"
+            )
+        else:
+            assert "adv_fast_duration_ms" not in meta
+
+
 def test_existing_files_are_never_replaced(tmp_path):
     plan = definition(tmp_path)
     out_dir = tmp_path / "runs"

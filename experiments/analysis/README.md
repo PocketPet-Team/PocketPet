@@ -84,6 +84,7 @@ uv run pocketpet-analysis prepare rq1-pilot.plan.json ../data/raw/rq1-pilot
 - `markers` holds the marker block inline, and `markers_file` reads it from a JSON file. Paths in a definition are relative to the definition file.
 - `schedules` is optional. When given, every `workload` must be the `schedule_id` of one of those files, and `plan.csv` shows each run's length in `duration_s`.
 - A definition whose `phase` is `formal-frozen` needs at least 10 pairs.
+- For formal RQ3, put `slow_adv_interval_units` and `adv_fast_duration_ms` in the definition's `candidate` object. Set `candidate_return_phase` on each entry in `conditions`. The generated candidate manifests carry these frozen controls.
 
 ## Run manifest
 
@@ -114,7 +115,11 @@ uv run pocketpet-analysis prepare rq1-pilot.plan.json ../data/raw/rq1-pilot
 }
 ```
 
-The values above only show the shape of the file. `capture` is relative to the manifest. Every `metadata` field is required; `phase` is `pilot` or `formal-frozen`, and a bench run with no phone writes `none` for the two phone fields. An optional `board_id` names the physical board. The six fields from `rq` to `variant` are needed by `compare` and can be left out for a standalone capture such as the 24-hour mixed-use run. Optional `sample_period_s` overrides the period inferred from the timestamps, and optional `notes` is copied into the summary.
+The values above only show the shape of the file. `capture` is relative to the manifest. Every `metadata` field is required; `phase` is `pilot` or `formal-frozen`, and a bench run with no phone writes `none` for the two phone fields. The `board_id` field names the physical board. Formal RQ3 pairs require it and the [separation controls](../../docs/bench-analysis.md#rq3-separation-and-return). The six fields from `rq` to `variant` are needed by `compare` and can be left out for a standalone capture such as the 24-hour mixed-use run. Optional `sample_period_s` overrides the period inferred from the timestamps, and optional `notes` is copied into the summary.
+
+The optional top-level `source_recording` path identifies the original, untrimmed acquisition, relative to the manifest. For example, a manifest may name `"capture": "first-hour.csv"` and `"source_recording": "day.ppk2"`. Keep this same parent for every export from that acquisition. An original full CSV can serve as its own source. For a crop from a CSV parent, retain the parent's timestamps and resolution. The analyzer checks the export against the samples at those timestamps. For a rebased or averaged instrument export, retain the original native recording and the export settings. Summaries store the CSV byte hash, a format-independent hash of timestamp/current pairs, and the source fingerprint when supplied. Native PPK2 sources use their file hash, and full CSV sources use the decoded waveform hash. Formal RQ3 and RQ4 pairs, pooled formal physical responses and independent full-day validations use this provenance.
+
+For a CSV crop, each GPIO in the manifest's marker map must be present in the parent and match sample by sample. Packed and separate digital columns are equivalent, including mixed (`X`) and undriven (`-`) levels. If a file includes both packed and individual digital columns, each repeated level must agree on every row. A current-only analysis can use an analog-only source. The capture summary records how it checked the source in `source_check` and keeps the waveform fingerprint independent of the marker layout for duplicate detection.
 
 ### Logic markers
 
@@ -141,7 +146,7 @@ Batch `summarize --output-dir` requires distinct, portable output names and refu
 
 `compare` groups summaries by `rq` and `condition`, pairs them by `pair_id`, and refuses a pair whose two runs differ in `board_rev`, `board_id`, `supply_v`, `phone_model`, `os_version` or `workload`. It reports the mean within-pair difference (candidate minus baseline) of `--metric`, which defaults to `total.charge_uc`, and the relative change, each with a 95% bootstrap-t interval that resamples whole pairs.
 
-The output carries `board_revs` and both sets of firmware SHAs. `phase` is `formal-frozen` only when every run is, and `meets_min_pairs` is true from 10 pairs up.
+The output carries `board_revs` and both sets of firmware SHAs. Formal RQ2, RQ3 and RQ4 comparisons require at least ten complete pairs per condition. RQ3 and RQ4 also require the original `source_recording` for every run. Repeated acquisitions under different roles, filenames or pair IDs invalidate the comparison. See the [bench analysis guide](../../docs/bench-analysis.md) for clock-window, advertising and transfer checks.
 
 For two pairs with different observed effects, the point estimate remains available and the bootstrap-t interval is null. Every resample with nonzero spread contains both original observations.
 
@@ -226,7 +231,7 @@ The interval was chosen by simulation, as for `compare`. With five rates, ten pa
 uv run pocketpet-analysis response trials.csv --threshold-ms 150
 ```
 
-Its interval is a percentile bootstrap over whole runs, which is approximate with few runs.
+The CSV command's `meets_target` field compares the observed fraction with the requested target. Its interval is approximate with few runs and unavailable for one run. Use [response-criteria](../../docs/bench-analysis.md#button-and-nearby-find) to evaluate formal physical observations with their phase and source metadata.
 
 `budget` converts a cell capacity and runtime target into an average current, and compares a summary against it:
 

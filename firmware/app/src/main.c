@@ -18,13 +18,20 @@
 #include <zephyr/sys/atomic.h>
 
 #include "bench_peripherals.h"
+#ifdef CONFIG_SOC_FAMILY_NORDIC_NRF
 #include "lf_clock.h"
+#endif
 #include "panel.h"
 #include "marker.h"
 #include "markers.h"
 #include "pet_service.h"
 #include "tag.h"
 #include "tag_queue.h"
+#ifdef CONFIG_POCKETPET_COMPANION
+#include <zephyr/settings/settings.h>
+#include "companion.h"
+#include "pet_care.h"
+#endif
 
 LOG_MODULE_REGISTER(pocketpet, LOG_LEVEL_INF);
 
@@ -59,24 +66,48 @@ static const struct bt_data scan_response_data[] = {
 
 /* Owned by the event work item. */
 static struct tag tag;
+/* The controller can reject a requested interval. Track what actually started
+ * for the PPK2 marker and keep the request until it succeeds or a link forms. */
+static enum adv_phase on_air;
+static struct adv_action pending_adv;
+static unsigned int adv_retry_ms;
+static unsigned int state_retry_ms;
+static unsigned int motor_stop_retry_ms;
+static int64_t find_stop_at_ms;
 
 /* Shared with the Bluetooth RX thread. */
 static struct k_spinlock link_lock;
 static struct marker_transfers transfers;
 static struct bt_conn *current_conn;
 static atomic_t notifications_enabled;
+#ifdef CONFIG_POCKETPET_INKY
+static bool secure_this_link, identity_checked, have_peer;
+static bt_addr_le_t last_peer;
+#endif
 
 static void process_events(struct k_work *work);
+static void try_advertising(struct k_work *work);
 static void switch_timer_expired(struct k_work *work);
 static void routine_sync_due(struct k_work *work);
 static void hold_timer_expired(struct k_work *work);
 static void find_indication_done(struct k_work *work);
 
 static K_WORK_DEFINE(event_work, process_events);
+static K_WORK_DELAYABLE_DEFINE(adv_retry, try_advertising);
 static K_WORK_DELAYABLE_DEFINE(switch_timer, switch_timer_expired);
 static K_WORK_DELAYABLE_DEFINE(routine_sync_timer, routine_sync_due);
 static K_WORK_DELAYABLE_DEFINE(hold_timer, hold_timer_expired);
 static K_WORK_DELAYABLE_DEFINE(find_indication_timer, find_indication_done);
+
+#ifdef CONFIG_POCKETPET_COMPANION
+static int show_pet(uint8_t mood, uint8_t fullness, uint8_t phase)
+{
+    if (IS_ENABLED(CONFIG_POCKETPET_PANEL)) {
+        return panel_companion(mood, fullness, phase);
+    }
+    return gpio_pin_set_dt(&display_led, phase >= CARE_ATTENTIVE);
+}
+#endif
 
 /* Safe from interrupts and any thread. Returns false if the event was dropped. */
 static bool queue_event(enum tag_event event)
@@ -92,33 +123,63 @@ static bool queue_event(enum tag_event event)
     return true;
 }
 
-static void start_advertising(uint16_t interval_units)
+static void try_advertising(struct k_work *work)
 {
+    ARG_UNUSED(work);
+    if (!pending_adv.start) {
+        return;
+    }
+    const uint16_t interval_units = pending_adv.interval_units;
     const struct bt_le_adv_param param =
         BT_LE_ADV_PARAM_INIT(BT_LE_ADV_OPT_CONN, interval_units, interval_units, NULL);
 
-    // The new interval only takes effect after a restart.
-    (void)bt_le_adv_stop();
-    const int err = bt_le_adv_start(&param, advertising_data, ARRAY_SIZE(advertising_data),
-                                    scan_response_data, ARRAY_SIZE(scan_response_data));
-    if (err != 0) {
-        LOG_ERR("Advertising start failed (%d)", err);
+    int err = 0;
+    if (on_air != ADV_PHASE_STOPPED) {
+        err = bt_le_adv_stop();
+        if (!err) {
+            on_air = ADV_PHASE_STOPPED;
+            markers_set_state(MARKER_STATE_IDLE);
+        }
+    }
+    if (!err) {
+        err = bt_le_adv_start(&param, advertising_data, ARRAY_SIZE(advertising_data),
+                              scan_response_data, ARRAY_SIZE(scan_response_data));
+    }
+    if (err) {
+        if (!adv_retry_ms) {
+            LOG_WRN("Advertising interval change failed (%d), retrying", err);
+        }
+        adv_retry_ms = adv_retry_ms ? MIN(2 * adv_retry_ms, 5000U) : 100;
+        markers_set_state(marker_state_for(false, on_air));
+        (void)k_work_reschedule(&adv_retry, K_MSEC(adv_retry_ms));
         return;
     }
+    adv_retry_ms = 0;
+    on_air = tag.advertising.phase;
+    markers_set_state(marker_state_for(false, on_air));
+    if (pending_adv.arm_switch_timer) {
+        /* The matched fast window starts when the controller accepts the rate. */
+        uint32_t duration = tag.advertising.config.fast_duration_ms;
+        tag.advertising.switch_deadline_ms = (uint64_t)k_uptime_get() + duration;
+        (void)k_work_reschedule(&switch_timer, K_MSEC(duration));
+    }
+    pending_adv.start = false;
     LOG_INF("Advertising every %u.%03u ms", (interval_units * 625U) / 1000U,
             (interval_units * 625U) % 1000U);
 }
 
-static void apply_adv_action(const struct adv_action *action, uint64_t now_ms)
+static void apply_adv_action(const struct adv_action *action, enum tag_event event)
 {
-    if (action->cancel_switch_timer) {
+    if (event == TAG_CONNECTED) {
+        /* A connection automatically stops the controller's advertiser. */
+        on_air = ADV_PHASE_STOPPED;
+        pending_adv.start = false;
+        adv_retry_ms = 0;
+        (void)k_work_cancel_delayable(&adv_retry);
         (void)k_work_cancel_delayable(&switch_timer);
-    }
-    if (action->start) {
-        start_advertising(action->interval_units);
-    }
-    if (action->arm_switch_timer) {
-        (void)k_work_reschedule(&switch_timer, K_MSEC(action->switch_deadline_ms - now_ms));
+    } else if (action->start) {
+        pending_adv = *action;
+        try_advertising(NULL);
     }
 }
 
@@ -150,10 +211,38 @@ static int send_state(void)
     return err;
 }
 
+static void submit_state(uint32_t updates, uint64_t now_ms)
+{
+    int err = send_state();
+    if (!err) {
+        if (state_retry_ms) {
+            (void)k_work_cancel_delayable(&hold_timer);
+        }
+        state_retry_ms = 0;
+        return;
+    }
+
+    /* Dispatch tentatively flushed this batch. Keep its snapshot due so a
+     * Find, a restored subscription or the retry timer can submit it again. */
+    tag.pet.routine_sync_pending = true;
+    tag.sync.pending_updates = MAX(1U, updates);
+    tag.sync.hold_deadline_ms = now_ms;
+    if (!state_retry_ms) {
+        LOG_WRN("State notification failed (%d)", err);
+    }
+    if (err == -ENOMEM || err == -ENOBUFS || err == -EAGAIN || err == -EBUSY) {
+        state_retry_ms = state_retry_ms ? MIN(2 * state_retry_ms, 1000U) : 25;
+        (void)k_work_reschedule(&hold_timer, K_MSEC(state_retry_ms));
+    }
+}
+
 static void apply_pet_action(enum pet_action action)
 {
     switch (action) {
     case PET_ACTION_REFRESH_DISPLAY:
+        if (IS_ENABLED(CONFIG_POCKETPET_COMPANION)) {
+            break; /* The authoritative companion phase drives both outputs. */
+        }
         if (IS_ENABLED(CONFIG_POCKETPET_PANEL)) {
             if (panel_present(tag.pet.mood, true) != 0) {
                 LOG_WRN("Button frame write failed");
@@ -164,28 +253,37 @@ static void apply_pet_action(enum pet_action action)
         LOG_INF("Display refresh, mood %u", tag.pet.mood);
         break;
     case PET_ACTION_START_HAPTIC:
-        markers_set_event(MARKER_EVENT_HAPTIC, true);
-        if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
-            if (motor_start() != 0) {
-                markers_set_event(MARKER_EVENT_HAPTIC, false);
-                LOG_ERR("Find playback failed");
-                break;
-            }
-        } else {
-            (void)gpio_pin_set_dt(&haptic_led, 1);
+#ifdef CONFIG_POCKETPET_COMPANION
+        if (!companion_allows_find()) {
+            break;
         }
+#endif
+        markers_set_event(MARKER_EVENT_HAPTIC, true);
+#ifdef CONFIG_POCKETPET_COMPANION
+        if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
+            companion_set_motor_state(true, CONFIG_POCKETPET_FIND_INDICATION_MS);
+        }
+#endif
+        if ((IS_ENABLED(CONFIG_POCKETPET_MOTOR) ? motor_start() :
+             gpio_pin_set_dt(&haptic_led, 1)) != 0) {
+            if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
+                /* A failed I2C transaction leaves the actual GO bit uncertain. */
+                find_stop_at_ms = k_uptime_get();
+                k_work_reschedule(&find_indication_timer, K_NO_WAIT);
+            } else {
+                markers_set_event(MARKER_EVENT_HAPTIC, false);
+            }
+            LOG_ERR("Find feedback failed");
+            break;
+        }
+        find_stop_at_ms = k_uptime_get() + CONFIG_POCKETPET_FIND_INDICATION_MS;
         (void)k_work_reschedule(&find_indication_timer,
                                 K_MSEC(CONFIG_POCKETPET_FIND_INDICATION_MS));
+#ifdef CONFIG_POCKETPET_INKY
+        companion_indication(INKY_FIND_ACCEPTED);
+#endif
         LOG_INF("Find indication");
         break;
-    case PET_ACTION_SEND_STATE: {
-        const int err = send_state();
-        if (err != 0) {
-            tag.pet.routine_sync_pending = true;
-            LOG_WRN("State notification failed (%d)", err);
-        }
-        break;
-    }
     case PET_ACTION_NONE:
     default:
         break;
@@ -204,29 +302,51 @@ static void process_events(struct k_work *work)
         if (!available) {
             break;
         }
+        if (event == TAG_SWITCH_TIMER && on_air != ADV_PHASE_FAST) {
+            continue; /* A queued timer from an earlier advertising window. */
+        }
         const uint64_t now_ms = (uint64_t)k_uptime_get();
         const struct tag_actions actions =
             tag_dispatch(&tag, event, now_ms, atomic_get(&notifications_enabled));
         pet_service_set_mood(tag.pet.mood);
         apply_pet_action(actions.feedback);
-        if (IS_ENABLED(CONFIG_POCKETPET_PANEL) && event == TAG_UPDATE_DUE &&
+        if (!IS_ENABLED(CONFIG_POCKETPET_COMPANION) && IS_ENABLED(CONFIG_POCKETPET_PANEL) && event == TAG_UPDATE_DUE &&
             panel_present(tag.pet.mood, false) != 0) {
             LOG_WRN("Routine frame write failed");
         }
         if (event == TAG_BUTTON) {
             markers_set_event(MARKER_EVENT_BUTTON, false);
         }
-        apply_adv_action(&actions.advertising, now_ms);
+#ifdef CONFIG_POCKETPET_COMPANION
+        if (event == TAG_TOUCH_DOWN) {
+            companion_touch();
+            markers_set_event(MARKER_EVENT_BUTTON, false);
+        } else if (event == TAG_LOCAL_MEAL) {
+            companion_local_meal();
+        }
+        companion_update_mood(tag.pet.mood, event == TAG_BUTTON);
+#ifdef CONFIG_POCKETPET_INKY
+        if (event == TAG_COMPANION_RETURNED && tag.pet.connected) {
+            companion_indication(INKY_PEER_RETURNED);
+        } else if (event == TAG_DISCONNECTED || event == TAG_DISCONNECTED_PENDING) {
+            companion_indication(INKY_PEER_LOST);
+        }
+#endif
+#endif
+        apply_adv_action(&actions.advertising, event);
         if (actions.sync.cancel_hold_timer) {
             (void)k_work_cancel_delayable(&hold_timer);
+            if (!tag.sync.link_ready) {
+                state_retry_ms = 0;
+            }
         }
         if (actions.sync.arm_hold_timer) {
             (void)k_work_reschedule(&hold_timer, K_MSEC(actions.sync.hold_deadline_ms - now_ms));
         }
         if (actions.send_state) {
-            apply_pet_action(PET_ACTION_SEND_STATE);
+            submit_state(actions.sync.flushed_updates, now_ms);
         }
-        markers_set_state(marker_state_for(tag.pet.connected, tag.advertising.phase));
+        markers_set_state(marker_state_for(tag.pet.connected, on_air));
     }
 }
 
@@ -252,15 +372,57 @@ static void hold_timer_expired(struct k_work *work)
 static void find_indication_done(struct k_work *work)
 {
     ARG_UNUSED(work);
+    int64_t remaining = find_stop_at_ms - k_uptime_get();
+    if (remaining > 0) {
+        k_work_reschedule(&find_indication_timer, K_MSEC(remaining));
+        return;
+    }
     if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
         if (motor_stop() != 0) {
-            LOG_ERR("Find playback stop failed");
+            if (!motor_stop_retry_ms) {
+                LOG_ERR("Find playback stop failed, retrying");
+            }
+            motor_stop_retry_ms = motor_stop_retry_ms ? MIN(2U * motor_stop_retry_ms, 1000U) : 25U;
+            k_work_reschedule(&find_indication_timer, K_MSEC(motor_stop_retry_ms));
+            return;
         }
+        motor_stop_retry_ms = 0;
+#ifdef CONFIG_POCKETPET_COMPANION
+        companion_set_motor_state(false, BUTTON_LOCKOUT_MS);
+#endif
     } else {
         (void)gpio_pin_set_dt(&haptic_led, 0);
     }
     markers_set_event(MARKER_EVENT_HAPTIC, false);
 }
+
+#ifdef CONFIG_POCKETPET_COMPANION
+/* Acknowledge the first edge immediately. Classify exactly once after a stable
+ * release using edge timestamps, so flash or workqueue latency cannot turn a tap into a hold. */
+static struct k_spinlock gesture_lock;
+static struct care_button gesture;
+static void finish_press(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(release_work, finish_press);
+static void submit_gesture(enum care_gesture result)
+{
+    if (result != CARE_NO_GESTURE) {
+        (void)queue_event(result == CARE_HOLD ? TAG_LOCAL_MEAL : TAG_BUTTON);
+    }
+}
+
+static void finish_press(struct k_work *work)
+{
+    ARG_UNUSED(work);
+    k_spinlock_key_t key = k_spin_lock(&gesture_lock);
+    uint64_t now = k_uptime_get();
+    submit_gesture(care_button_finish(&gesture, now, BUTTON_LOCKOUT_MS,
+                                      CONFIG_POCKETPET_HOLD_MS));
+    if (gesture.releasing) {
+        (void)k_work_reschedule(&release_work, K_MSEC(BUTTON_LOCKOUT_MS - (now - gesture.up_ms)));
+    }
+    k_spin_unlock(&gesture_lock, key);
+}
+#endif
 
 static void button_pressed(const struct device *port, struct gpio_callback *callback,
                            uint32_t pins)
@@ -268,6 +430,24 @@ static void button_pressed(const struct device *port, struct gpio_callback *call
     ARG_UNUSED(port);
     ARG_UNUSED(callback);
     ARG_UNUSED(pins);
+#ifdef CONFIG_POCKETPET_COMPANION
+    const int level = gpio_pin_get_dt(&button);
+    if (level < 0) { return; }
+    k_spinlock_key_t key = k_spin_lock(&gesture_lock);
+    struct care_button_edges edges = care_button_edge(&gesture, level != 0, k_uptime_get(),
+                                                       BUTTON_LOCKOUT_MS, CONFIG_POCKETPET_HOLD_MS);
+    submit_gesture(edges.released);
+    if (edges.touched) {
+        markers_set_event(MARKER_EVENT_BUTTON, true);
+        if (!queue_event(TAG_TOUCH_DOWN)) {
+            markers_set_event(MARKER_EVENT_BUTTON, false);
+        }
+    }
+    if (gesture.releasing) {
+        (void)k_work_reschedule(&release_work, K_MSEC(BUTTON_LOCKOUT_MS));
+    }
+    k_spin_unlock(&gesture_lock, key);
+#else
     static int64_t last_press_ms = -BUTTON_LOCKOUT_MS;
 
     // The first edge is acted on at once; contact bounce right after it is ignored.
@@ -281,6 +461,7 @@ static void button_pressed(const struct device *port, struct gpio_callback *call
     if (!queue_event(TAG_BUTTON)) {
         markers_set_event(MARKER_EVENT_BUTTON, false);
     }
+#endif
 }
 
 static void log_connection_parameters(struct bt_conn *conn, const char *when)
@@ -312,6 +493,10 @@ static void connected(struct bt_conn *conn, uint8_t err)
     }
     k_spinlock_key_t key = k_spin_lock(&link_lock);
     current_conn = bt_conn_ref(conn);
+#ifdef CONFIG_POCKETPET_INKY
+    secure_this_link = false;
+    identity_checked = false;
+#endif
     k_spin_unlock(&link_lock, key);
     log_connection_parameters(conn, "Connected");
     // The pet learns of the link first, so the state marker goes straight from
@@ -358,7 +543,52 @@ static void parameters_updated(struct bt_conn *conn, uint16_t interval, uint16_t
     log_connection_parameters(conn, "Parameters updated");
 }
 
+#ifdef CONFIG_POCKETPET_INKY
+/* Encryption can precede identity distribution on the initial pairing. Only
+ * remember resolved identities; the phone's private address rotates. */
+static void note_identity(const bt_addr_le_t *peer)
+{
+    if (!secure_this_link || identity_checked || !peer || !bt_addr_le_is_identity(peer)) {
+        return;
+    }
+    identity_checked = true;
+    if (have_peer && bt_addr_le_eq(peer, &last_peer)) {
+        queue_event(TAG_COMPANION_RETURNED);
+    }
+    bt_addr_le_copy(&last_peer, peer);
+    have_peer = true;
+}
+
+static void identity_resolved(struct bt_conn *conn, const bt_addr_le_t *rpa, const bt_addr_le_t *id)
+{
+    ARG_UNUSED(rpa);
+    k_spinlock_key_t key = k_spin_lock(&link_lock);
+    if (conn == current_conn) {
+        note_identity(id);
+    }
+    k_spin_unlock(&link_lock, key);
+}
+
+static void security_changed(struct bt_conn *conn, bt_security_t level, enum bt_security_err err)
+{
+    if (err || level < BT_SECURITY_L2) {
+        return;
+    }
+    const bt_addr_le_t *peer = bt_conn_get_dst(conn);
+    k_spinlock_key_t key = k_spin_lock(&link_lock);
+    if (conn == current_conn) {
+        secure_this_link = true;
+        note_identity(peer);
+    }
+    k_spin_unlock(&link_lock, key);
+}
+#endif
+
 BT_CONN_CB_DEFINE(connection_callbacks) = {
+#ifdef CONFIG_POCKETPET_INKY
+    .security_changed = security_changed,
+    .identity_resolved = identity_resolved,
+#endif
     .connected = connected,
     .disconnected = disconnected,
     .recycled = recycled,
@@ -367,6 +597,11 @@ BT_CONN_CB_DEFINE(connection_callbacks) = {
 
 static bool find_requested(void)
 {
+#ifdef CONFIG_POCKETPET_COMPANION
+    if (!companion_allows_find()) {
+        return false;
+    }
+#endif
     return queue_event(TAG_FIND);
 }
 
@@ -398,7 +633,13 @@ static int init_gpio(void)
         err = gpio_pin_configure_dt(&haptic_led, GPIO_OUTPUT_INACTIVE);
     }
     err = err ? err : gpio_pin_configure_dt(&button, GPIO_INPUT);
-    err = err ? err : gpio_pin_interrupt_configure_dt(&button, GPIO_INT_EDGE_TO_ACTIVE);
+    if (err) { return err; }
+#ifdef CONFIG_POCKETPET_COMPANION
+    err = companion_start();
+    if (err) { return err; }
+#endif
+    err = gpio_pin_interrupt_configure_dt(&button, IS_ENABLED(CONFIG_POCKETPET_COMPANION) ?
+                                        GPIO_INT_EDGE_BOTH : GPIO_INT_EDGE_TO_ACTIVE);
     if (err != 0) {
         return err;
     }
@@ -409,12 +650,14 @@ static int init_gpio(void)
 /* Report the LF clock that is running, not only the one configured. */
 static void log_lf_clock(void)
 {
+#ifdef CONFIG_SOC_FAMILY_NORDIC_NRF
     static const char *const names[] = {
         [RQ2_CLOCK_STOPPED] = "not running", [RQ2_CLOCK_CRYSTAL] = "crystal",
         [RQ2_CLOCK_RC] = "RC", [RQ2_CLOCK_SYNTH] = "synthesized", [RQ2_CLOCK_UNKNOWN] = "unknown",
     };
     LOG_INF("LF clock: %s (configured %s)", names[active_lf_clock()],
             IS_ENABLED(CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC) ? "RC" : "crystal");
+#endif
 }
 
 int main(void)
@@ -434,7 +677,14 @@ int main(void)
         return 0;
     }
 
-    if (IS_ENABLED(CONFIG_POCKETPET_PANEL) && panel_present(tag.pet.mood, false) != 0) {
+#ifdef CONFIG_POCKETPET_COMPANION
+    if (companion_init(&tag.pet.mood, show_pet)) {
+        LOG_ERR("Cannot load pet checkpoint");
+        return 0;
+    }
+#endif
+    if (!IS_ENABLED(CONFIG_POCKETPET_COMPANION) && IS_ENABLED(CONFIG_POCKETPET_PANEL) &&
+        panel_present(tag.pet.mood, false) != 0) {
         LOG_ERR("Initial frame write failed");
         return 0;
     }
@@ -454,7 +704,11 @@ int main(void)
         LOG_ERR("Motor initialization failed");
         return 0;
     }
-    if (IS_ENABLED(CONFIG_POCKETPET_MOTION) && motion_init() != 0) {
+    motion_activity_handler on_activity = NULL;
+#ifdef CONFIG_POCKETPET_COMPANION
+    on_activity = companion_motion;
+#endif
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTION) && motion_init(on_activity) != 0) {
         LOG_ERR("Motion initialization failed");
         return 0;
     }
@@ -466,6 +720,12 @@ int main(void)
         return 0;
     }
     log_lf_clock();
+#ifdef CONFIG_POCKETPET_COMPANION
+    if (settings_load_subtree("bt")) {
+        LOG_ERR("Cannot restore Bluetooth bonds");
+        return 0;
+    }
+#endif
 
     // Boot counts as a lost link, so advertising starts at the fast rate.
     queue_event(TAG_CAN_ADVERTISE);

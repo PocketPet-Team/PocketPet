@@ -95,14 +95,20 @@ struct CompanionScreen: View {
                 Label("Find keys", systemImage: "wave.3.right").frame(
                   maxWidth: .infinity, minHeight: 32)
               }
-              .buttonStyle(.bordered).disabled(!pet.canFind || pet.reading?.power == .low)
+              .buttonStyle(.bordered).disabled(!pet.canFind)
             }
             .font(.headline)
             if let message = pet.message { Text(message).font(.subheadline) }
-            if pet.reading?.power == .low {
+            if pet.batteryLow {
               Label("Low battery · vibration paused", systemImage: "battery.25percent")
             }
             VStack(alignment: .leading, spacing: 0) {
+              NavigationLink {
+                BagWatchScreen(pet: pet)
+              } label: {
+                homeRow("Bag watch", detail: pet.bagStatusText, icon: "bag")
+              }
+              Divider().padding(.leading, 54)
               NavigationLink {
                 KeychainSettings(pet: pet, trace: pet.trace)
               } label: {
@@ -218,6 +224,74 @@ extension PetPhase {
     case .exploring: return "exploring"
     case .playing: return "playing"
     }
+  }
+}
+
+extension CompanionModel {
+  fileprivate var bagStatusText: String {
+    guard linked else { return "Reconnect to start a watch" }
+    if let bag, bag.phase != .off, tag?.monitors(bag) != true {
+      return "Alerts inactive on this iPhone"
+    }
+    switch bag?.phase {
+    case .off:
+      return notificationPermission == .denied
+        ? "Notifications are off" : "Alert me if my bag moves"
+    case .settling: return "Waiting for the bag to settle"
+    case .watching: return "Watching for movement"
+    case .moved: return "Movement detected"
+    case nil: return bagMessage == nil ? "Checking keychain…" : "Unavailable"
+    }
+  }
+}
+
+private struct BagWatchScreen: View {
+  @ObservedObject var pet: CompanionModel
+  @AppStorage("companion.bagQuietSeconds") private var quietSeconds = 5
+
+  var body: some View {
+    Form {
+      Section {
+        Label(pet.bagStatusText, systemImage: "bag").font(.headline)
+        if let bag = pet.bag {
+          if bag.phase != .off && pet.tag?.monitors(bag) != true {
+            Text("Stop the existing watch and start a new one to receive alerts here.")
+          } else if bag.phase == .settling {
+            Text(
+              "Set the bag down. Watching starts after \(bag.quietSeconds) seconds without movement."
+            )
+          } else if bag.phase == .watching && pet.notificationPermission != .denied {
+            Text("You’ll get one alert if the keychain senses the bag being moved.")
+          }
+          if bag.phase == .off || bag.phase == .moved {
+            Picker("Time to settle", selection: $quietSeconds) {
+              ForEach([3, 5, 10, 15, 30, 60], id: \.self) { Text("\($0) seconds").tag($0) }
+            }
+            .disabled(pet.bagBusy)
+            if pet.notificationPermission != .denied {
+              Button(bag.phase == .moved ? "Watch again" : "Start bag watch") {
+                pet.startBagWatch(quietSeconds: UInt8(clamping: quietSeconds))
+              }.disabled(pet.bagBusy)
+            }
+          }
+          if bag.phase != .off {
+            Button("Stop bag watch", action: pet.stopBagWatch).disabled(pet.bagBusy)
+          }
+        }
+        if let message = pet.bagMessage { Text(message).font(.subheadline) }
+        if pet.canRetryBag { Button("Retry bag watch connection", action: pet.rediscover) }
+        if pet.bag != nil && pet.notificationPermission == .denied { NotificationSettingsLink() }
+      } footer: {
+        Text(
+          "Attach PocketPet to the bag and keep your iPhone in Bluetooth range. Disconnecting ends the watch."
+        )
+      }
+      Section("On your wrist") {
+        Text(
+          "Allow PocketPet notifications in the Watch app. Lock your iPhone and wear your unlocked Apple Watch to receive mirrored alerts."
+        )
+      }
+    }.navigationTitle("Bag watch").navigationBarTitleDisplayMode(.inline)
   }
 }
 

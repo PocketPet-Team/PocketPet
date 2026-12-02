@@ -5,12 +5,18 @@ from __future__ import annotations
 import math
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
 
 from pocketpet_analysis.manifest import MarkerMap
 from pocketpet_analysis.ppk2 import Chunk
+
+
+def decimal_ms(stamp: float) -> Decimal:
+    """Use the recorded decimal timestamps for inclusive deadline comparisons."""
+    return Decimal(str(stamp))
 
 
 def number(value: Any, name: str) -> float:
@@ -56,12 +62,21 @@ class MarkerTrace:
         )
         self.apart_charge_at: dict[float, float] = {}
 
-    def observe(self, chunk: Chunk, key: np.ndarray, starts: np.ndarray, period_ms: float) -> None:
+    def observe(
+        self,
+        chunk: Chunk,
+        key: np.ndarray,
+        starts: np.ndarray,
+        period_ms: float,
+        *,
+        clock_checked: bool = False,
+    ) -> None:
         times = chunk.time_ms
-        if self.times and not math.isclose(times[0], self.end_ms, rel_tol=0, abs_tol=1e-6):
-            raise ValueError("trial analysis needs a continuous, uniformly sampled capture")
-        if not np.allclose(np.diff(times), period_ms, rtol=1e-6, atol=1e-6):
-            raise ValueError("trial analysis needs a continuous, uniformly sampled capture")
+        if not clock_checked:
+            if self.times and not math.isclose(times[0], self.end_ms, rel_tol=0, abs_tol=1e-6):
+                raise ValueError("trial analysis needs a continuous, uniformly sampled capture")
+            if not np.allclose(np.diff(times), period_ms, rtol=1e-6, atol=1e-6):
+                raise ValueError("trial analysis needs a continuous, uniformly sampled capture")
         if chunk.high is not None and np.any((chunk.mixed | chunk.undriven) & self.mask):
             raise ValueError(
                 "trial analysis needs resolved levels on the channels used by the trial"

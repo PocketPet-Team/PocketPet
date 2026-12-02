@@ -10,12 +10,13 @@ The optional `observations` object accepts `rq2`, `rq3`, `rq4` and `responses` i
 
 ### RQ2 clock and connection interval
 
-Supply a capture trimmed to the equal-duration charge window. Read the RQ2 characteristic immediately before and after it on the same connection. Version 2 reports the running LF clock in both packets, including on builds with logging disabled. For a legacy packet, supply the clock observed in the boot log. The following example uses legacy reads.
+Supply a capture trimmed to the equal-duration charge window. Read the RQ2 characteristic immediately before and after it on the same connection. Version 2 reports the running LF clock in both packets, including on builds with logging disabled. For a legacy packet, supply the clock observed in the boot log. The following pilot example uses legacy reads. For formal runs, [import the synchronized window](#import-a-phone-window) with its CSV and clock reference.
 
 ```json
 {
   "observed_lfclk": "RC",
   "calibration_period_ms": 4000,
+  "phone_window": {"session_id": "example-session", "link_epoch": 1, "start_ms": 15000, "end_ms": 25000},
   "same_link": true,
   "before": {"requestedUnits": 24, "activeUs": 30000, "configuredTxDBm": 0, "latency": 0, "timeoutUnits": 400, "updateCount": 3},
   "after":  {"requestedUnits": 24, "activeUs": 30000, "configuredTxDBm": 0, "latency": 0, "timeoutUnits": 400, "updateCount": 3}
@@ -33,7 +34,16 @@ uv run pocketpet-analysis clock-savings "summaries/*.summary.json" --seed 1
 
 The first result for each clock uses short minus long charge, in µC. The interaction uses RC saving minus crystal saving within each four-run block. Two blocks suffice for a point estimate. With two unequal paired effects, the 95% bootstrap-t interval is null. Use at least ten complete blocks for a formal comparison.
 
+For a two-role comparison, give each role a fixed clock and accepted interval within its condition. Both `compare` and `clock-savings` check TX power, peripheral latency, supervision timeout, RC calibration period, workload, quiet or active mode, board, phone and integration duration.
+
+Give all four clock/interval cells and every block in a `clock-savings` report the same representative `condition`, such as `desk`. If the same summaries feed a two-role report, use `desk-crystal` and `desk-RC`. Both commands check the suffix against each run's observed clock. Run a separate report for each placement. Older runs that all omit `condition`, or all use just the observed clock names, use the shared `workload` as their condition. Use one labeling convention throughout a report. The result includes the condition that qualified.
+
 ### RQ3 separation and return
+
+Use a distinct `run_id` for every run entering a paired comparison. All pairs
+in a condition must share the frozen reconnection timeout and, when tracking
+RQ4 updates, the freshness limit. The analysis compares timestamps at their
+recorded decimal precision. An observation exactly at its deadline is on time.
 
 ```json
 {"observations": {"rq3": {"timeout_ms": 5000, "trials": [
@@ -45,7 +55,18 @@ Record when the locked phone leaves and returns to range. The tag may keep its l
 
 Keep before-switch and after-switch returns in separate named conditions. Match the initial advertising interval, clock, TX power, physical board, phone, lock state, feedback and separation schedule for both policies. Freeze `timeout_ms` during the pilot. The per-trial output includes the state at return. The run reports total charge apart, timeout count and mean latency among successful recoveries. A run with no recovery has a null mean latency. Report timeouts alongside any latency comparison.
 
-Record these controls under `metadata` with `board_id`, `initial_adv_interval_units`, `lfclk`, `tx_power_dbm`, `phone_locked`, `command_sequence` and `feedback_settings`. The paired comparison checks each separation duration in recorded order. If the timing reference requires a tolerance, freeze a common nonnegative `observations.rq3.apart_tolerance_ms` before collection. It defaults to zero.
+Formal RQ3 comparisons require at least ten complete pairs per condition. Each run's `metadata` records the following controls.
+
+- `board_id`, a positive `supply_v`, `phone_model` and `os_version`
+- `command_sequence` and `feedback_settings` as named or structured descriptions
+- `initial_adv_interval_units` in 0.625 ms units (32–16384), the configured nRF52840 `tx_power_dbm`, the observed `lfclk` (crystal/XTAL or RC) and `phone_locked: true`
+- For the switching candidate, `slow_adv_interval_units`, `adv_fast_duration_ms` and the planned `candidate_return_phase` (`adv_fast` or `adv_slow`).
+
+Freeze both candidate rates, the switch delay, the expected phase at return, TX power and LF clock within each condition. The markers must show `adv_fast` for every baseline return and the planned phase for every candidate return. If recovery coincides with return, the last advertising state before recovery identifies the phase. Each formal run needs its original `source_recording`. The paired comparison checks each separation duration in recorded order. If the timing reference requires a tolerance, freeze a common nonnegative `observations.rq3.apart_tolerance_ms` before collection. It defaults to zero.
+
+Each trial summary records the advertising transitions from link loss through reconnection or the last observed sample. The comparison times the switch from the first on-air fast marker. It checks the end of fast advertising and the start of slow advertising within one PPK2 sample period plus one millisecond for the firmware clock. A link that recovers earlier can contribute a before-switch trial. A capture that continues past the deadline must show the switch. Regenerate older formal summaries from their captures to obtain these transitions.
+
+For a cropped CSV, retain the full recording with the GPIO channels in the manifest's marker map. The analyzer matches each exported timestamp, current and declared logic level to that source window. A formal comparison requires a summary with the current `capture.source_check_version`. Regenerate older summaries, including those that recorded a source check before the parser verified redundant GPIO columns. For a native `.ppk2` source, `capture.source_check` identifies the file hash method. Keep the original instrument export and settings with that recording.
 
 ```sh
 uv run pocketpet-analysis summarize "raw/*.run.json" --output-dir summaries
@@ -65,7 +86,7 @@ Use the manifest filenames from your own run plan. Compare at least ten randomiz
    trial needs the motor and its onset reference. Use the UART log to check that
    advertising restarts at the same interval after link loss on both images and
    that the switching image later changes interval.
-2. Use the logging-disabled images for charge captures. Run one matched pair per
+2. Use the images built with `measurement.conf` for charge captures. Run one matched pair per
    return condition to check the workflow. In each condition use
    `uv run pocketpet-analysis plan --pairs 1 --seed 1` to order the images, using
    a different recorded seed for the second condition.
@@ -93,9 +114,11 @@ Use the manifest filenames from your own run plan. Compare at least ten randomiz
 ]}}}
 ```
 
-Record each scheduled routine update once. Match it to the first phone receipt containing its state or a newer state that supersedes it. Several due updates can share one receipt. When the associated pulse is identifiable, enter its one-based `transfer_index`. This measures the hold from due time to stack submission. The freshness check uses the full delay from due time to phone receipt. An undelivered update counts as a failure once its deadline has been observed. `max_delivered_age_ms` covers delivered updates and `max_observed_hold_ms` covers updates with a pulse index. Both are null when their population is empty.
+Record each scheduled routine update once. Match it to the first phone receipt containing its state or a newer state that supersedes it. Several due updates can share one receipt. When the associated pulse is identifiable, enter its one-based `transfer_index`. This measures the hold from due time to stack submission. Each reported receipt needs a connected state at receipt and a transfer start on the same uninterrupted link between due time and receipt, inclusive. A due update can wait across a disconnection and use a later transfer. The freshness check uses the full delay from due time to phone receipt. If a merged marker obscures a needed submission start, repeat the capture with distinguishable timing before scoring that receipt. An undelivered update counts as a failure once its deadline has been observed. `max_delivered_age_ms` covers delivered updates and `max_observed_hold_ms` covers updates with a pulse index. Both are null when their population is empty.
 
 For pulse analysis alone use `"rq4": {}`. Each high pulse reports start, end, charge above the background of each state traversed, and whether another event was active. The sum over pulse windows includes concurrent activity. The isolated mean uses only pulses with no other marked event. Two submissions sharing one high pulse are indistinguishable. A disconnect or failed submission can also end the pulse. Use the phone record to verify delivery.
+
+A full snapshot covers every update due at submission. Updates with different first receipt times need distinct transfer starts. The earlier snapshot must have been submitted before the next update became due. This rule also applies when the operator omits a pulse index. Only the final outstanding updates can have a null receipt. An indexed submission needs a connected marker even if delivery failed. Regenerate older RQ4 summaries with `summarize` before comparing freshness or hold metrics. For formal comparisons, record the original `source_recording` for each run and collect at least ten independent matched pairs per condition. Older pilot summaries still support pulse and charge comparisons using their recorded CSV hashes.
 
 Use the same update schedule, freshness limit, feedback settings and animation behavior for immediate and batched runs. Use separate conditions for the display policy held fixed in each pair. Repeat the measurement for retention alone and for retention with batching. Example comparison metrics are `rq4.transfer_count`, `rq4.window_incremental_charge_uc`, `rq4.mean_isolated_incremental_uc`, `rq4.max_observed_hold_ms` and `rq4.freshness_failures`.
 
@@ -110,13 +133,15 @@ Use the same update schedule, freshness limit, feedback settings and animation b
 
 For a button trial record physical contact and the first changed LCD frame. For a nearby Find trial record the phone request and calibrated motor onset. The tag must be connected at request time. Use each trial's distance and placement to label its condition. Enter every attempted trial. Use null for an observed timeout and retain the actual onset for a late response.
 
-The DK can exercise the same pipeline with `"source": "firmware-proxy"`. Either timestamp can then reference a capture edge, for example `{"marker":"button","edge":"fall","index":1}`. Indices start at one for each marker and direction. A button rise and fall bracket firmware handling. A Find request timestamp and a haptic rise bracket the command and indication. Pair edges to the recorded stimulus explicitly so a missing response cannot shift all later pairs. Merged pulses cannot establish multiple responses. Only physical-source trials produce a physical target verdict.
+The DK can exercise the same pipeline with `"source": "firmware-proxy"`. Either timestamp can then reference a capture edge, for example `{"marker":"button","edge":"fall","index":1}`. Indices start at one for each marker and direction. A button rise and fall bracket firmware handling. A Find request timestamp and a haptic rise bracket the command and indication. Pair edges to the recorded stimulus explicitly so a missing response cannot shift all later pairs. Merged pulses cannot establish multiple responses. Pilot and proxy trials retain their observed rates. A physical target verdict uses the observed on-time fraction from at least ten distinct formal physical runs in the reported group.
 
 ```sh
 uv run pocketpet-analysis response-criteria "summaries/*.summary.json" --seed 1
 ```
 
-The thresholds are inclusive at 150 ms for button and 2000 ms for Find. The observed target is at least 95% on time, with late responses and timeouts in the denominator. The report gives the rate and a 95% confidence interval from resampling whole runs within each condition, role, firmware and evidence source. With one run the interval collapses to the observed rate.
+The thresholds are inclusive at 150 ms for button and 2000 ms for Find. The observed target is at least 95% on time, with late responses and timeouts in the denominator. Report the observed fraction alongside its 95% confidence interval from resampling whole runs within each condition, role, firmware and evidence source. A single run yields a null interval because between-run variability is unobservable. The formal verdict is null for insufficient runs, pilot records and nonphysical sources.
+
+For pooled runs, regenerate older summaries so the analyzer can identify duplicate waveforms across CSV formats. Keep one export of each trial. For formal physical runs, include the original acquisition using `source_recording` and name the representative `condition` in each manifest. A group without a condition retains its observed results and receives a null physical target verdict.
 
 ## Check a precision load
 
@@ -154,7 +179,7 @@ uv run pocketpet-analysis mixed-day profile.summary.json day.json --capacity-mah
 uv run pocketpet-analysis mixed-day profile.summary.json day.json --capacity-mah 80 --measured-day day.summary.json
 ```
 
-The second form checks integrated charge from a separate continuous 24-hour capture with the same workload name, board and firmware. It reports measured charge alongside the model and the capacity/60 allowance. Runtime still requires a timed full-to-cutoff discharge. An unfinished discharge establishes elapsed time only.
+The second form checks a separate continuous 24-hour acquisition with the same workload name, board and firmware. In both manifests, set `source_recording` to the original full recording from which the CSV was exported. All crops of a recording share that source. A CSV parent must contain the export's timestamp/current pairs over its window. The analyzer compares run IDs, CSV hashes, decoded waveforms and source fingerprints before reporting measured charge alongside the model and the capacity/60 allowance. A model-only projection can use an older profile without provenance. Runtime still requires a timed full-to-cutoff discharge.
 
 Run the executable synthetic examples and their failure cases with pytest.
 
@@ -167,10 +192,17 @@ uv run pytest -q tests/test_bench.py tests/test_power.py
 The live bench screen writes one JSON object per line in a new file for each session. Identify the PPK2 integration boundaries on the phone's elapsed clock using a shared timing reference. Read parameters once before and once after the window, then extract the observation from the phone log:
 
 ```sh
-uv run pocketpet-analysis phone-window phone.jsonl --start-ms 15000 --end-ms 25000 --calibration-period-ms 4000 -o rq2.json
+uv run pocketpet-analysis phone-window phone.jsonl --start-ms 15000 --end-ms 25000 \
+  --capture quiet.csv --phone-at-capture-start-ms 15000 --calibration-period-ms 4000 -o rq2.json
 ```
 
-Place the resulting object at `observations.rq2`. A disconnect, service invalidation, changed link epoch, overlapping parameter read or changed parameter count invalidates the window. Supply the configured calibration period for RC. For legacy firmware, add `--lfclk RC` or `--lfclk crystal` from an independent boot observation. A manual label must agree with any packet clock.
+Place the resulting object at `observations.rq2`. Supply the phone time of the first exported PPK2 sample from the independent synchronization reference and retain that reference with the run. The importer binds the CSV hash to the session, link epoch and selected interval. It records the bracketing reads or nearer quiet-window traffic in `clear_after_ms` and `clear_before_ms`. The measured window starts at the synchronized first sample and ends one period after the last CSV timestamp. Its duration, the integrated sample duration and the selected phone duration must agree within one phone millisecond plus one PPK2 sample period, inclusive. The full measured interval must stay clear of intervening phone traffic. Selected and measured windows in a session may touch at their endpoints and must otherwise be disjoint.
+
+An older bound observation can be reused when the entire measured window fits inside its selected interval. If it extends beyond that interval, run `phone-window` again on the original log. Older pilot observations without bounds remain readable with unverified timing. For a session recorded before the app wrote session IDs, use the complete log from start to end. The importer hashes its normalized JSON rows so copies retain the same identity. Partial legacy logs remain available for pilot timing using their file hash.
+
+The analyzer counts adjacent decimal timestamp steps across the full CSV. It uses the declared period when supplied and the median step otherwise. Regularity, dropped samples, elapsed time and phone-window bounds are checked on that same decimal clock. The capture summary retains the endpoints, period, method and evidence version in `sample_clock`. Regenerate formal RQ2 summaries that predate this timing evidence from the original CSV, including runs that previously appeared to pass.
+
+A disconnect, service invalidation, changed link epoch, overlapping parameter read or changed parameter count invalidates the window. Supply the configured calibration period for RC. For legacy firmware, add `--lfclk RC` or `--lfclk crystal` from an independent boot observation. A manual label must agree with any packet clock.
 
 Windows default to quiet. The phone importer rejects Find traffic (including an outstanding write), state notifications and subscription activity in the window. The charge check requires the button, haptic and transfer lines in the marker map and rejects active event samples. For a deliberately active workload, declare it before collection and use `--allow-activity` (`quiet: false` in a manual observation). Compare runs of the same window type. Old summaries with incomplete marker evidence must be regenerated from the capture for quiet comparisons.
 

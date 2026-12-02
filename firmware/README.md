@@ -47,7 +47,7 @@ The combined `tag_replay` runs the [same event dispatcher](core/tag.c) as the Ze
 
 - [`core/sync_policy.h`](core/sync_policy.h) decides when routine state updates go out over the link (RQ4). [`core/sync_policy.c`](core/sync_policy.c) implements it in C11 using only the standard library.
 - An update may be held for up to a configured time so that later updates share its transfer. A hold of zero sends every update at once, which is the unbatched baseline, so both configurations of a matched pair run the same code.
-- While a peer can receive, no update waits longer than the hold. The wait is measured from the oldest pending update, and updates that arrive without a peer go out once one can receive them.
+- The policy schedules its first submission by the hold deadline while a peer can receive. The wait is measured from the oldest pending update, and updates that arrive without a peer go out once one can receive them. If the stack is temporarily busy at submission, the tag retains the batch and retries after 25 ms, backing off to at most 1 s per retry. A Find exchange can send the pending batch sooner. Record actual receipt times when scoring freshness.
 - A Find exchange uses the radio anyway, so the caller can report it and any held update goes out with it. Button and Find handling never wait on the policy.
 - `sync_replay` counts the transfers a day of periodic updates needs with and without a hold. Run it without arguments for an example, or pass your own values:
 
@@ -122,15 +122,15 @@ With NCS v3.4.2 this image sets `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y` and calib
 For RQ2, select an interval profile in addition to the clock. The short and long profiles request 30 ms and 120 ms respectively, with zero peripheral latency, a 4 s supervision timeout and fixed controller TX power of 0 dBm. These values are bench starting points. The pilot must establish which intervals the phone will accept.
 
 ```sh
-west build -b nrf52840dk/nrf52840 -d build/xtal-short <repo>/firmware/app -- -DEXTRA_CONF_FILE=rq2-short.conf
-west build -b nrf52840dk/nrf52840 -d build/xtal-long <repo>/firmware/app -- -DEXTRA_CONF_FILE=rq2-long.conf
-west build -b nrf52840dk/nrf52840 -d build/rc-short <repo>/firmware/app -- "-DEXTRA_CONF_FILE=rq2-short.conf;clock-rc.conf"
-west build -b nrf52840dk/nrf52840 -d build/rc-long <repo>/firmware/app -- "-DEXTRA_CONF_FILE=rq2-long.conf;clock-rc.conf"
+west build -b nrf52840dk/nrf52840 -d build/xtal-short <repo>/firmware/app -- "-DEXTRA_CONF_FILE=measurement.conf;rq2-short.conf"
+west build -b nrf52840dk/nrf52840 -d build/xtal-long <repo>/firmware/app -- "-DEXTRA_CONF_FILE=measurement.conf;rq2-long.conf"
+west build -b nrf52840dk/nrf52840 -d build/rc-short <repo>/firmware/app -- "-DEXTRA_CONF_FILE=measurement.conf;rq2-short.conf;clock-rc.conf"
+west build -b nrf52840dk/nrf52840 -d build/rc-long <repo>/firmware/app -- "-DEXTRA_CONF_FILE=measurement.conf;rq2-long.conf;clock-rc.conf"
 ```
 
-Zephyr's GAP worker requests the configured interval on each connection. The phone chooses the active interval. At bring-up, check the running LF clock in the boot log and the active interval in the connection and parameter-update logs. For a quiet capture, build with `-DCONFIG_LOG=n` and read the [RQ2 characteristic](../docs/ble-protocol.md#rq2-connection-parameters) just before and after the integration window. Record the active values in the run metadata. Repeat or label the run separately if the phone uses another interval, changes latency or renegotiates during the window. Compare short and long runs within each clock on the same board, then compare the two charge savings.
+Zephyr's GAP worker requests the configured interval on each connection. The phone chooses the active interval. At bring-up, check the running LF clock in the boot log and the active interval in the connection and parameter-update logs. For a charge capture, use [measurement.conf](app/measurement.conf) as shown above and read the [RQ2 characteristic](../docs/ble-protocol.md#rq2-connection-parameters) just before and after the integration window. Record the active values in the run metadata. Repeat or label the run separately if the phone uses another interval, changes latency or renegotiates during the window. Compare short and long runs within each clock on the same board, then compare the two charge savings.
 
-The four RQ2 CI profiles build with logging disabled. The version 2 characteristic includes the LFCLK source read from the hardware with each parameter snapshot. The CI workflow also builds the default image, the RC clock image and an image without PPK2 markers. It treats compiler warnings as errors and checks the generated configurations using the SDK pinned in [`west.yml`](west.yml).
+CI checks that all four RQ2 images and both RQ3 measurement images disable `CONFIG_SERIAL`, `CONFIG_CONSOLE` and `CONFIG_LOG`. This removes the DK's UART RX driver from those images. The version 2 characteristic includes the LFCLK source read from the hardware with each parameter snapshot. The CI workflow also builds the default image, the RC clock image and an image without PPK2 markers. It treats compiler warnings as errors and checks the generated configurations using the SDK pinned in [`west.yml`](west.yml).
 
 ```sh
 west init -l --mf firmware/west.yml <clone>
@@ -147,16 +147,21 @@ Build the two nRF52840 DK images from the same source. The baseline adds
 The baseline keeps it for the entire separation. The defaults are 100 ms initially,
 then 1 s after 30 s of advertising in the candidate. These are bring-up settings.
 
+The fast window begins when the controller accepts the initial interval. If a
+stop or start fails, the tag retries after 100 ms, doubling the delay up to 5 s.
+A connection cancels the retry. During recovery the PPK2 state lines report the
+last active interval, or idle once advertising has stopped.
+
 From a configured west workspace with the clone at `pocketpet`:
 
 ```sh
 west build -b nrf52840dk/nrf52840 -d build/rq3-fixed pocketpet/firmware/app -- \
-  -DEXTRA_CONF_FILE=rq3-fixed.conf -DCONFIG_LOG=n -DCONFIG_BT_CTLR_TX_PWR_0=y
+  "-DEXTRA_CONF_FILE=measurement.conf;rq3-fixed.conf" -DCONFIG_BT_CTLR_TX_PWR_0=y
 west build -b nrf52840dk/nrf52840 -d build/rq3-switching pocketpet/firmware/app -- \
-  -DCONFIG_LOG=n -DCONFIG_BT_CTLR_TX_PWR_0=y
+  -DEXTRA_CONF_FILE=measurement.conf -DCONFIG_BT_CTLR_TX_PWR_0=y
 ```
 
-For a UART bring-up check, enable logging in both images. Apply any pilot changes
+For a UART bring-up check, omit `measurement.conf` from both images and use separate build directories. Apply any pilot changes
 to the initial interval to both builds. Before measuring, check each generated
 `app/zephyr/.config` for matching initial interval, LF clock, TX power and marker
 settings. Follow the [first separation trial](../docs/bench-analysis.md#first-rq3-pilot)
@@ -164,11 +169,63 @@ to capture and score the two profiles.
 
 ### Flash
 
-`west flash -d <build-dir>` is the standard command for the DK, but it has not been run against a board yet. It needs SEGGER J-Link installed. Logging over the DK's UART is on for bring-up and adds current draw, so disable `CONFIG_LOG` before power measurements.
+`west flash -d <build-dir>` is the standard command for the DK, but it has not been run against a board yet. It needs SEGGER J-Link installed. For battery-input measurements, add `measurement.conf` to each arm of the comparison and check the generated configuration. Use a separate shell-enabled build for recording motion traces.
 
 See [../README.md](../README.md) and [../docs/architecture.md](../docs/architecture.md) for system targets and measurement constraints.
 
 ## Optional bench peripherals
+
+### Daily companion firmware
+
+Build the companion profile from the west workspace root. Update west after switching to this branch so the pinned cryptography modules are available for Bluetooth pairing.
+
+```sh
+west update --narrow -o=--depth=1
+west build -b nrf52840dk/nrf52840 -d build/companion pocketpet/firmware/app -- \
+  -DEXTRA_CONF_FILE=companion.conf
+```
+
+This image uses the DK button and feedback LEDs. For a DK with a BMA400 breakout at 0x14, wire SDA/SCL to the Arduino I2C header and INT1 to D7 (P1.08), with compatible power and common ground. Build the motion variant with the pinned Bosch source:
+
+```sh
+west build --no-sysbuild -b nrf52840dk/nrf52840 -d build/companion-irq pocketpet/firmware/app -- \
+  -DEXTRA_CONF_FILE=companion.conf -DEXTRA_DTC_OVERLAY_FILE=companion-motion.overlay \
+  -DBMA400_API_DIR="$(west list bma400-api -f '{abspath}')" -DCONFIG_POCKETPET_MOTION=y
+```
+
+For a paired sensor-polling image, use a distinct build directory and add `-DCONFIG_POCKETPET_MOTION_POLL=y -DCONFIG_POCKETPET_MOTION_POLL_MS=250`. Set the portion, digestion, hungry threshold, nap, hold, reaction duration, cooldown and tilt parameters with the `POCKETPET_` options in [Kconfig](app/Kconfig). Save each image's actual `zephyr/.config` (under `app/` in sysbuild).
+
+The motion-enabled companion also exposes [Bag watch](../docs/companion.md#watch-a-resting-bag). The connected iPhone selects the quiet period for each watch. The firmware confirms movement using the configured `POCKETPET_BAG_MIN_GAP_MS` and `POCKETPET_BAG_WINDOW_MS`.
+
+The optional `companion-warning.overlay` expects a driven active-low voltage-warning signal on P0.28. Add it only for a wired input. Without it the phone reports no voltage-warning capability. Physical compact revA bring-up needs its own reviewed board definition, display power/VCOM and haptic enable/ARM sequence. The DK motion wiring and the virtual display overlay target the DK and the emulator respectively. [Gestures, state transitions and paired experiments](../docs/companion.md)
+
+### Inky on the Memory LCD
+
+The companion selects Inky automatically with an enabled `pocketpet-panel` alias measuring 144 columns by 168 rows. The DK breakout overlay selects the SHARP LS0XX SPI driver. It uses header D10 for active-high CS, D11 for MOSI and D13 for SCLK on a stock Adafruit 3502 in serial VCOM mode. The driver's requested VCOM interval is 16 ms. The display worker refreshes a held SHARP image after one hour without a pixel write. Actual inversion cadence, panel orientation and optical latency need measurement. Use the compact board's own power sequence and pin map for physical revA bring-up.
+
+```sh
+west build --no-sysbuild -b nrf52840dk/nrf52840 -d build/inky-dk pocketpet/firmware/app -- \
+  -DEXTRA_CONF_FILE=companion.conf \
+  "-DEXTRA_DTC_OVERLAY_FILE=companion-motion.overlay;companion-display-dk.overlay" \
+  -DCONFIG_POCKETPET_MOTION=y -DBMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
+```
+
+Append `companion-warning.overlay` to that overlay list only with the warning input wired. The LED-only DK build and the smaller monochrome fixtures keep their existing display paths. The RQ4 bench firmware keeps its original pictures and timing.
+
+After a failed Inky frame write, the player retries at 50, 100 and 200 ms. If the bus stays unavailable, it retries the current pose every 30 s. A successful write restores normal frame timing, including SHARP's maintenance refresh for a held image.
+
+The QEMU replay drives the tag entry point through emulated button edges, BMA400 registers, motor registers, a warning GPIO, injected BLE callbacks and GATT writes. A recording display compares all 16 clips to the renderer, including intermediate beats and held images. Test-only digestion and nap intervals shorten the run. From the west workspace:
+
+```sh
+west build --no-sysbuild -b mps2/an385 -d build/inky-replay pocketpet/firmware/tests/inky -- \
+  -DBMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
+qemu-system-arm -machine mps2-an385 -nographic -icount shift=0,align=off,sleep=off \
+  -kernel build/inky-replay/zephyr/zephyr.elf
+```
+
+Look for `PASS: all 16 Inky clips` and `PROJECT EXECUTION SUCCESSFUL`. Exit an idle QEMU console with Ctrl-A, X. The synthetic replay covers software trigger ordering, framebuffer contents and stopping the animation timer. Physical BLE, visible LCD response and battery-input charge require the tag. [Clip artwork and pixel format](assets/black-cat/README.md)
+
+### Bench adapters
 
 Enable the adapters separately from the default LED firmware. The tag uses the same event dispatcher, button reaction and Find priority in each build. Both virtual overlays are software fixtures. Physical builds need the actual board's reviewed devicetree and motor settings.
 
@@ -176,9 +233,9 @@ Enable the adapters separately from the default LED firmware. The tag uses the s
 | --- | --- |
 | `POCKETPET_PANEL` | `pocketpet-panel` selects a full-width, byte-aligned monochrome display. Boot draws the first frame. Buttons change the expression immediately. Routine ticks update the mood bar. For a SHARP LS0XX panel, configure continuous VCOM via its driver (EXTCOMIN or serial inversion) independently of frame traffic. |
 | `POCKETPET_DISPLAY_RETAIN` | Retention skips an unchanged frame after a successful write. The redraw baseline sends the identical pixels on every routine tick. Use both configurations with and without `POCKETPET_SYNC_MAX_HOLD_MS` to separate display and transfer effects. |
-| `POCKETPET_MOTOR` | `pocketpet-motor` selects a `ti,drv2605` I²C device configured for ERM. Set rated and maximum drive voltage for the actual motor. Select the same ROM effect and library for both runs. The haptic marker covers the firmware command window. Establish actual motor onset using the physical reference. |
+| `POCKETPET_MOTOR` | `pocketpet-motor` selects a `ti,drv2605` I²C device configured for ERM. Set rated and maximum drive voltage for the actual motor. Select the same ROM effect and library for both runs. The haptic marker stays active until the stop succeeds. Failed stops retry after 25 ms, doubling up to 1 s, with companion motion masked throughout. Establish actual motor onset using the physical reference. |
 | `POCKETPET_MOTION` | The Bosch SensorAPI initializes a BMA400 on the `pocketpet-motion` I²C node and keeps it in normal sensing mode. Both roles use 100 Hz, ±2 g and the same GEN1 any-axis detector. Threshold and duration are Kconfig inputs. Their defaults are bring-up values. |
 | `POCKETPET_MOTION_POLL` | The baseline reads latched status and acceleration at the configured period. The interrupt candidate attaches the `pocketpet-wake` GPIO and reads the sensor after an active edge. For physical acquisition use INT1. For an isolated bench replay route the rig to the MCU wake input while the sensor remains active. Avoid electrically joining driven outputs. |
-| `POCKETPET_MOTION_CAPTURE` | Enable `CONFIG_SHELL` for a battery-powered recording build. Use `wake_begin` to set the recording origin, then `wake_end` to stop and dump `time_ms` rows. Save the reported duration, origin and sensor settings with the recording. An overflow or sample error invalidates the recording. Duration includes the final millisecond bin. The candidate timestamps IRQ arrival. The baseline timestamps detection at a poll. Keep the label clock aligned. Disable shell capture for quiet charge measurements. |
+| `POCKETPET_MOTION_CAPTURE` | Enable `CONFIG_SHELL` for a battery-powered recording build. Use `wake_begin` to set the recording origin, then `wake_end` to stop and dump `time_ms` rows. Save the reported duration, origin and sensor settings with the recording. An overflow or sample error invalidates the recording. Duration includes the final millisecond bin. The candidate timestamps IRQ arrival. The baseline timestamps the sensor status read at a poll. A background poll queued before capture starts can contribute an in-window status read. Stopping waits for outstanding reads and retains detections even when their callbacks finish later. Keep the label clock aligned. Disable shell capture for quiet charge measurements. |
 
 The [virtual bench checks](../docs/hardware-free-acceptance.md) cross-compile the motion, haptic and panel paths. The RQ4 acceptance profiles use one-second updates and hold them for either zero or 1500 ms. These values exercise batching in software. Freeze the freshness limit separately during the pilot. Stopping a motion capture waits for its outstanding sensor reads before reporting errors. The Bosch source is pinned in [west.yml](west.yml). Pass `-DBMA400_API_DIR=<absolute-bosch-checkout>` when building the motion adapter with `west build --no-sysbuild`.

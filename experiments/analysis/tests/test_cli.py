@@ -4,6 +4,7 @@ import json
 import pytest
 
 from pocketpet_analysis import cli
+from pocketpet_analysis.capture_identity import SOURCE_CHECK_VERSION
 from pocketpet_analysis.compare import compare_runs
 from pocketpet_analysis.manifest import load_manifest
 from pocketpet_analysis.synthetic import (
@@ -70,6 +71,20 @@ def test_compare_finds_the_advertising_saving(summaries):
     assert comparison["warnings"] == []
 
 
+def test_capture_replaced_between_integration_and_hashing(tmp_path, monkeypatch):
+    path, _ = write_synthetic_pairs(tmp_path, pairs=1, seed=0, duration_s=0.1)
+    original = cli.file_sha256
+
+    def append_sample(capture):
+        with capture.open("a") as handle:
+            handle.write("100,42,00000000\n")
+        return original(capture)
+
+    monkeypatch.setattr(cli, "file_sha256", append_sample)
+    with pytest.raises(ValueError, match="capture changed"):
+        cli.summarize(path)
+
+
 def test_compare_rejects_unmatched_and_incomplete_pairs(summaries):
     unmatched = copy.deepcopy(summaries)
     unmatched[1]["metadata"]["supply_v"] = 3.3
@@ -81,6 +96,9 @@ def test_compare_rejects_unmatched_and_incomplete_pairs(summaries):
 
     with pytest.raises(ValueError, match="two baseline runs"):
         compare_runs([*summaries, summaries[0]], seed=0)
+
+    with pytest.raises(ValueError, match="duplicate run"):
+        compare_runs([*summaries, summaries[0] | {"pair_id": "another-pair"}], seed=0)
 
     unlabelled = copy.deepcopy(summaries[0])
     del unlabelled["pair_id"]
@@ -96,6 +114,93 @@ def test_compare_reports_formal_phase_only_when_every_run_is_frozen(summaries):
 
     frozen[3]["metadata"]["phase"] = "pilot"
     assert compare_runs(frozen, seed=0)[0]["phase"] == "pilot"
+
+
+def test_formal_rq3_requires_recorded_controls_even_if_missing_from_both_roles(summaries):
+    runs = copy.deepcopy(summaries)
+    controls = {
+        "board_id": "fixture-a",
+        "command_sequence": "return-early",
+        "feedback_settings": "fixed",
+        "initial_adv_interval_units": 160,
+        "lfclk": "crystal",
+        "tx_power_dbm": 0,
+        "phone_locked": True,
+        "phone_model": "fixture-phone",
+        "os_version": "fixture-os",
+    }
+    for run in runs:
+        run["rq"] = "RQ3"
+        run["metadata"].update(controls, phase="formal-frozen")
+        run["rq3"] = {
+            "timeout_ms": 100,
+            "trials": [
+                {
+                    "depart_ms": 0,
+                    "return_ms": 50,
+                    "apart_ms": 50,
+                    "state_at_return": "adv_fast",
+                    "advertising": {"phases": [{"state": "adv_fast", "start_ms": 5}], "end_ms": 55},
+                }
+            ],
+        }
+        run["capture"]["source_sha256"] = run["capture"]["samples_sha256"]
+        run["capture"]["source_check"] = "original-csv"
+        run["capture"]["source_check_version"] = SOURCE_CHECK_VERSION
+        if run["role"] == "candidate":
+            run["metadata"].update(
+                adv_fast_duration_ms=30000,
+                slow_adv_interval_units=1600,
+                candidate_return_phase="adv_fast",
+            )
+    runs[0]["metadata"]["lfclk"] = "XTAL"
+    assert compare_runs(runs, seed=0)[0]["meets_min_pairs"]
+    del runs[0]["capture"]["source_check"]
+    with pytest.raises(ValueError, match="again to check its marker source"):
+        compare_runs(runs, seed=0)
+    runs[0]["capture"]["source_check"] = "original-csv"
+    del runs[0]["capture"]["source_check_version"]
+    with pytest.raises(ValueError, match="again to check its marker source"):
+        compare_runs(runs, seed=0)
+    runs[0]["capture"]["source_check_version"] = SOURCE_CHECK_VERSION
+    for run in runs[:2]:
+        run["metadata"]["initial_adv_interval_units"] = 320
+    with pytest.raises(ValueError, match="mixes several frozen initial_adv_interval_units"):
+        compare_runs(runs, seed=0)
+    for run in runs[:2]:
+        run["metadata"]["initial_adv_interval_units"] = 160
+    with pytest.raises(ValueError, match="at least 10"):
+        compare_runs(runs[:4], seed=0)
+    for field in controls:
+        for run in runs:
+            del run["metadata"][field]
+        with pytest.raises(ValueError, match=field):
+            compare_runs(runs, seed=0)
+        for run in runs:
+            run["metadata"][field] = controls[field]
+    for field, invalid in (
+        ("phone_locked", False),
+        ("phone_locked", 1),
+        ("lfclk", "unknown"),
+        ("tx_power_dbm", False),
+        ("tx_power_dbm", 100),
+        ("initial_adv_interval_units", 0),
+        ("board_id", " "),
+        ("phone_model", "NONE"),
+        ("os_version", " none "),
+    ):
+        runs[0]["metadata"][field] = invalid
+        with pytest.raises(ValueError, match=field):
+            compare_runs(runs, seed=0)
+        runs[0]["metadata"][field] = controls[field]
+    for field, different in (("adv_fast_duration_ms", 45000), ("slow_adv_interval_units", 640)):
+        changed = copy.deepcopy(runs)
+        changed[1]["metadata"][field] = different
+        with pytest.raises(ValueError, match=f"frozen {field}"):
+            compare_runs(changed, seed=0)
+    runs[1]["rq3"]["trials"][0]["state_at_return"] = "adv_slow"
+    with pytest.raises(ValueError, match="observed adv_fast"):
+        compare_runs(runs, seed=0)
 
 
 def test_manifest_validation(tmp_path):
@@ -121,6 +226,34 @@ def test_manifest_validation(tmp_path):
         load(lambda raw: raw["markers"]["states"].update({"4": "extra"}))
     with pytest.raises(ValueError, match="role"):
         load(lambda raw: raw.update(role="control"))
+
+
+def test_formal_rq4_counts_original_acquisitions_in_each_condition(summaries):
+    runs = copy.deepcopy(summaries)
+    for run in runs:
+        run["rq"] = "RQ4"
+        run["metadata"]["phase"] = "formal-frozen"
+        run["capture"]["source_sha256"] = run["capture"]["samples_sha256"]
+    assert compare_runs(runs, seed=0)[0]["pairs"] == 10
+    with pytest.raises(ValueError, match="named condition"):
+        compare_runs([r | {"condition": "  "} for r in runs], seed=0)
+    with pytest.raises(ValueError, match="at least 10"):
+        compare_runs(runs[:-2], seed=0)
+    source = runs[1]["capture"].pop("source_sha256")
+    with pytest.raises(ValueError, match="original source_recording"):
+        compare_runs(runs, seed=0)
+    runs[1]["capture"]["source_sha256"] = runs[0]["capture"]["source_sha256"]
+    with pytest.raises(ValueError, match="duplicate raw capture"):
+        compare_runs(runs, seed=0)
+    runs[1]["capture"]["source_sha256"] = source
+    # Historical pilot summaries still carry the byte hash of their CSV.
+    for run in runs:
+        run["metadata"]["phase"] = "pilot"
+        del run["capture"]["samples_sha256"], run["capture"]["source_sha256"]
+    assert compare_runs(runs[:4], seed=0)[0]["pairs"] == 2
+    runs[1]["capture"]["sha256"] = runs[0]["capture"]["sha256"]
+    with pytest.raises(ValueError, match="duplicate raw capture"):
+        compare_runs(runs[:4], seed=0)
 
 
 def test_response_rate_counts_timeouts_as_failures(tmp_path):

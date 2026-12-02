@@ -39,6 +39,11 @@ def test_motion_scores_original_recording(tmp_path, capsys):
     for labels in ([95], [20, 25]):
         sidecar.write_text(json.dumps(raw | {"pickup_times_ms": labels}))
         assert cli.main(["score-motion", str(sidecar)]) == 1
+    (tmp_path / "wake.csv").write_text("time_ms\n0.8\n2.800001\n")
+    sidecar.write_text(json.dumps(raw | {"pickup_times_ms": [0.1, 2.1], "pickup_window_ms": 0.7}))
+    assert cli.main(["score-motion", str(sidecar)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert [row["wake_ms"] for row in result["detections"]] == [0.8, None]
     sidecar.write_text(json.dumps(raw | {"pickup_times_ms": []}))
     for log in ["time_ms\n-1\n", "time_ms\n7\n6\n", "time_ms\nnan\n", "time_ms\n100\n"]:
         (tmp_path / "wake.csv").write_text(log)
@@ -114,3 +119,8 @@ def test_recorded_replay_reports_extra_and_missing_wakes(tmp_path, capsys):
     for change in ({"overflow": True}, {"duration_ms": 109}, {"tolerance_ms": 10}):
         path.write_text(json.dumps(record | change))
         assert cli.main(args) == 1
+    path.write_text(json.dumps(record | {"schedule_origin_ms": 0.2, "tolerance_ms": 0.1}))
+    csv.write_text("time_ms\n10.3\n30.1\n80.300001\n")
+    assert cli.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["missing_ms"] == [80] and result["extra_ms"] == [80.100001]

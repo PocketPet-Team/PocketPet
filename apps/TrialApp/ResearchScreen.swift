@@ -143,6 +143,7 @@ extension CompanionModel {
           Button("Hold keychain button") { pet.simulateButton(hold: true) }
           Button("Tilt keychain left") { pet.simulateMotion(x: -900) }
           Button("Tilt keychain right") { pet.simulateMotion(x: 900) }
+          Button("Lift bag", action: pet.simulateBagLift)
         }.disabled(!pet.linked)
       }.navigationTitle("Simulator controls").navigationBarTitleDisplayMode(.inline)
     }

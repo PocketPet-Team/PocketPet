@@ -1,8 +1,8 @@
 # PocketPet companion and trial recorder
 
-The iPhone app opens on **My pet** for feeding, nearby Find and separation alerts. Open **Keychain settings** to manage alerts and the last iPhone location. In **Research**, choose **Companion measurements** to tune polling, set the separation delay or export a recorded trace. **Live bench session** and **Simulated BLE trial** open the respective experiment tools. Starting a live bench session pauses everyday monitoring until the session ends. Live radio and locked-phone behavior await verification on a tag and phone. [Interface design](DESIGN.md)
+For an in-range motion alert, open **My pet → Bag watch** on a connected motion-capable keychain. The tag waits for the bag to settle and sends one movement alert per session. [Setup, Apple Watch mirroring and pilot checks](../docs/companion.md#watch-a-resting-bag)
 
-On iPhone, pet readings and feeding require a tag running firmware with the companion care service. In the iOS Simulator, choose **Try a simulated keychain** to exercise these controls. **Research → Simulator controls** can change range and send button or tilt inputs. The simulator records synthetic events.
+The iPhone app opens on **My pet** for feeding, nearby Find and separation alerts. Open **Keychain settings** to manage alerts and the last iPhone location. In **Research**, choose **Companion measurements** to tune polling, set the separation delay or export a recorded trace. **Live bench session** and **Simulated BLE trial** open the respective experiment tools. Starting a live bench session pauses everyday monitoring until the session ends. Live radio and locked-phone behavior await verification on a tag and phone. [Companion behavior and verification](../docs/companion.md)
 
 ## Run a trial on Mac
 
@@ -14,7 +14,9 @@ uv run --project experiments/analysis --locked pocketpet-analysis summarize "$ru
 uv run --project experiments/analysis --locked pocketpet-analysis response-criteria build/recovered.summary.json
 ```
 
-Each invocation writes a new directory containing a run manifest and a synthetic PPK2-format CSV. Keep both files together. The manifest includes the timestamped phone event log, raw characteristic bytes, decoded RQ2 parameter reads and the RQ3, RQ4 and Find observations consumed by the analysis CLI. The zero firmware SHA and numeric supply, temperature and current values are fixture data. All clocks share a simulated origin.
+Each invocation writes a new directory containing a run manifest and a synthetic PPK2-format CSV. Finishing a trial assigns its run ID. Copies completed independently get separate IDs. Copies or repeated exports of an already finished trial keep its ID and contents. Earlier app versions assigned a fresh ID to each export. Keep one export per trial when pooling older records.
+
+Keep the manifest and CSV together. The manifest includes the timestamped phone event log, raw characteristic bytes, decoded RQ2 parameter reads and the RQ3, RQ4 and Find observations consumed by the analysis CLI. The zero firmware SHA and numeric supply, temperature and current values are fixture data. All clocks share a simulated origin.
 
 | Scenario | Reconnection | Find | Routine state |
 | --- | --- | --- | --- |

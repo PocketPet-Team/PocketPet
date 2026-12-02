@@ -7,7 +7,7 @@ from pathlib import Path
 from pocketpet_analysis.manifest import parse_metadata
 from pocketpet_analysis.power import positive
 from pocketpet_analysis.schedule import MS_PER_HOUR, Schedule, interrupt_times
-from pocketpet_analysis.trace import number
+from pocketpet_analysis.trace import decimal_ms, number
 
 
 def _recording(path: Path) -> tuple[dict, list[float]]:
@@ -32,11 +32,11 @@ def score_motion(path: Path) -> dict:
     last_deadline = -1.0
     for label in run["pickup_times_ms"]:
         start = number(label, "pickup time")
-        deadline = start + window
-        if start <= last_deadline or start < 0 or deadline >= duration:
+        deadline = decimal_ms(start) + decimal_ms(window)
+        if decimal_ms(start) <= last_deadline or start < 0 or deadline >= decimal_ms(duration):
             raise ValueError("pickup windows must be disjoint and fully observed")
         index = bisect_left(wakes, start)
-        wake = wakes[index] if index < len(wakes) and wakes[index] <= deadline else None
+        wake = wakes[index] if index < len(wakes) and decimal_ms(wakes[index]) <= deadline else None
         detections.append({"pickup_ms": start, "wake_ms": wake})
         last_deadline = deadline
 
@@ -59,15 +59,15 @@ def score_motion(path: Path) -> dict:
 def check_replay(path: Path, schedule: Schedule) -> dict:
     """Compare observed wake edges with the predeclared schedule on an aligned clock."""
     run, raw = _recording(path)
-    origin = number(run["schedule_origin_ms"], "schedule_origin_ms")
-    tolerance = number(run["tolerance_ms"], "tolerance_ms")
+    origin = decimal_ms(number(run["schedule_origin_ms"], "schedule_origin_ms"))
+    tolerance = decimal_ms(number(run["tolerance_ms"], "tolerance_ms"))
     stop = origin + schedule.duration_ms
-    if origin < 0 or stop > run["duration_ms"] or tolerance < 0:
+    if origin < 0 or stop > decimal_ms(run["duration_ms"]) or tolerance < 0:
         raise ValueError("recording must cover the full schedule; tolerance must be nonnegative")
     times = schedule.times_ms
     if any(b - a <= 2 * tolerance for a, b in zip(times, times[1:], strict=False)):
         raise ValueError("trigger tolerance windows overlap")
-    observed = [t - origin for t in raw if origin <= t < stop]
+    observed = [t - origin for t in map(decimal_ms, raw) if origin <= t < stop]
     matched = set()
     errors = []
     missing = []
@@ -80,15 +80,15 @@ def check_replay(path: Path, schedule: Schedule) -> dict:
             # Use the closest edge. Additional edges remain visible as extra wakes.
             best = min(range(left, right), key=lambda i: abs(observed[i] - t))
             matched.add(best)
-            errors.append(observed[best] - t)
-    extra = [t for i, t in enumerate(observed) if i not in matched]
+            errors.append(float(observed[best] - t))
+    extra = [float(t) for i, t in enumerate(observed) if i not in matched]
     return {
         "run_id": run["run_id"],
         "metadata": run["metadata"],
         "condition": run["condition"],
         "schedule_id": schedule.schedule_id,
-        "schedule_origin_ms": origin,
-        "tolerance_ms": tolerance,
+        "schedule_origin_ms": float(origin),
+        "tolerance_ms": float(tolerance),
         "expected_count": len(times),
         "observed_count": len(observed),
         "missing_ms": missing,

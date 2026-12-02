@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from pocketpet_analysis import cli
+from pocketpet_analysis import cli, rq3
 from pocketpet_analysis.compare import matched_pairs
 from pocketpet_analysis.stats import paired_difference_ci
 
@@ -106,10 +106,14 @@ def test_cli_compare_and_response_criteria(bench, capsys):
     root, raw = bench
     raw.update(rq="RQ3", workload="bench", condition="after-switch")
     outputs = []
+    capture = root / raw["capture"]
+    trace = capture.read_text()
     for i in range(2):
         for role in ("baseline", "candidate"):
             name = f"{role}-{i}"
             raw.update(role=role, variant=role, run_id=name, pair_id=str(i))
+            # Distinct acquisitions with identical timed events.
+            capture.write_text(f"{trace}\n4001,{len(outputs) + 1},00000000\n")
             file = root / f"{name}.summary.json"
             assert cli.main(["summarize", str(save(root / "run.json", raw)), "-o", str(file)]) == 0
             outputs.append(str(file))
@@ -153,8 +157,307 @@ def test_physical_response_thresholds(bench, capsys):
     assert cli.main(["summarize", str(save(root / "r.json", raw)), "-o", str(out)]) == 0
     assert cli.main(["response-criteria", str(out)]) == 0
     find, button = json.loads(capsys.readouterr().out)
-    assert find["successes"] == 1 and find["physical_target_met"] is False
-    assert button["success_rate"] == 0.95 and button["physical_target_met"] is True
+    assert find["successes"] == 1 and find["observed_rate_meets_target"] is False
+    assert button["success_rate"] == 0.95 and button["observed_rate_meets_target"] is True
+    for group in (button, find):
+        assert group["physical_target_met"] is None and group["success_rate_ci"] is None
+
+
+def test_formal_response_verdict_needs_independent_physical_runs(bench):
+    root, raw = bench
+    raw["metadata"]["phase"] = "formal-frozen"
+    raw["source_recording"] = raw["capture"]
+    raw["observations"] = {
+        "responses": {
+            "source": "physical",
+            "trials": [{"kind": "button", "request_ms": 0, "response_ms": 100}],
+        }
+    }
+    runs = []
+    for i in range(10):
+        raw["run_id"] = f"synthetic-test-{i}"
+        # Distinct generated captures exercise the physical observation format.
+        (root / "trace.csv").write_text(
+            "Timestamp(ms),Current(uA),D0-D7\n"
+            + "".join(f"{t},{10 + i},11000000\n" for t in range(151))
+        )
+        runs.append(cli.summarize(save(root / "formal.json", raw)))
+    assert cli.trials.response_criteria(runs, 0, 100)[0]["physical_target_met"] is None
+    for run in runs:
+        run["condition"] = "bench-button"
+    assert cli.trials.response_criteria(runs[:9], 0, 100)[0]["physical_target_met"] is None
+    assert cli.trials.response_criteria(runs, 0, 100)[0]["physical_target_met"] is True
+    split = [run | {"condition": "desk" if i < 5 else "in-bag"} for i, run in enumerate(runs)]
+    assert all(
+        row["physical_target_met"] is None for row in cli.trials.response_criteria(split, 0, 100)
+    )
+    with pytest.raises(ValueError, match="duplicate raw capture"):
+        cli.trials.response_criteria([*runs, runs[0] | {"run_id": "renamed"}], 0, 100)
+
+    # Re-serialize the same samples using a different supported logic layout.
+    first = runs[-1]
+    raw["run_id"] = "reformatted"
+    raw["capture"] = raw["source_recording"] = "separate-lines.csv"
+    (root / raw["capture"]).write_text(
+        "Timestamp(ms),Current(uA),D0,D1,D2,D3,D4,D5,D6,D7\n"
+        + "".join(f"{t}.0,19.00,1,1,0,0,0,0,0,0\n" for t in range(151))
+    )
+    second = cli.summarize(save(root / "reformatted.json", raw), chunk_rows=1)
+    assert first["capture"]["sha256"] != second["capture"]["sha256"]
+    assert first["capture"]["samples_sha256"] == second["capture"]["samples_sha256"]
+    for phase in ("formal-frozen", "pilot"):
+        for run in (first, second):
+            run["metadata"]["phase"] = phase
+        with pytest.raises(ValueError, match="duplicate raw capture"):
+            cli.trials.response_criteria([first, second], 0, 100)
+
+
+def test_deadlines_use_recorded_decimal_milliseconds(bench):
+    root, raw = bench
+    raw["observations"] = {
+        "responses": {
+            "source": "synthetic",
+            "trials": [
+                {"kind": "button", "request_ms": 106.1, "response_ms": 256.1},
+                {"kind": "button", "request_ms": 306.1, "response_ms": 456.100001},
+                {"kind": "find", "request_ms": 48.01, "response_ms": 2048.01},
+            ],
+        },
+        "rq4": {
+            "freshness_limit_ms": 50,
+            "updates": [
+                {"due_ms": 320.01, "received_ms": 370.01},
+                {"due_ms": 360.02, "received_ms": 410.020001},
+            ],
+        },
+    }
+    summary = cli.summarize(save(root / "decimal.json", raw))
+    by_kind = summary["responses"]["by_kind"]
+    assert by_kind["button"]["successes"] == 1 and by_kind["find"]["successes"] == 1
+    assert by_kind["find"]["latencies_ms"] == [2000]
+    assert summary["rq4"]["freshness_failures"] == 1
+
+
+@pytest.mark.parametrize(
+    ("update", "message"),
+    [
+        ({"due_ms": 120, "received_ms": 140}, "established link"),
+        ({"due_ms": 300, "received_ms": 320}, "no transfer"),
+        ({"due_ms": 340, "received_ms": 2200}, "no transfer"),
+        ({"due_ms": 340, "received_ms": 2200, "transfer_index": 1}, "share a connection"),
+    ],
+)
+def test_freshness_rejects_receipts_without_matching_link_traffic(bench, update, message):
+    root, raw = bench
+    raw["observations"] = {"rq4": {"freshness_limit_ms": 50, "updates": [update]}}
+    with pytest.raises(ValueError, match=message):
+        cli.summarize(save(root / "run.json", raw))
+
+
+@pytest.mark.parametrize("older_receipt", [None, 390])
+def test_newer_full_snapshot_cannot_arrive_before_the_first_receipt_of_older_state(
+    bench, older_receipt
+):
+    root, raw = bench
+    raw["observations"] = {
+        "rq4": {
+            "freshness_limit_ms": 50,
+            "updates": [
+                {"due_ms": 335, "received_ms": 370},
+                {"due_ms": 310, "received_ms": older_receipt},
+            ],
+        }
+    }
+    with pytest.raises(ValueError, match="supersedes"):
+        cli.summarize(save(root / "updates.json", raw))
+
+
+def test_hold_for_a_missing_update_requires_a_connected_submission(bench):
+    root, raw = bench
+    capture = root / raw["capture"]
+    capture.write_text(capture.read_text().replace("150,20,10000000", "150,25,10001000"))
+    raw["observations"] = {
+        "rq4": {
+            "freshness_limit_ms": 50,
+            "updates": [{"due_ms": 110, "received_ms": None, "transfer_index": 1}],
+        }
+    }
+    with pytest.raises(ValueError, match="established link at submission"):
+        cli.summarize(save(root / "hold.json", raw))
+
+
+@pytest.mark.parametrize("explicit", [(), (0,), (1,), (0, 1)])
+def test_first_receipts_must_fit_distinct_full_snapshots(bench, explicit):
+    root, raw = bench
+    updates = [{"due_ms": 320, "received_ms": 365}, {"due_ms": 330, "received_ms": 375}]
+    raw["observations"] = {"rq4": {"freshness_limit_ms": 50, "updates": updates}}
+    for i in explicit:
+        updates[i]["transfer_index"] = 1
+    with pytest.raises(ValueError, match="distinct first receipts|same transfer"):
+        cli.summarize(save(root / "conflict.json", raw))
+    updates[1]["received_ms"] = 365
+    assert cli.summarize(save(root / "batched.json", raw))["rq4"]["verified_receipts"] == 2
+    updates[1].update(due_ms=370, received_ms=385)
+    if 1 in explicit:
+        updates[1]["transfer_index"] = 2
+    assert cli.summarize(save(root / "two-pulses.json", raw))["rq4"]["meets_freshness"]
+
+
+def test_rq3_crop_verifies_the_original_gpio_samples(bench):
+    root, raw = bench
+    raw["observations"] = {"rq3": raw["observations"]["rq3"]}
+    raw["source_recording"] = "full.csv"
+    manifest = save(root / "run.json", raw)
+    original = root / raw["source_recording"]
+    rows = (root / raw["capture"]).read_text().splitlines()[1:]
+    decoded = [row.split(",") for row in rows]
+    # The crop is packed. The full recording exports the same GPIOs in separate columns.
+    decoded.append(["4001", "10", "00000000"])
+    header = "Timestamp(ms),Current(uA)," + ",".join(f"D{i}" for i in range(8))
+
+    def write_original():
+        original.write_text(
+            header
+            + "\n"
+            + "\n".join(",".join([stamp, current, *levels]) for stamp, current, levels in decoded)
+        )
+
+    write_original()
+    checked = cli.summarize(manifest, chunk_rows=127)
+    assert checked["capture"]["source_check"] == "verified-csv-window"
+    levels = decoded[200][2]
+    for change in ("0", "1", "X", "-"):
+        if change != levels[0]:
+            decoded[200][2] = change + levels[1:]
+            write_original()
+            with pytest.raises(ValueError, match="GPIO marker levels disagree"):
+                cli.summarize(manifest)
+    original.write_text(
+        "Timestamp(ms),Current(uA)\n"
+        + "\n".join(f"{stamp},{current}" for stamp, current, _ in decoded)
+    )
+    with pytest.raises(ValueError, match="missing logic columns"):
+        cli.summarize(manifest)
+
+
+@pytest.mark.parametrize("conflict_in", ["parent", "crop", "original"])
+def test_rq3_rejects_two_gpio_encodings_of_different_advertising_phases(bench, conflict_in):
+    root, raw = bench
+    raw["observations"] = {"rq3": raw["observations"]["rq3"]}
+    crop = root / raw["capture"]
+    parent = root / "original.csv"
+    header, *samples = crop.read_text().splitlines()
+    parent.write_text("\n".join([header, *samples]))
+    crop.write_text("\n".join([header, *samples[1:-1]]))
+    raw["source_recording"] = parent.name
+    if conflict_in == "original":
+        raw["capture"] = parent.name
+
+    path = crop if conflict_in == "crop" else parent
+    header, *samples = path.read_text().splitlines()
+    dual = [header + ",D0,D1,D2,D3,D4,D5,D6,D7"]
+    for row in samples:
+        stamp, _, packed = row.split(",")
+        # During slow advertising the separate pins still report fast.
+        separate = "10000000" if 200 <= int(stamp) < 300 else packed
+        dual.append(row + "," + ",".join(separate))
+    path.write_text("\n".join(dual))
+    with pytest.raises(ValueError, match="logic columns disagree on D0"):
+        cli.summarize(save(root / "run.json", raw), chunk_rows=127)
+
+
+def test_return_on_the_recovery_tick_preserves_advertising_evidence(bench):
+    root, raw = bench
+    raw["observations"] = {
+        "rq3": {"timeout_ms": 100, "trials": [{"depart_ms": 90, "return_ms": 300}]}
+    }
+    result = cli.summarize(save(root / "return.json", raw))["rq3"]["trials"][0]
+    assert result["recovery_ms"] == 0 and result["state_at_return"] == "connected"
+    assert result["advertising_at_return"] == "adv_slow"
+    assert result["advertising"] == {
+        "phases": [{"state": "adv_fast", "start_ms": 100}, {"state": "adv_slow", "start_ms": 200}],
+        "end_ms": 300,
+    }
+
+
+@pytest.mark.parametrize(
+    ("duration", "accepted"),
+    [(97, False), (98, True), (100, True), (102, True), (103, False), (60000, False)],
+)
+def test_frozen_switch_delay_is_checked_against_actual_marker_edges(bench, duration, accepted):
+    root, raw = bench
+    raw["role"] = "candidate"
+    raw["metadata"]["adv_fast_duration_ms"] = duration
+    s = cli.summarize(save(root / "edges.json", raw))
+    trial = s["rq3"]["trials"][0]
+    if accepted:
+        rq3.check_advertising_schedule(trial, s, "adv_slow")
+    else:
+        with pytest.raises(ValueError, match="frozen adv_fast_duration_ms"):
+            rq3.check_advertising_schedule(trial, s, "adv_slow")
+    # A fast phase still on air beyond the frozen deadline is also observable.
+    with pytest.raises(ValueError, match="no RQ3 rate switch"):
+        rq3.check_advertising_schedule(
+            s["rq3"]["trials"][1], s | {"metadata": {"adv_fast_duration_ms": 100}}, "adv_fast"
+        )
+    with pytest.raises(ValueError, match="summarize the RQ3 capture again"):
+        rq3.check_advertising_schedule({"state_at_return": "adv_slow"}, s, "adv_slow")
+
+
+def test_older_freshness_summaries_need_reprocessing_for_a_verdict(bench):
+    root, raw = bench
+    raw.update(rq="RQ4", condition="held", workload="bench")
+    runs = []
+    capture = root / raw["capture"]
+    trace = capture.read_text()
+    for pair in ("p1", "p2"):
+        for role in ("baseline", "candidate"):
+            capture.write_text(f"{trace}\n4001,{len(runs)},00000000\n")
+            raw.update(pair_id=pair, role=role, variant=role, run_id=f"{pair}-{role}")
+            summary = cli.summarize(save(root / "run.json", raw))
+            summary["rq4"].pop("verified_receipts")
+            runs.append(summary)
+    with pytest.raises(ValueError, match="summarize the RQ4 capture again"):
+        cli.compare_runs(runs, metric="rq4.freshness_failures", seed=0)
+    assert cli.compare_runs(runs, metric="rq4.transfer_count", seed=0)
+    for run in runs:
+        run["rq4"]["verified_receipts"] = 2
+        run["rq4"]["freshness_evidence_version"] = 2
+    with pytest.raises(ValueError, match="summarize the RQ4 capture again"):
+        cli.compare_runs(runs, metric="rq4.max_observed_hold_ms", seed=0)
+
+
+@pytest.mark.parametrize(("timeout", "missed"), [(0.7, 0), (0.699999, 1)])
+def test_fractional_reconnection_deadline(bench, timeout, missed):
+    root, raw = bench
+    raw["sample_period_s"] = 0.00005
+    raw["observations"] = {
+        "rq3": {"timeout_ms": timeout, "trials": [{"depart_ms": 0, "return_ms": 0.1}]}
+    }
+    lines = ["Timestamp(ms),Current(uA),D0-D7"]
+    for tick in range(21):
+        state = "11000000" if tick == 0 or tick >= 16 else "10000000"
+        lines.append(f"{tick / 20},10,{state}")
+    (root / raw["capture"]).write_text("\n".join(lines))
+    result = cli.summarize(save(root / "decimal.json", raw))["rq3"]
+    assert result["timeouts"] == missed
+    assert result["mean_recovery_ms"] == (None if missed else 0.7)
+
+
+@pytest.mark.parametrize(
+    ("section", "field"), [("rq3", "timeout_ms"), ("rq4", "freshness_limit_ms")]
+)
+def test_comparison_keeps_one_deadline_per_condition(bench, section, field):
+    root, raw = bench
+    raw.update(rq="RQ3", workload="bench", condition="after-switch")
+    runs = []
+    for pair, limit in [("p1", 100), ("p2", 200)]:
+        raw["observations"][section][field] = limit
+        for role in ("baseline", "candidate"):
+            raw.update(role=role, variant=role, run_id=f"{pair}-{role}", pair_id=pair)
+            runs.append(cli.summarize(save(root / "run.json", raw)))
+    with pytest.raises(ValueError, match=field):
+        cli.compare_runs(runs, seed=0)
 
 
 @pytest.mark.parametrize(
@@ -244,6 +547,9 @@ def test_matched_policy_changes_are_visible_in_the_report(bench):
     summaries = []
     for p in ("p1", "p2"):
         for role, capture in (("baseline", "trace.csv"), ("candidate", "batched.csv")):
+            if p == "p2":
+                with (root / capture).open("a") as stream:
+                    stream.write("\n4001,10,00000000\n")
             raw.update(pair_id=p, role=role, variant=role, run_id=f"{p}-{role}", capture=capture)
             summaries.append(cli.summarize(save(root / "run.json", raw)))
     for metric, expected in [
@@ -275,6 +581,7 @@ def test_reconnection_ignores_uncertain_unrelated_event_and_checks_controls(benc
     raw["metadata"]["tx_power_dbm"] = 0
     baseline = cli.summarize(save(root / "r.json", raw))
     candidate = baseline | {
+        "run_id": "candidate",
         "role": "candidate",
         "metadata": baseline["metadata"] | {"tx_power_dbm": 4},
     }
@@ -316,7 +623,12 @@ def test_decimal_separation_tolerance_is_inclusive(bench, back, matches):
     if matches:
         assert matched_pairs([baseline, candidate])["RQ3", "return"]
         second_pair = [
-            run | {"pair_id": "p2", "rq3": run["rq3"] | {"apart_tolerance_ms": 0.2}}
+            run
+            | {
+                "pair_id": "p2",
+                "run_id": f"p2-{run['role']}",
+                "rq3": run["rq3"] | {"apart_tolerance_ms": 0.2},
+            }
             for run in (baseline, candidate)
         ]
         with pytest.raises(ValueError, match="frozen separation tolerances"):

@@ -5,14 +5,53 @@ import Testing
 @testable import TrialKit
 
 struct CompanionTests {
+  @Test func bagAlertRequiresAnExplicitLiveWatchAndIsClaimedOnceAcrossRestoration() throws {
+    var bag = bag_watch()
+    var phone = RememberedKeychain(id: UUID())
+    let start = BagWatchCommand(session: 0x1234_5678, quietSeconds: 3)
+    let bytes = Array(start.data)
+    func snapshot() throws -> BagWatchReading {
+      var value = [UInt8](repeating: 0, count: Int(BAG_STATUS_BYTES))
+      bag_watch_encode(&bag, &value)
+      return try #require(BagWatchReading(value))
+    }
+    phone.connected(at: Date())
+    #expect(bag_watch_command(&bag, bytes, bytes.count, 0))
+    #expect(try snapshot().session == start.session)
+    let settlingAlert = try phone.claimBagAlert(snapshot())
+    #expect(!settlingAlert)
+    #expect(bag_watch_settle(&bag, 3000))
+    #expect(!bag_watch_motion(&bag, 4000, 150, 1500))
+    #expect(bag_watch_motion(&bag, 4200, 150, 1500))
+    let moved = try snapshot()
+    #expect(!phone.monitors(moved))
+    let unsolicited = phone.claimBagAlert(moved)
+    #expect(!unsolicited)
+    phone.bagSession = start.session
+    #expect(phone.monitors(moved))
+    let first = phone.claimBagAlert(moved)
+    #expect(first)
+    var restored = try JSONDecoder().decode(
+      RememberedKeychain.self, from: JSONEncoder().encode(phone))
+    let duplicate = restored.claimBagAlert(moved)
+    let disconnected = restored.disconnected(at: Date())
+    #expect(!duplicate && disconnected)
+    restored.connected(at: Date())
+    let stale = restored.claimBagAlert(moved)
+    #expect(restored.bagSession == nil && !restored.monitors(moved) && !stale)
+    #expect(BagWatchReading([1, 3, 5, 0, 0, 0, 0]) == nil)
+    #expect(BagWatchReading([1, 0, 0, 1, 0, 0, 0]) == nil)
+    #expect(BagWatchReading([2, 0, 0, 0, 0, 0, 0]) == nil)
+  }
+
   private func sample(
     _ sequence: UInt32 = 0, _ revision: UInt32 = 1,
-    _ phase: PetPhase = .content
+    _ phase: PetPhase = .content, power: KeychainPower = .normal
   ) throws -> CareReading {
     var value = care_value(
       sequence: sequence, mood: 87, fullness: 60,
       result: sequence == 0 ? 0 : 1, phase: phase.rawValue, revision: revision,
-      power: KeychainPower.normal.rawValue)
+      power: power.rawValue)
     var bytes = [UInt8](repeating: 0, count: Int(CARE_BYTES))
     care_encode(&bytes, &value)
     return try CareReading(bytes: bytes)
@@ -41,6 +80,24 @@ struct CompanionTests {
     let new = try sample(5, 0, .eating)
     #expect(new.follows(old) && !old.follows(new) && new.follows(new))
     #expect(try !sample(5, 0, .asleep).follows(new))
+  }
+
+  @Test func aFailedReadPreservesOrderingUntilTheNextLink() throws {
+    var readings = CareReadings()
+    let old = try sample(4, .max, .content)
+    let current = try sample(5, 0, .eating, power: .low)
+    let accepted = readings.receive(current)
+    #expect(accepted)
+    readings.invalidate()
+    let stale = readings.receive(old)
+    #expect(!stale && readings.current == nil && readings.batteryLow)
+    let recovered = readings.receive(current)
+    #expect(recovered && readings.current == current)
+    let cleared = try readings.receive(sample(5, 1))
+    #expect(cleared && !readings.batteryLow)
+    readings = CareReadings()
+    let freshLink = readings.receive(old)
+    #expect(freshLink && readings.current == old)
   }
 
   @Test func deviceKeepsThePetAcrossAnInterruptedPhoneMeal() throws {

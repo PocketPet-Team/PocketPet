@@ -1,0 +1,211 @@
+{
+  "cell_px": [
+    64,
+    48
+  ],
+  "panel_px": [
+    144,
+    168
+  ],
+  "panel_origin": [
+    8,
+    28
+  ],
+  "scale": 2,
+  "clips": {
+    "content": {
+      "row": 0,
+      "cue": "CARE_CONTENT",
+      "duration_ms": [
+        210,
+        100,
+        130,
+        0
+      ],
+      "poster_column": 0
+    },
+    "hungry": {
+      "row": 1,
+      "cue": "CARE_HUNGRY",
+      "duration_ms": [
+        160,
+        160,
+        210,
+        0
+      ],
+      "poster_column": 2
+    },
+    "asleep": {
+      "row": 2,
+      "cue": "CARE_ASLEEP",
+      "duration_ms": [
+        160,
+        180,
+        220,
+        0
+      ],
+      "poster_column": 3
+    },
+    "attentive": {
+      "row": 3,
+      "cue": "CARE_ATTENTIVE",
+      "duration_ms": [
+        120,
+        160,
+        0
+      ],
+      "poster_column": 1
+    },
+    "petted": {
+      "row": 4,
+      "cue": "CARE_PETTED",
+      "duration_ms": [
+        140,
+        160,
+        200,
+        0
+      ],
+      "poster_column": 2
+    },
+    "eating": {
+      "row": 5,
+      "cue": "CARE_EATING",
+      "duration_ms": [
+        140,
+        150,
+        140,
+        140,
+        0
+      ],
+      "poster_column": 1
+    },
+    "full": {
+      "row": 6,
+      "cue": "CARE_FULL",
+      "duration_ms": [
+        160,
+        170,
+        0
+      ],
+      "poster_column": 1
+    },
+    "exploring": {
+      "row": 7,
+      "cue": "CARE_EXPLORING",
+      "duration_ms": [
+        160,
+        160,
+        170,
+        0
+      ],
+      "poster_column": 1
+    },
+    "playing": {
+      "row": 8,
+      "cue": "CARE_PLAYING",
+      "duration_ms": [
+        120,
+        120,
+        170,
+        150,
+        0
+      ],
+      "poster_column": 2
+    },
+    "find": {
+      "row": 9,
+      "cue": "Accepted nearby Find",
+      "duration_ms": [
+        140,
+        140,
+        180,
+        0
+      ],
+      "poster_column": 2
+    },
+    "low_power": {
+      "row": 10,
+      "cue": "Asserted voltage warning",
+      "duration_ms": [
+        180,
+        190,
+        0
+      ],
+      "poster_column": 2
+    },
+    "reunion": {
+      "row": 11,
+      "cue": "Selected link restored",
+      "duration_ms": [
+        140,
+        140,
+        180,
+        0
+      ],
+      "poster_column": 2
+    },
+    "knead": {
+      "row": 12,
+      "cue": "Petting variation",
+      "duration_ms": [
+        150,
+        140,
+        150,
+        140,
+        0
+      ],
+      "poster_column": 2
+    },
+    "groom": {
+      "row": 13,
+      "cue": "Content variation",
+      "duration_ms": [
+        160,
+        160,
+        210,
+        0
+      ],
+      "poster_column": 2
+    },
+    "stretch": {
+      "row": 14,
+      "cue": "Wake variation",
+      "duration_ms": [
+        160,
+        180,
+        220,
+        0
+      ],
+      "poster_column": 2
+    },
+    "peek": {
+      "row": 15,
+      "cue": "Play variation",
+      "duration_ms": [
+        150,
+        140,
+        180,
+        0
+      ],
+      "poster_column": 1
+    }
+  },
+  "effect_cell_px": [
+    16,
+    16
+  ],
+  "effects": {
+    "heart": 0,
+    "spark": 1,
+    "z": 2,
+    "fish": 3,
+    "note": 4,
+    "alert": 5,
+    "crumb": 6,
+    "tick": 7,
+    "nose": 8,
+    "ping": 9,
+    "echo": 10,
+    "battery": 11
+  }
+}

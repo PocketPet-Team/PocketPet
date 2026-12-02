@@ -3,6 +3,7 @@ import Foundation
 
 enum PetUUID {
   static let snapshot = uuid(10)
+  static let bagWatch = uuid(11)
   private static func uuid(_ n: Int) -> CBUUID {
     CBUUID(string: String(format: "D0F8%04X-B8BF-4FA6-A92B-FAD4AB69A07D", n))
   }
@@ -18,6 +19,8 @@ protocol CompanionTransport: AnyObject {
   func readCare()
   func feed(_ sequence: UInt32)
   func findKeys()
+  func readBagWatch()
+  func writeBagWatch(_ command: BagWatchCommand)
 }
 
 final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelegate,
@@ -33,6 +36,7 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
   private var snapshot: CBCharacteristic?
   private var feedCommand: CBCharacteristic?
   private var findCommand: CBCharacteristic?
+  private var bagWatch: CBCharacteristic?
   private var retry: DispatchWorkItem?
   private var backoff = BenchReconnect()
   private var restoredLoss = false
@@ -40,13 +44,13 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
   init(_ model: CompanionModel) { self.model = model }
 
   private func start() {
-    if central == nil {
-      central = CBCentralManager(
-        delegate: self, queue: .main,
-        options: [CBCentralManagerOptionRestoreIdentifierKey: "org.pocketpet.companion"])
-    } else if central?.state == .poweredOn {
-      seek()
+    if let central {
+      updateRadio(central)
+      return
     }
+    central = CBCentralManager(
+      delegate: self, queue: .main,
+      options: [CBCentralManagerOptionRestoreIdentifierKey: "org.pocketpet.companion"])
   }
 
   func search() {
@@ -79,6 +83,7 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
     snapshot = nil
     feedCommand = nil
     findCommand = nil
+    bagWatch = nil
   }
 
   private func seek() {
@@ -114,10 +119,14 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
   }
 
   func centralManagerDidUpdateState(_ central: CBCentralManager) {
+    updateRadio(central)
+  }
+
+  private func updateRadio(_ central: CBCentralManager) {
+    guard target != nil || searchRequested else { return }
     switch central.state {
     case .poweredOn:
-      guard target != nil || searchRequested else { return }
-      model?.radioAvailable()
+      if model?.linked != true { model?.radioAvailable() }
       if restoredLoss {
         restoredLoss = false
         model?.disconnected()
@@ -148,6 +157,7 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
   }
 
   private func discover(_ p: CBPeripheral) {
+    clearServices()
     model?.connected(p.identifier)
     p.discoverServices([PetUUID.service, PetUUID.careService])
   }
@@ -205,16 +215,19 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
   func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
     guard peripheral === peer else { return }
     guard error == nil, let services = peripheral.services else {
+      model?.bagUnavailable("Could not discover bag watch.", retryable: true)
       model?.report("Service discovery failed. Reconnect to retry.")
       return
     }
     if !services.contains(where: { $0.uuid == PetUUID.careService }) {
+      model?.bagUnavailable("This firmware does not support bag watch.")
       model?.report("Install the companion firmware to feed this pet.")
     }
     for s in services where [PetUUID.service, PetUUID.careService].contains(s.uuid) {
       peripheral.discoverCharacteristics(
         s.uuid == PetUUID.service
-          ? [PetUUID.find] : [PetUUID.care, PetUUID.feed, PetUUID.profile, PetUUID.snapshot],
+          ? [PetUUID.find]
+          : [PetUUID.care, PetUUID.feed, PetUUID.profile, PetUUID.snapshot, PetUUID.bagWatch],
         for: s)
     }
   }
@@ -225,6 +238,9 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
   ) {
     guard peripheral === peer else { return }
     guard error == nil else {
+      if service.uuid == PetUUID.careService {
+        model?.bagUnavailable("Could not discover bag watch.", retryable: true)
+      }
       model?.report("Could not discover keychain controls.")
       return
     }
@@ -233,12 +249,24 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
       findCommand = chars.first { $0.uuid == PetUUID.find && $0.properties.contains(.write) }
       model?.findReady(findCommand != nil)
     } else if service.uuid == PetUUID.careService {
+      bagWatch = chars.first {
+        $0.uuid == PetUUID.bagWatch && $0.properties.contains([.read, .write, .notify])
+      }
+      if let bagWatch {
+        if bagWatch.isNotifying {
+          readBagWatch()
+        } else {
+          peripheral.setNotifyValue(true, for: bagWatch)
+        }
+      } else {
+        model?.bagUnavailable("This keychain needs companion firmware with motion sensing.")
+      }
       if let profile = chars.first(where: {
         $0.uuid == PetUUID.profile && $0.properties.contains(.read)
       }) {
         peripheral.readValue(for: profile)
       }
-      care = chars.first { $0.uuid == PetUUID.care && $0.properties.contains(.read) }
+      care = chars.first { $0.uuid == PetUUID.care && $0.properties.contains([.read, .notify]) }
       feedCommand = chars.first { $0.uuid == PetUUID.feed && $0.properties.contains(.write) }
       snapshot = chars.first { $0.uuid == PetUUID.snapshot && $0.properties.contains(.read) }
       if let care, feedCommand != nil, snapshot != nil {
@@ -257,11 +285,21 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
     _ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
     error: Error?
   ) {
-    guard peripheral === peer, characteristic === care else { return }
+    guard peripheral === peer else { return }
+    if characteristic === bagWatch {
+      if error == nil && characteristic.isNotifying {
+        readBagWatch()
+      } else {
+        model?.bagUnavailable("Could not subscribe to bag movement.", retryable: true)
+      }
+      return
+    }
+    guard characteristic === care else { return }
     if error == nil && characteristic.isNotifying {
       model?.careReady()
     } else {
-      model?.report("Cannot subscribe to pet updates. Reconnect to try again.")
+      model?.careSubscriptionLost()
+      model?.report("Pet updates are unavailable. Retry discovery to reconnect them.")
     }
   }
 
@@ -271,6 +309,21 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
       return
     }
     peer.readValue(for: snapshot)
+  }
+
+  func readBagWatch() {
+    guard let peer, peer.state == .connected, let bagWatch, bagWatch.isNotifying else { return }
+    peer.readValue(for: bagWatch)
+  }
+
+  func writeBagWatch(_ command: BagWatchCommand) {
+    guard let peer, peer.identifier == target, peer.state == .connected,
+      let bagWatch, bagWatch.isNotifying
+    else {
+      model?.bagWriteAcknowledged(CBError(.notConnected))
+      return
+    }
+    peer.writeValue(command.data, for: bagWatch, type: .withResponse)
   }
   func feed(_ sequence: UInt32) {
     guard let peer, peer.identifier == target, peer.state == .connected, let feedCommand else {
@@ -292,6 +345,14 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
     error: Error?
   ) {
     guard peripheral === peer else { return }
+    if characteristic === bagWatch {
+      if error == nil, let data = characteristic.value {
+        model?.receivedBag(data)
+      } else {
+        model?.bagUnavailable("Could not read the bag watch status.", retryable: true)
+      }
+      return
+    }
     if characteristic.uuid == PetUUID.profile {
       if error == nil, let data = characteristic.value { model?.receivedProfile(data) }
       return
@@ -312,5 +373,6 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
     guard peripheral === peer else { return }
     if characteristic === feedCommand { model?.feedAcknowledged(error) }
     if characteristic === findCommand { model?.findAcknowledged(error) }
+    if characteristic === bagWatch { model?.bagWriteAcknowledged(error) }
   }
 }

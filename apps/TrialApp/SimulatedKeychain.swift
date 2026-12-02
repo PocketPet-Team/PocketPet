@@ -10,6 +10,8 @@
     private var mood = pet_state()
     private var inRange = false
     private var timer: Timer?
+    private var bag = bag_watch()
+    private var bagTimer: Timer?
     private var rules = care_rules(
       digestion_ms: 600_000, nap_ms: 120_000, reaction_ms: 900,
       motion_cooldown_ms: 10_000, tilt_window_ms: 2500, hold_ms: 800, tilt_threshold: 512,
@@ -34,11 +36,14 @@
       model?.connected(id)
       model?.findReady(true)
       model?.careReady()
+      readBagWatch()
       armDeadline()
     }
     func stop() {
       inRange = false
       timer?.invalidate()
+      bagTimer?.invalidate()
+      bag = bag_watch()
     }
     func toggleRange() {
       if inRange {
@@ -98,9 +103,48 @@
       }
     }
     func motion(x: Int16) {
+      guard inRange else { return }
+      if bag_watch_motion(&bag, now, 150, 1500) { readBagWatch() }
+      scheduleBagDeadline()
       if care_motion(&pet, x, 0, 0, now, &rules) {
         notify()
         armDeadline()
+      }
+    }
+    func readBagWatch() {
+      guard inRange else { return }
+      var bytes = [UInt8](repeating: 0, count: Int(BAG_STATUS_BYTES))
+      bag_watch_encode(&bag, &bytes)
+      model?.receivedBag(Data(bytes))
+    }
+
+    func writeBagWatch(_ command: BagWatchCommand) {
+      let bytes = Array(command.data)
+      guard inRange, bag_watch_command(&bag, bytes, bytes.count, now) else {
+        model?.bagWriteAcknowledged(CocoaError(.validationMissingMandatoryProperty))
+        return
+      }
+      scheduleBagDeadline()
+      model?.bagWriteAcknowledged(nil)
+    }
+
+    private func scheduleBagDeadline() {
+      bagTimer?.invalidate()
+      guard inRange, bag.phase == BAG_SETTLING else { return }
+      let delay = max(0.001, (Double(bag.quiet_until_ms) - Double(now)) / 1000)
+      bagTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+        guard let self, self.inRange else { return }
+        if bag_watch_settle(&self.bag, self.now) { self.readBagWatch() }
+        self.scheduleBagDeadline()
+      }
+    }
+
+    func liftBag() {
+      let session = bag.session
+      motion(x: -900)
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak self] in
+        guard let self, self.inRange, self.bag.session == session else { return }
+        self.motion(x: 900)
       }
     }
     private func armDeadline() {

@@ -81,7 +81,7 @@ def success_rate_ci(
     """Percentile bootstrap of a pooled success rate, resampling whole runs.
 
     The percentile form keeps the interval inside [0, 1]. It is approximate with few runs
-    and collapses to a point when every run has the same rate.
+    and requires at least two independent runs to estimate between-run variability.
     """
     successes = np.asarray(successes_per_run, dtype=float)
     trials = np.asarray(trials_per_run, dtype=float)
@@ -92,14 +92,17 @@ def success_rate_ci(
     if (trials <= 0).any() or (successes > trials).any() or (successes < 0).any():
         raise ValueError("each run needs at least one trial and 0 <= successes <= trials")
 
-    draws = np.random.default_rng(seed).integers(0, trials.size, size=(resamples, trials.size))
-    rates = successes[draws].sum(axis=1) / trials[draws].sum(axis=1)
+    interval = None
+    if trials.size > 1:
+        draws = np.random.default_rng(seed).integers(0, trials.size, size=(resamples, trials.size))
+        rates = successes[draws].sum(axis=1) / trials[draws].sum(axis=1)
+        interval = _percentile_interval(rates, confidence)
     return {
         "runs": int(trials.size),
         "trials": int(trials.sum()),
         "successes": int(successes.sum()),
         "success_rate": float(successes.sum() / trials.sum()),
-        "success_rate_ci": _percentile_interval(rates, confidence),
+        "success_rate_ci": interval,
         "method": "percentile bootstrap over whole runs",
         "confidence": confidence,
         "resamples": resamples,

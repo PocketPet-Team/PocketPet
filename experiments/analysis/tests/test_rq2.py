@@ -1,8 +1,13 @@
+import hashlib
 import json
+from decimal import Decimal
+from itertools import pairwise
+from statistics import median
 
 import pytest
 
 from pocketpet_analysis import cli
+from pocketpet_analysis.rq2 import check_comparison_windows
 
 
 def rq2_run(root, clock, long, block):
@@ -139,7 +144,46 @@ def test_phone_log_window(tmp_path, capsys):
 
     write(start + [end[0], row(42, "invalidState"), end[1]])
     assert cli.main(args) == 0
-    assert json.loads(capsys.readouterr().out) == obs
+    extracted = json.loads(capsys.readouterr().out)
+    assert extracted == obs | {
+        "phone_window": {
+            "start_ms": 10,
+            "end_ms": 40,
+            "link_epoch": 1,
+            "session_id": hashlib.sha256(log.read_bytes()).hexdigest(),
+        }
+    }
+    # A 30 ms phone window cannot validate this 10 ms capture.
+    run["observations"]["rq2"] = extracted
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="duration disagrees"):
+        cli.summarize(path)
+    start[0]["details"]["session_id"] = "session-a"
+    write(start + end)
+    matched_args = args.copy()
+    matched_args[matched_args.index("--end-ms") + 1] = "20"
+    assert cli.main(matched_args) == 0
+    matched = json.loads(capsys.readouterr().out)
+    run["observations"]["rq2"] = matched
+    path.write_text(json.dumps(run))
+    assert cli.summarize(path)["rq2"]["phone_window"] == {
+        "start_ms": 10,
+        "end_ms": 20,
+        "link_epoch": 1,
+        "session_id": "session-a",
+    }
+    stable_id = start[0]["details"].pop("session_id")
+    csv = tmp_path / run["capture"]
+    write(start + end)
+    with pytest.raises(ValueError, match="complete original log"):
+        cli.phone_window(log, 10, 20, "RC", 4000, capture=csv, phone_at_capture_start_ms=10)
+    legacy_rows = start + end + [row(45, "sessionEnded")]
+    write(legacy_rows)
+    first_id = cli.phone_window(log, 10, 20, "RC", 4000)["phone_window"]["session_id"]
+    log.write_bytes(b"\r\n".join(json.dumps(r, sort_keys=True).encode() for r in legacy_rows))
+    assert cli.phone_window(log, 10, 20, "RC", 4000)["phone_window"]["session_id"] == first_id
+    start[0]["details"]["session_id"] = stable_id
     for middle in ("disconnected", "serviceInvalidated", "parametersRequested"):
         write(start + [row(20, middle)] + end)
         assert cli.main(args) == 1
@@ -183,3 +227,351 @@ def test_quiet_charge_verifies_event_lines(tmp_path):
     path.write_text(json.dumps(run))
     with pytest.raises(ValueError, match="need the button"):
         cli.summarize(path)
+
+
+def test_formal_window_needs_clock_alignment(tmp_path):
+    run = rq2_run(tmp_path, "crystal", False, "a")
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(run))
+    legacy = cli.summarize(path)
+    assert legacy["rq2"]["phone_window"] is None
+    legacy["metadata"]["phase"] = "formal-frozen"
+    with pytest.raises(ValueError, match="phone_window"):
+        cli.clock_savings([legacy], 0, 100)
+    run["metadata"]["phase"] = "formal-frozen"
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="phone_window"):
+        cli.summarize(path)
+
+
+@pytest.mark.parametrize(("span", "accepted"), [(12, True), (13, False), (1, False)])
+def test_phone_and_ppk2_endpoint_resolution(tmp_path, span, accepted):
+    run = rq2_run(tmp_path, "crystal", False, "a")
+    run["observations"]["rq2"]["phone_window"] = {
+        "start_ms": 100,
+        "end_ms": 100 + span,
+        "link_epoch": 1,
+        "session_id": "fixture",
+    }
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(run))
+    if accepted:
+        assert cli.summarize(path)["rq2"]["phone_window"]["end_ms"] == 100 + span
+    else:
+        with pytest.raises(ValueError, match="phone_window"):
+            cli.summarize(path)
+
+
+@pytest.mark.parametrize(("count", "span"), [(1001, 99), (99, 11)])
+@pytest.mark.parametrize("chunk", [1, 3, 97, 2000])
+def test_inferred_fractional_period_includes_both_exact_tolerance_limits(
+    tmp_path, count, span, chunk
+):
+    run = rq2_run(tmp_path, "crystal", False, "a")
+    del run["sample_period_s"]
+    # Retain the absolute acquisition clock, including a nonzero origin.
+    csv = tmp_path / run["capture"]
+    csv.write_text(
+        "Timestamp(ms),Current(uA),D0-D7\n"
+        + "".join(f"{Decimal('12100.1') + Decimal(i) / 10},30,10000000\n" for i in range(count))
+    )
+    window = {"start_ms": 100, "end_ms": 100 + span, "session_id": "session", "link_epoch": 1}
+    run["observations"]["rq2"]["phone_window"] = window
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(run))
+    assert cli.summarize(path, chunk_rows=chunk)["capture"]["sample_period_s"] == 0.0001
+    window["end_ms"] += -1 if count == 1001 else 1
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="duration disagrees"):
+        cli.summarize(path, chunk_rows=chunk)
+
+
+@pytest.mark.parametrize("origin", [0, 72000000])
+@pytest.mark.parametrize(
+    ("count", "phone_span", "outside_period_s"),
+    [(99, 11, 0.00009999999), (1001, 99, 0.0001000000005)],
+)
+def test_phone_tolerance_uses_the_integrated_period(
+    tmp_path, origin, count, phone_span, outside_period_s
+):
+    run = rq2_run(tmp_path, "crystal", False, "a")
+    csv = tmp_path / run["capture"]
+    csv.write_text(
+        "Timestamp(ms),Current(uA),D0-D7\n"
+        + "".join(f"{origin + Decimal(i) / 10},30,10000000\n" for i in range(count))
+    )
+    run["metadata"]["phase"] = "formal-frozen"
+    run["observations"]["rq2"]["phone_window"] = {
+        "start_ms": 100,
+        "end_ms": 100 + phone_span,
+        "link_epoch": 1,
+        "session_id": "session",
+        "capture_sha256": hashlib.sha256(csv.read_bytes()).hexdigest(),
+        "phone_at_capture_start_ms": 100,
+        "clear_after_ms": 90,
+        "clear_before_ms": 300,
+    }
+    path = tmp_path / "window.json"
+    run["sample_period_s"] = 0.0001
+    path.write_text(json.dumps(run))
+    summary = cli.summarize(path)
+    # Compare also reads compact summaries produced by earlier analyzer versions.
+    summary["capture"]["sample_period_s"] = outside_period_s
+    with pytest.raises(ValueError, match="duration disagrees"):
+        check_comparison_windows([summary])
+    run["sample_period_s"] = outside_period_s
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="duration disagrees"):
+        cli.summarize(path)
+
+
+@pytest.mark.parametrize("chunk_rows", [17, 10000])
+@pytest.mark.parametrize("varied", [False, True])
+def test_inference_ranks_original_decimal_steps_across_chunks(tmp_path, chunk_rows, varied):
+    run = rq2_run(tmp_path, "crystal", False, "a")
+    del run["sample_period_s"]
+    origin = Decimal("36000000.01")
+    timestamps = [origin + i * Decimal("0.2") for i in range(1001)]
+    if varied:
+        pattern = (0, 1, -1, 0)
+        for i in range(1, 1000):
+            timestamps[i] += Decimal("0.00000001") * pattern[i % 4]
+    else:
+        timestamps = [Decimal(str(float(origin) + i * 0.2)) for i in range(1001)]
+    expected = median([b - a for a, b in pairwise(timestamps)]) / 1000
+    assert expected == (Decimal("0.000200000005") if varied else Decimal("0.0002"))
+    csv = tmp_path / run["capture"]
+    csv.write_text(
+        "Timestamp(ms),Current(uA),D0-D7\n" + "".join(f"{t},30,10000000\n" for t in timestamps)
+    )
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(run))
+    assert cli.summarize(path, chunk_rows)["capture"]["sample_period_s"] == float(expected)
+    run["observations"]["rq2"]["phone_window"] = {
+        "start_ms": 10,
+        "end_ms": 209,
+        "link_epoch": 1,
+        "session_id": "one",
+    }
+    path.write_text(json.dumps(run))
+    if varied:
+        with pytest.raises(ValueError, match="duration disagrees"):
+            cli.summarize(path, chunk_rows)
+    else:
+        assert cli.summarize(path, chunk_rows)["rq2"]["quiet"]
+
+
+@pytest.mark.parametrize(
+    ("origin", "jitter_ms", "accepted"),
+    [
+        ("1000000000000", "0", True),
+        ("36000000", "0.00000109999", True),
+        ("36000000.00000005", "0.00000110001", False),
+    ],
+)
+@pytest.mark.parametrize("inferred", [False, True])
+def test_rq2_regularity_uses_each_original_timestamp_step(
+    tmp_path, origin, jitter_ms, accepted, inferred
+):
+    run = rq2_run(tmp_path, "crystal", False, "a")
+    if inferred:
+        del run["sample_period_s"]
+    else:
+        run["sample_period_s"] = 0.0001
+    stamps = [Decimal(origin) + Decimal(i) / 10 for i in range(1001)]
+    stamps[500] += Decimal(jitter_ms)
+    csv = tmp_path / run["capture"]
+    csv.write_text(
+        "Timestamp(ms),Current(uA),D0-D7\n" + "".join(f"{t},30,10000000\n" for t in stamps)
+    )
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(run))
+    if accepted:
+        assert cli.summarize(path)["capture"]["irregular_steps"] == 0
+    else:
+        with pytest.raises(ValueError, match="continuous connected capture"):
+            cli.summarize(path)
+
+
+def test_actual_adc_bounds_and_adjacent_phone_traffic(tmp_path):
+    raw = rq2_run(tmp_path, "crystal", False, "a")
+    csv = tmp_path / raw["capture"]
+    raw["metadata"]["phase"] = "formal-frozen"
+    packet = {"parameters": raw["observations"]["rq2"]["before"]}
+    rows = [
+        (0, "sessionStarted", {"session_id": "test-session"}),
+        (90, "parametersReceived", packet),
+        (99, "stateReceived", {}),
+        (110, "findRequested", {}),
+        (115, "findWriteAcknowledged", {}),
+        (120, "parametersRequested", {}),
+        (121, "parametersReceived", packet),
+    ]
+    log = tmp_path / "phone.jsonl"
+    log.write_text(
+        "".join(
+            json.dumps(dict(phone_ms=t, event=name, details=details, link_epoch=1)) + "\n"
+            for t, name, details in rows
+        )
+    )
+    obs = cli.phone_window(
+        log, 100, 108, "crystal", None, capture=csv, phone_at_capture_start_ms=100
+    )
+    window = obs["phone_window"]
+    assert (window["clear_after_ms"], window["clear_before_ms"]) == (99, 110)
+    raw["observations"]["rq2"] = obs
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(raw))
+    s = cli.summarize(path)  # 100–110 ms, the following request is outside the half-open capture.
+    # The same nominal ten samples cannot explain a measured 13 ms capture.
+    s["capture"]["last_sample_ms"] += 3
+    with pytest.raises(ValueError, match="duration disagrees"):
+        check_comparison_windows([s])
+    window.update(start_ms=100, end_ms=109, phone_at_capture_start_ms=101)
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="phone traffic overlaps"):
+        cli.summarize(path)
+    window.update(phone_at_capture_start_ms=99)
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="phone traffic overlaps"):
+        cli.summarize(path)
+    del window["clear_before_ms"], window["clear_after_ms"]
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="import phone-window again"):
+        cli.summarize(path)
+    window.update(phone_at_capture_start_ms=100, end_ms=110)
+    path.write_text(json.dumps(raw))
+    assert cli.summarize(path)["rq2"]["quiet"]  # A legacy bound window containing the full capture.
+
+
+def test_formal_clock_windows_are_bound_to_the_csv_and_the_external_clock(tmp_path):
+    runs = []
+    for i in range(10):
+        for clock in ("crystal", "RC"):
+            for long in (False, True):
+                raw = rq2_run(tmp_path, clock, long, str(i))
+                raw["metadata"]["phase"] = "formal-frozen"
+                current = 40 + 10 * (clock == "RC") + 20 * long + i
+                csv = tmp_path / raw["capture"]
+                csv.write_text(
+                    "Timestamp(ms),Current(uA),D0-D7\n"
+                    + "".join(f"{t},{current},10000000\n" for t in range(1001))
+                )
+                obs = raw["observations"]["rq2"]
+                packet = {"parameters": obs["before"] | {"observedLFClock": clock}}
+                start = 2000 * len(runs) + 10
+                rows = [
+                    (0, "sessionStarted", {"session_id": "bench-session"}),
+                    (start - 2, "parametersRequested", {}),
+                    (start - 1, "parametersReceived", packet),
+                    (start + 1010, "parametersRequested", {}),
+                    (start + 1011, "parametersReceived", packet),
+                ]
+                log = tmp_path / "phone.jsonl"
+                log.write_text(
+                    "".join(
+                        json.dumps(
+                            {
+                                "event": kind,
+                                "details": details,
+                                "phone_ms": t,
+                                "link_epoch": i + 1,
+                            }
+                        )
+                        + "\n"
+                        for t, kind, details in rows
+                    )
+                )
+                raw["observations"]["rq2"] = cli.phone_window(
+                    log,
+                    start,
+                    start + 999,
+                    clock,
+                    obs.get("calibration_period_ms"),
+                    capture=csv,
+                    phone_at_capture_start_ms=start,
+                )
+                path = tmp_path / "run.json"
+                path.write_text(json.dumps(raw))
+                runs.append(cli.summarize(path))
+    report = cli.clock_savings(runs, 0, 100)
+    assert len(report["block_ids"]) == 10 and report["condition"] == "idle"
+    legacy = runs[0] | {"capture": runs[0]["capture"].copy()}
+    del legacy["capture"]["sample_clock"]
+    with pytest.raises(ValueError, match="again to verify its sampling period"):
+        cli.clock_savings([legacy, *runs[1:]], 0, 100)
+    paired = []
+    for r in runs:
+        role = "baseline" if r["rq2"]["parameters"]["requestedUnits"] == 24 else "candidate"
+        paired.append(r | {"condition": r["rq2"]["observed_lfclk"], "role": role, "variant": role})
+    assert all(c["pairs"] == 10 for c in cli.compare_runs(paired, seed=0))
+    assert cli.clock_savings(paired, 0, 100)["condition"] == "idle"
+    desk = [r | {"condition": f"desk-{r['condition']}"} for r in paired]
+    assert cli.clock_savings(desk, 0, 100)["condition"] == "desk"
+    for wrong_role in ("both", "candidate"):
+        swapped = [
+            r | {"condition": "desk-crystal" if r["condition"] == "desk-RC" else "desk-RC"}
+            if wrong_role == "both" or r["role"] == wrong_role
+            else r
+            for r in desk
+        ]
+        with pytest.raises(ValueError, match="clock qualifier"):
+            cli.compare_runs(swapped, seed=0)
+        with pytest.raises(ValueError, match="clock qualifier"):
+            cli.clock_savings(swapped, 0, 100)
+    assert (
+        cli.clock_savings([r | {"condition": "desk"} for r in runs], 0, 100)["condition"] == "desk"
+    )
+    for different_placement in (
+        lambda r: int(r["pair_id"]) >= 5,
+        lambda r: r["role"] == "candidate",
+        lambda r: r["rq2"]["observed_lfclk"] == "RC",
+    ):
+        mixed = [
+            r | {"condition": r["condition"].replace("desk", "bag")}
+            if different_placement(r)
+            else r
+            for r in desk
+        ]
+        with pytest.raises(ValueError, match="one representative condition"):
+            cli.clock_savings(mixed, 0, 100)
+    with pytest.raises(ValueError, match="one representative condition"):
+        cli.clock_savings([runs[0], *desk[1:]], 0, 100)
+    params = runs[-1]["rq2"]["parameters"]
+    for field in ("configuredTxDBm", "latency", "timeoutUnits"):
+        params[field] += 1
+        with pytest.raises(ValueError, match=field):
+            cli.compare_runs(paired, seed=0)
+        with pytest.raises(ValueError, match=field):
+            cli.clock_savings(runs, 0, 100)
+        params[field] -= 1
+    window = runs[-1]["rq2"]["phone_window"]
+    digest = window.pop("capture_sha256")
+    with pytest.raises(ValueError, match="bound to this PPK2 CSV"):
+        cli.clock_savings(runs, 0, 100)
+    window["capture_sha256"] = runs[0]["capture"]["sha256"]
+    with pytest.raises(ValueError, match="bound to this PPK2 CSV"):
+        cli.clock_savings(runs, 0, 100)
+    window["capture_sha256"] = digest
+    window["phone_at_capture_start_ms"] -= 5
+    with pytest.raises(ValueError, match="synchronized PPK2 start"):
+        cli.clock_savings(runs, 0, 100)
+    previous = runs[0]["rq2"]["phone_window"]
+    window["session_id"] = previous["session_id"].upper()
+    for shift in (0, 100):
+        for field in (
+            "start_ms",
+            "end_ms",
+            "phone_at_capture_start_ms",
+            "clear_after_ms",
+            "clear_before_ms",
+        ):
+            window[field] = previous[field] + shift
+        with pytest.raises(ValueError, match="overlapping or reused phone_window"):
+            cli.clock_savings(runs, 0, 100)
+    paired = [
+        r | {"condition": "quiet", "role": role, "variant": role, "pair_id": str(i // 2)}
+        for i, (r, role) in enumerate(zip(runs, ["baseline", "candidate"] * 20, strict=True))
+    ]
+    with pytest.raises(ValueError, match="overlapping or reused phone_window"):
+        cli.compare_runs(paired, seed=0)

@@ -103,8 +103,8 @@ static void state_ccc_changed(const struct bt_gatt_attr *attr, uint16_t value)
 }
 
 /*
- * No characteristic requires pairing yet, so any nearby central can read the
- * mood and trigger Find. Add security before the tag leaves the bench.
+ * The bench keeps its original open Find write. The companion profile
+ * requires an encrypted link for commands.
  */
 BT_GATT_SERVICE_DEFINE(pet_service,
     BT_GATT_PRIMARY_SERVICE(&service_uuid),
@@ -113,7 +113,9 @@ BT_GATT_SERVICE_DEFINE(pet_service,
     BT_GATT_CCC(state_ccc_changed, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
     BT_GATT_CHARACTERISTIC(&find_uuid.uuid,
                            BT_GATT_CHRC_WRITE | BT_GATT_CHRC_WRITE_WITHOUT_RESP,
-                           BT_GATT_PERM_WRITE, NULL, write_find, NULL),
+                           IS_ENABLED(CONFIG_POCKETPET_COMPANION) ? BT_GATT_PERM_WRITE_ENCRYPT :
+                                                                   BT_GATT_PERM_WRITE,
+                           NULL, write_find, NULL),
     IF_ENABLED(CONFIG_POCKETPET_RQ2,
         (BT_GATT_CHARACTERISTIC(&rq2_uuid.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ,
                                 read_rq2, NULL, NULL),

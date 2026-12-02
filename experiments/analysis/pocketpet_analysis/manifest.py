@@ -6,6 +6,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -64,14 +65,20 @@ class RunManifest:
     metadata: dict[str, Any]
     markers: MarkerMap
     pairing: dict[str, str]
-    sample_period_s: float | None
+    sample_period_s: Decimal | None
     notes: str | None
     observations: dict[str, Any] = field(default_factory=dict)
     calibration: dict[str, Any] | None = None
+    source_recording: Path | None = None
 
 
 def load_manifest(path: Path) -> RunManifest:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    raw = json.loads(text)
+    if isinstance(raw, dict) and isinstance(raw.get("sample_period_s"), float):
+        # Keep the period as written for strict endpoint comparisons. All other
+        # manifest fields retain their ordinary JSON types in the output.
+        raw["sample_period_s"] = json.loads(text, parse_float=Decimal)["sample_period_s"]
     try:
         return _parse(raw, path.parent)
     except (KeyError, TypeError, ValueError) as error:
@@ -89,8 +96,14 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> RunManifest:
         raise ValueError(f"role must be one of {ROLES}")
 
     period = raw.get("sample_period_s")
-    if period is not None and not (_is_number(period) and period > 0):
-        raise ValueError("sample_period_s must be a positive number")
+    if period is not None:
+        if (
+            type(period) not in (int, float, Decimal)
+            or not math.isfinite(period)
+            or float(period) <= 0
+        ):
+            raise ValueError("sample_period_s must be a positive number")
+        period = Decimal(str(period))
 
     observations = raw.get("observations", {})
     if not isinstance(observations, dict) or set(observations) - {"rq2", "rq3", "rq4", "responses"}:
@@ -100,6 +113,7 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> RunManifest:
     return RunManifest(
         run_id=run_id,
         capture=base_dir / raw["capture"],
+        source_recording=base_dir / raw["source_recording"] if "source_recording" in raw else None,
         metadata=parse_metadata(raw["metadata"]),
         markers=parse_markers(raw.get("markers", {})),
         pairing=pairing,

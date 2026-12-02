@@ -1,0 +1,24 @@
+&bench_gpio { ngpios = <8>; };
+/ {
+    aliases {
+        sw0 = &tap;
+        pocketpet-battery-warning = &warning;
+        pocketpet-panel = &lcd;
+    };
+    fixture-inputs {
+        compatible = "gpio-keys";
+        tap: tap { gpios = <&bench_gpio 1 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>; };
+        warning: warning { gpios = <&bench_gpio 2 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>; };
+    };
+    bench_markers: ppk2-markers {
+        compatible = "pocketpet,ppk2-markers";
+        gpios = <&bench_gpio 3 GPIO_ACTIVE_HIGH>, <&bench_gpio 4 GPIO_ACTIVE_HIGH>,
+                <&bench_gpio 5 GPIO_ACTIVE_HIGH>, <&bench_gpio 6 GPIO_ACTIVE_HIGH>,
+                <&bench_gpio 7 GPIO_ACTIVE_HIGH>;
+    };
+    lcd: lcd {
+        compatible = "pocketpet,recording-display";
+        width = <144>;
+        height = <168>;
+    };
+};

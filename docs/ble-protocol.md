@@ -49,4 +49,31 @@ The [shared vectors](../apps/TrialKitTests/Fixtures/wire.json) exercise the C en
 
 ## Security
 
-No characteristic requires pairing or encryption yet. Any central in range can read the mood and trigger Find.
+The original bench profile permits unpaired State and Find. The companion profile requires encryption for Find, Care (including its subscription), Feed and Profile. It stores Bluetooth bonds and has one bond slot. The original mood-only State remains readable for recorder compatibility. Forgetting a selection in the phone app stops monitoring and clears its local record. Removing a system bond or reprovisioning a tag is separate.
+
+## Companion service
+
+The original advertised UUID remains the discovery filter. Companion firmware also exposes service suffix `0006` on the same UUID base. All multi-byte fields are little-endian.
+
+| Characteristic suffix | Access | Layout |
+| --- | --- | --- |
+| Care `0007` | Read, Notify | 14 bytes. Version 1, mood (0–100), fullness (0–100), last phone meal result (0 none, 1 ate, 2 full), phone meal sequence (u32), pet phase (u8), snapshot revision (u32), battery warning (0 unavailable, 1 normal, 2 low). |
+| Feed `0008` | Write with response | Version 1 followed by the next nonzero phone meal sequence (u32). The first request uses 1. After 0xffffffff the next sequence is 1. |
+| Profile `0009` | Read | Version 1, motion mode (0 disabled, 1 interrupt, 2 polling), portion and hungry threshold (four u8 fields in total). Digestion s, nap s and sensor polling ms follow as three u32 fields. Hold ms, reaction ms, tilt threshold, tilt window ms and motion cooldown ms are five u16 fields. The final four bytes hold GEN1 threshold (u8), GEN1 duration (u16), and hardware flags (bit 0 panel, 1 motor, 2 voltage warning). |
+
+The encrypted read-only Snapshot characteristic (suffix `000a`) returns the same 14 Care bytes. The iPhone subscribes on `0007` and reads on `000a`. This lets it attribute callbacks to the actual read or notification and keep one outstanding read even if an interaction arrives during a poll.
+
+Phase codes in order from 0 to 8 are Content, Hungry, Asleep, Attentive, Petted, Eating, Full, Exploring and Playing. Every applied snapshot change advances the revision. On each link the phone rejects older revisions using unsigned serial-number arithmetic. The phone subscribes and reads the current snapshot at connection. It releases the old snapshot on loss or service invalidation. It derives no local mood or phase.
+
+The Feed write confirms admission. The matching Care sequence confirms a durable meal. Resending the current sequence has no effect on fullness. The tag rejects stale or skipped numbers, and the phone persists one outstanding online attempt for explicit retry. Reconnection only reconciles the receipt. Button meals keep the last phone receipt intact. A storage failure leaves the previous receipt in place. [Behavior and timing](companion.md)
+
+### Bag watch
+
+Compatible motion-enabled companion images append encrypted characteristic `000b` to service `0006`. Discover it by UUID. Sensorless images omit it. On polling builds, the inclusive movement-confirmation window must contain a positive multiple of the sampling period for the characteristic to be present. Older tags continue to support their existing operations.
+
+| Operation | Bytes in wire order |
+| --- | --- |
+| Write with response | Version `1`, quiet interval in seconds (u8), session ID (nonzero u32, little-endian). A value of 1–60 seconds starts a watch. Zero stops the matching watch. Subscribe before starting. |
+| Read or notify | Version `1`, phase (u8), quiet interval (u8), session ID (u32, little-endian). Phases are Off (0), Settling (1), Watching (2), and Moved (3). Off has zero interval and session ID. |
+
+Read status after subscribing and after a command response. The tag notifies on entering Watching and Moved. Reads leave the quiet interval alone. Repeating a start with the same ID and interval preserves its progress, including a latched movement. A fresh ID starts a new watch from Off or Moved. A stop for a different active ID fails. The tag clears the session on BLE disconnect or reboot. A client can recover the current state after restoring the same live connection.
