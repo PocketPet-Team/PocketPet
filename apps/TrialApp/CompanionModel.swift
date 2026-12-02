@@ -21,7 +21,9 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
   @Published private(set) var profile: FirmwareProfile?
   @Published private(set) var linked = false
   @Published private(set) var careAvailable = false
-  @Published private(set) var canFind = false
+  @Published private var findWritable = false
+  var batteryLow: Bool { readings.batteryLow }
+  var canFind: Bool { linked && findWritable && !batteryLow }
   @Published private(set) var waitingForMeal = false
   @Published private(set) var searching = false
   @Published private(set) var bag: BagWatchReading?
@@ -198,6 +200,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
 
   private func resetLink() {
     linked = false
+    readings = CareReadings()
     linkedSince = nil
     location?.delegate = nil
     location = nil
@@ -208,8 +211,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
   func servicesLost() {
     bagUnavailable(nil)
     profile = nil
-    canFind = false
-    readings = CareReadings()
+    findWritable = false
     careSubscriptionLost()
   }
 
@@ -222,7 +224,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     restartPolling()
   }
 
-  func findReady(_ ready: Bool) { canFind = ready }
+  func findReady(_ ready: Bool) { findWritable = ready }
   func careReady() {
     careAvailable = true
     refresh(reason: "discovery")
@@ -362,14 +364,14 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
   }
 
   func findKeys() {
-    guard linked, canFind, reading?.power != .low else { return }
-    canFind = false
+    guard canFind else { return }
+    findWritable = false
     trace.note("findRequested")
     radio.findKeys()
   }
 
   func findAcknowledged(_ error: Error?) {
-    canFind = linked
+    findWritable = linked
     message = error == nil ? "Find request accepted." : "Find request failed. Try again nearby."
     trace.note(error == nil ? "findWriteAcknowledged" : "findWriteFailed")
   }

@@ -65,6 +65,8 @@ struct CareReadings {
   private var latest: CareReading?
   private(set) var current: CareReading?
 
+  var batteryLow: Bool { latest?.power == .low }
+
   mutating func receive(_ value: CareReading) -> Bool {
     if let latest, !value.follows(latest) { return false }
     latest = value
@@ -73,7 +75,7 @@ struct CareReadings {
   }
 
   mutating func invalidate() {
-    // Hide the controls after an error, retaining the revision until rediscovery.
+    // Hide the stale snapshot, retaining ordering and the battery warning for this link.
     current = nil
   }
 }

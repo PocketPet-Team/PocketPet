@@ -46,12 +46,12 @@ struct CompanionTests {
 
   private func sample(
     _ sequence: UInt32 = 0, _ revision: UInt32 = 1,
-    _ phase: PetPhase = .content
+    _ phase: PetPhase = .content, power: KeychainPower = .normal
   ) throws -> CareReading {
     var value = care_value(
       sequence: sequence, mood: 87, fullness: 60,
       result: sequence == 0 ? 0 : 1, phase: phase.rawValue, revision: revision,
-      power: KeychainPower.normal.rawValue)
+      power: power.rawValue)
     var bytes = [UInt8](repeating: 0, count: Int(CARE_BYTES))
     care_encode(&bytes, &value)
     return try CareReading(bytes: bytes)
@@ -85,14 +85,16 @@ struct CompanionTests {
   @Test func aFailedReadPreservesOrderingUntilTheNextLink() throws {
     var readings = CareReadings()
     let old = try sample(4, .max, .content)
-    let current = try sample(5, 0, .eating)
+    let current = try sample(5, 0, .eating, power: .low)
     let accepted = readings.receive(current)
     #expect(accepted)
     readings.invalidate()
     let stale = readings.receive(old)
-    #expect(!stale && readings.current == nil)
+    #expect(!stale && readings.current == nil && readings.batteryLow)
     let recovered = readings.receive(current)
     #expect(recovered && readings.current == current)
+    let cleared = try readings.receive(sample(5, 1))
+    #expect(cleared && !readings.batteryLow)
     readings = CareReadings()
     let freshLink = readings.receive(old)
     #expect(freshLink && readings.current == old)

@@ -95,11 +95,11 @@ struct CompanionScreen: View {
                 Label("Find keys", systemImage: "wave.3.right").frame(
                   maxWidth: .infinity, minHeight: 32)
               }
-              .buttonStyle(.bordered).disabled(!pet.canFind || pet.reading?.power == .low)
+              .buttonStyle(.bordered).disabled(!pet.canFind)
             }
             .font(.headline)
             if let message = pet.message { Text(message).font(.subheadline) }
-            if pet.reading?.power == .low {
+            if pet.batteryLow {
               Label("Low battery · vibration paused", systemImage: "battery.25percent")
             }
             VStack(alignment: .leading, spacing: 0) {

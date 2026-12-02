@@ -40,6 +40,8 @@ The native-size LCD shows Inky above the mood bar, with up to four food marks. E
 
 An asserted voltage warning holds the battery pose until it clears. A successful Find starts the call animation after haptic feedback starts. When the same phone restores encryption within the same boot, an idle cat greets it once per connection. Find and reunion last up to 900 ms, then the display restores the current care pose. New interactions can interrupt either cue. Each animation stops scheduling frames once its final pose is visible. [All sixteen poses](../firmware/assets/black-cat/field-guide.png)
 
+After a low-battery snapshot, Find stays disabled through a failed read or service rediscovery on the same link. A current snapshot that clears the warning restores Find. Disconnecting clears the phone's cached warning.
+
 1. Run the **PocketPetTrials** scheme on an iPhone. On **My pet**, search for a keychain and select its identifier. Accept the system Bluetooth pairing prompt for the companion firmware.
 2. Open **Keychain settings**, enable **Separation alerts** and allow notifications. An unexpected loss starts one local notification with a default 30 s delay. Returning during that delay cancels it. Repeated reconnect attempts keep the original deadline. A local Bluetooth shutdown, forgetting the keychain, or starting a live bench session cancels the pending alert.
 3. **Remember last iPhone location** is optional. It requests one foreground fix when connected, records its timestamp locally, and clears it when switched off. The map opens the sampled iPhone position. The keychain has no GPS in this design.
