@@ -5,9 +5,12 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from pocketpet_analysis.manifest import PAIRING_FIELDS
-from pocketpet_analysis.stats import DEFAULT_RESAMPLES, paired_difference_ci
+from pocketpet_analysis import rq2, rq3
+from pocketpet_analysis.capture_identity import SOURCE_CHECK_VERSION, check_new_capture
+from pocketpet_analysis.manifest import PAIRING_FIELDS, parse_metadata
+from pocketpet_analysis.stats import DEFAULT_RESAMPLES, MIN_FORMAL_PAIRS, paired_difference_ci
 from pocketpet_analysis.trace import decimal_ms, number
+from pocketpet_analysis.trials import FRESHNESS_EVIDENCE_VERSION
 
 # A pair must share these, because a difference in any of them is a competing explanation
 # for a charge difference. ``board_id`` is checked too when a manifest records it.
@@ -31,16 +34,27 @@ def compare_runs(
     resamples: int = DEFAULT_RESAMPLES,
 ) -> list[dict[str, Any]]:
     """Return one comparison per (rq, condition), built from complete matched pairs."""
+    conditions = matched_pairs(summaries, metric=metric)
+    rq2.check_comparison_windows(
+        [
+            r
+            for r in summaries
+            if _uses_question(r["rq"], metric, "RQ2")
+            and ("rq2" in r or r["metadata"]["phase"] == "formal-frozen")
+        ]
+    )
     return [
         _compare_condition(rq, condition, pairs, metric, seed, resamples)
-        for (rq, condition), pairs in matched_pairs(summaries).items()
+        for (rq, condition), pairs in conditions.items()
     ]
 
 
 Pair = tuple[str, dict[str, Any], dict[str, Any]]
 
 
-def matched_pairs(summaries: list[dict[str, Any]]) -> dict[tuple[str, str], list[Pair]]:
+def matched_pairs(
+    summaries: list[dict[str, Any]], *, metric: str = ""
+) -> dict[tuple[str, str], list[Pair]]:
     """Group summaries by (rq, condition) into (pair_id, baseline, candidate) tuples.
 
     Raises ValueError for a run without pairing fields, a pair that lacks a role or has
@@ -48,10 +62,15 @@ def matched_pairs(summaries: list[dict[str, Any]]) -> dict[tuple[str, str], list
     """
     conditions: dict[tuple[str, str], dict[str, dict[str, dict[str, Any]]]] = {}
     run_ids = set()
+    captures = {}
     for summary in summaries:
         missing = [name for name in PAIRING_FIELDS if name not in summary]
         if missing:
             raise ValueError(f"run {summary['run_id']!r} is missing pairing fields {missing}")
+        formal = summary["metadata"]["phase"] == "formal-frozen"
+        condition = summary["condition"]
+        if formal and (not isinstance(condition, str) or not condition.strip()):
+            raise ValueError("a formal matched comparison needs a named condition")
         pairs = conditions.setdefault((summary["rq"], summary["condition"]), {})
         roles = pairs.setdefault(summary["pair_id"], {})
         if summary["role"] in roles:
@@ -63,6 +82,17 @@ def matched_pairs(summaries: list[dict[str, Any]]) -> dict[tuple[str, str], list
         if run_id in run_ids:
             raise ValueError(f"duplicate run {run_id!r} in paired comparisons")
         run_ids.add(run_id)
+        formal_rq3 = formal and _uses_question(summary["rq"], metric, "RQ3")
+        if formal_rq3:
+            _require_rq3_controls(summary)
+        if formal_rq3 or _uses_question(summary["rq"], metric, "RQ4"):
+            check_new_capture(summary, captures, require_source=formal, allow_legacy_csv=not formal)
+        if formal_rq3 and (
+            summary["capture"].get("source_check_version") != SOURCE_CHECK_VERSION
+            or summary["capture"].get("source_check")
+            not in ("original-csv", "verified-csv-window", "native-file-hash")
+        ):
+            raise ValueError("summarize the formal RQ3 capture again to check its marker source")
         roles[summary["role"]] = summary
 
     matched: dict[tuple[str, str], list[Pair]] = {}
@@ -71,7 +101,12 @@ def matched_pairs(summaries: list[dict[str, Any]]) -> dict[tuple[str, str], list
         for pair_id, roles in sorted(pairs.items()):
             if set(roles) != {"baseline", "candidate"}:
                 raise ValueError(f"pair {pair_id!r} in {key[1]!r} needs a baseline and a candidate")
-            _require_matched(pair_id, roles["baseline"], roles["candidate"])
+            _require_matched(
+                pair_id,
+                roles["baseline"],
+                roles["candidate"],
+                _uses_question(key[0], metric, "RQ3"),
+            )
             matched[key].append((pair_id, roles["baseline"], roles["candidate"]))
     return matched
 
@@ -95,6 +130,32 @@ def _compare_condition(
         candidates.append(candidate)
 
     runs = baselines + candidates
+    all_formal = all(run["metadata"]["phase"] == "formal-frozen" for run in runs)
+    if all_formal and len(pairs) < MIN_FORMAL_PAIRS:
+        for question in ("RQ2", "RQ3", "RQ4"):
+            if _uses_question(rq, metric, question):
+                raise ValueError(
+                    f"formal {question} needs at least {MIN_FORMAL_PAIRS} matched pairs"
+                )
+    if _uses_question(rq, metric, "RQ2") and any("rq2" in run for run in runs):
+        if not all("rq2" in run for run in runs):
+            raise ValueError("each RQ2 comparison run needs its observed controls")
+        rq2.check_matched_controls(runs)
+        for role_runs in (baselines, candidates):
+            cells = {
+                (r["rq2"]["observed_lfclk"], r["rq2"]["parameters"]["activeUs"]) for r in role_runs
+            }
+            if len(cells) != 1:
+                raise ValueError(
+                    "an RQ2 comparison role must use one clock and interval per condition"
+                )
+    if all_formal and _uses_question(rq, metric, "RQ3"):
+        for field in rq3.RQ3_CONTROLS:
+            if len({rq3.control_value(run["metadata"], field) for run in runs}) != 1:
+                raise ValueError(f"{condition!r} mixes several frozen {field} values")
+        for field in rq3.RQ3_SWITCH_CONTROLS:
+            if len({run["metadata"][field] for run in candidates}) != 1:
+                raise ValueError(f"{condition!r} mixes several frozen {field} values")
     tolerances = {r["rq3"].get("apart_tolerance_ms", 0) for r in runs if "rq3" in r}
     if len(tolerances) > 1:
         raise ValueError(f"{condition!r} mixes several frozen separation tolerances")
@@ -108,7 +169,6 @@ def _compare_condition(
         seed=seed,
         resamples=resamples,
     )
-    all_formal = all(run["metadata"]["phase"] == "formal-frozen" for run in runs)
     return {
         "rq": rq,
         "condition": condition,
@@ -134,7 +194,32 @@ def _apart_ms(trial: dict) -> Decimal:
     return end - start
 
 
-def _require_matched(pair_id: str, baseline: dict[str, Any], candidate: dict[str, Any]) -> None:
+def _uses_question(rq: str, metric: str, question: str) -> bool:
+    return str(rq).strip().upper() == question or metric.startswith(question.lower() + ".")
+
+
+def _require_rq3_controls(run: dict) -> None:
+    expected = rq3.expected_return_phase(
+        parse_metadata(run["metadata"]), run["role"], run["condition"], run["run_id"]
+    )
+    observation = run.get("rq3", {})
+    if number(observation.get("timeout_ms"), "RQ3 timeout_ms") <= 0:
+        raise ValueError("formal RQ3 needs a positive frozen timeout_ms")
+    trials = observation.get("trials")
+    if not isinstance(trials, list) or not trials:
+        raise ValueError("formal RQ3 needs separation trials")
+    for trial in trials:
+        state = trial.get("state_at_return")
+        if state == "connected" and trial.get("recovery_ms") == 0:
+            state = trial.get("advertising_at_return")
+        if state != expected:
+            raise ValueError(f"formal RQ3 needs observed {expected} advertising at each return")
+        rq3.check_advertising_schedule(trial, run, expected)
+
+
+def _require_matched(
+    pair_id: str, baseline: dict[str, Any], candidate: dict[str, Any], rq3_condition: bool
+) -> None:
     mismatched = [
         name
         for name in MATCHED_METADATA
@@ -142,9 +227,11 @@ def _require_matched(pair_id: str, baseline: dict[str, Any], candidate: dict[str
     ]
     if baseline["workload"] != candidate["workload"]:
         mismatched.append("workload")
-    if "rq3" in baseline or "rq3" in candidate:
-        for field in ("initial_adv_interval_units", "tx_power_dbm", "lfclk", "phone_locked"):
-            if baseline["metadata"].get(field) != candidate["metadata"].get(field):
+    if rq3_condition or "rq3" in baseline or "rq3" in candidate:
+        for field in rq3.RQ3_CONTROLS:
+            if rq3.control_value(baseline["metadata"], field) != rq3.control_value(
+                candidate["metadata"], field
+            ):
                 mismatched.append(field)
     for section, field in (("rq3", "timeout_ms"), ("rq4", "freshness_limit_ms")):
         if baseline.get(section, {}).get(field) != candidate.get(section, {}).get(field):
@@ -178,6 +265,20 @@ def single_value(runs: list[dict[str, Any]], name: str, context: str) -> str:
 
 
 def _metric(summary: dict[str, Any], dotted_path: str) -> float:
+    if dotted_path in {
+        "rq4.freshness_failures",
+        "rq4.max_delivered_age_ms",
+        "rq4.meets_freshness",
+        "rq4.undelivered",
+        "rq4.max_observed_hold_ms",
+        "rq4.updates_with_transfer_index",
+        "rq4.verified_receipts",
+    }:
+        rq4 = summary["rq4"]
+        if rq4.get("freshness_evidence_version") != FRESHNESS_EVIDENCE_VERSION or (
+            rq4.get("verified_receipts") != rq4["updates"] - rq4["undelivered"]
+        ):
+            raise ValueError("summarize the RQ4 capture again to verify receipt evidence")
     value: Any = summary
     for part in dotted_path.split("."):
         value = value[part]

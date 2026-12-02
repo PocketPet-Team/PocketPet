@@ -62,12 +62,21 @@ class MarkerTrace:
         )
         self.apart_charge_at: dict[float, float] = {}
 
-    def observe(self, chunk: Chunk, key: np.ndarray, starts: np.ndarray, period_ms: float) -> None:
+    def observe(
+        self,
+        chunk: Chunk,
+        key: np.ndarray,
+        starts: np.ndarray,
+        period_ms: float,
+        *,
+        clock_checked: bool = False,
+    ) -> None:
         times = chunk.time_ms
-        if self.times and not math.isclose(times[0], self.end_ms, rel_tol=0, abs_tol=1e-6):
-            raise ValueError("trial analysis needs a continuous, uniformly sampled capture")
-        if not np.allclose(np.diff(times), period_ms, rtol=1e-6, atol=1e-6):
-            raise ValueError("trial analysis needs a continuous, uniformly sampled capture")
+        if not clock_checked:
+            if self.times and not math.isclose(times[0], self.end_ms, rel_tol=0, abs_tol=1e-6):
+                raise ValueError("trial analysis needs a continuous, uniformly sampled capture")
+            if not np.allclose(np.diff(times), period_ms, rtol=1e-6, atol=1e-6):
+                raise ValueError("trial analysis needs a continuous, uniformly sampled capture")
         if chunk.high is not None and np.any((chunk.mixed | chunk.undriven) & self.mask):
             raise ValueError(
                 "trial analysis needs resolved levels on the channels used by the trial"

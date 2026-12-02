@@ -8,14 +8,19 @@ events are reported as their own group and no charge is counted twice.
 
 from __future__ import annotations
 
+import hashlib
+from collections import Counter
 from collections.abc import Iterable
+from decimal import Decimal
+from fractions import Fraction
+from itertools import chain, pairwise
 from typing import Any
 
 import numpy as np
 
 from pocketpet_analysis.manifest import MarkerMap
-from pocketpet_analysis.ppk2 import Chunk
-from pocketpet_analysis.trace import MarkerTrace
+from pocketpet_analysis.ppk2 import SAMPLE_CLOCK_VERSION, CaptureReader, Chunk, median_period_s
+from pocketpet_analysis.trace import MarkerTrace, decimal_ms
 
 UC_PER_MAH = 3.6e6
 # A timestamp step longer than this many sample periods means the export dropped samples.
@@ -23,12 +28,48 @@ GAP_FACTOR = 1.5
 _KEY_COUNT = 256
 
 
+def _step_quality(counts: Counter[Decimal], period_s: Decimal) -> tuple[int, int, float]:
+    """Apply the capture's regularity and dropped-sample thresholds on its CSV clock."""
+    period_ms = Fraction(period_s) * 1000
+    tolerance_ms = (1 + period_ms) / 1_000_000  # atol=1e-6 ms, rtol=1e-6
+    gap_start_ms = Fraction(GAP_FACTOR) * period_ms
+    irregular = gaps = 0
+    missing_ms = Fraction(0)
+    for step, count in counts.items():
+        step_ms = Fraction(step)
+        if abs(step_ms - period_ms) > tolerance_ms:
+            irregular += count
+        if step_ms > gap_start_ms:
+            gaps += count
+            missing_ms += count * (step_ms - period_ms)
+    return irregular, gaps, float(missing_ms)
+
+
+def _capture_period(chunks: Iterable[Chunk]) -> tuple[Decimal, Iterable[Chunk]]:
+    """Infer a period for an in-memory stream without an original CSV clock."""
+    stream = iter(chunks)
+    first = next(stream, None)
+    if first is None:
+        raise ValueError("the capture has no samples")
+    head = [first]
+    times = first.time_ms
+    if times.size == 1:
+        second = next(stream, None)
+        if second is None:
+            raise ValueError("cannot infer the sample period; set sample_period_s")
+        head.append(second)
+        times = np.concatenate((times, second.time_ms))
+    steps = Counter(b - a for a, b in pairwise(map(decimal_ms, times)))
+    return median_period_s(steps), chain(head, stream)
+
+
 def attribute_charge(
     chunks: Iterable[Chunk],
     markers: MarkerMap,
-    sample_period_s: float | None = None,
+    sample_period_s: float | Decimal | None = None,
     *,
     trace: MarkerTrace | None = None,
+    record_clock: bool = False,
 ) -> dict[str, Any]:
     """Return totals, per-state background, and per-event incremental charge.
 
@@ -41,14 +82,38 @@ def attribute_charge(
     sample_count = np.zeros(_KEY_COUNT, dtype=np.int64)
     segment_count = np.zeros(_KEY_COUNT, dtype=np.int64)
     event_starts = dict.fromkeys(markers.events, 0)
-    period_ms = None if sample_period_s is None else sample_period_s * 1000.0
+    clock = None
+    irregular_steps, gap_count, gap_ms = 0, 0, 0.0
+    if isinstance(chunks, CaptureReader) and (
+        sample_period_s is None or record_clock or trace is not None
+    ):
+        first, last, counts = chunks.timestamp_steps()
+        inferred = sample_period_s is None
+        sample_period_s = median_period_s(counts) if inferred else Decimal(str(sample_period_s))
+        irregular_steps, gap_count, gap_ms = _step_quality(counts, sample_period_s)
+        if trace is not None and (irregular_steps or gap_count):
+            raise ValueError("trial analysis needs a continuous, uniformly sampled capture")
+        clock = {
+            "version": SAMPLE_CLOCK_VERSION,
+            "first_ms": str(first),
+            "last_ms": str(last),
+            "period_s": str(sample_period_s),
+            "method": "decimal-median" if inferred else "declared",
+        }
+        elapsed_s = float((Fraction(last) - Fraction(first)) / 1000 + Fraction(sample_period_s))
+    elif sample_period_s is None:
+        sample_period_s, chunks = _capture_period(chunks)
+    period_s = float(sample_period_s)
+    period_ms = period_s * 1000.0
     previous_time: float | None = None
     first_time: float | None = None
-    irregular_steps = 0
     previous_key = 0
-    gap_count, gap_ms, mixed_samples, undriven_samples = 0, 0.0, 0, 0
+    mixed_samples, undriven_samples = 0, 0
+    waveform = hashlib.sha256()
+    marker_digest = hashlib.sha256()
 
     for chunk in chunks:
+        waveform.update(chunk.waveform_bytes())
         if used_mask and chunk.high is None:
             raise ValueError("the manifest declares markers but the capture has no logic columns")
 
@@ -58,20 +123,18 @@ def attribute_charge(
         if previous_time is not None:
             times = np.concatenate(([previous_time], times))
         steps = np.diff(times)
-        if period_ms is None:
-            if steps.size == 0:
-                raise ValueError("cannot infer the sample period; set sample_period_s")
-            period_ms = float(np.median(steps))
-        if steps.size and steps.min() <= 0:
+        if (clock is None or trace is not None) and steps.size and steps.min() <= 0:
             raise ValueError("timestamps are not strictly increasing")
-        irregular_steps += int(
-            np.count_nonzero(~np.isclose(steps, period_ms, rtol=1e-6, atol=1e-6))
-        )
-        gaps = steps[steps > GAP_FACTOR * period_ms]
-        gap_count += gaps.size
-        gap_ms += float((gaps - period_ms).sum())
+        if clock is None:
+            irregular_steps += int(
+                np.count_nonzero(~np.isclose(steps, period_ms, rtol=1e-6, atol=1e-6))
+            )
+            gaps = steps[steps > GAP_FACTOR * period_ms]
+            gap_count += gaps.size
+            gap_ms += float((gaps - period_ms).sum())
 
         if used_mask:
+            marker_digest.update(chunk.marker_bytes(used_mask))
             key = chunk.high & used_mask
             mixed_samples += int(np.count_nonzero(chunk.mixed & used_mask))
             undriven_samples += int(np.count_nonzero(chunk.undriven & used_mask))
@@ -87,7 +150,7 @@ def attribute_charge(
             starts[0] = True
         segment_count += np.bincount(key[starts], minlength=_KEY_COUNT)
         if trace is not None:
-            trace.observe(chunk, key, starts, period_ms)
+            trace.observe(chunk, key, starts, period_ms, clock_checked=clock is not None)
         for channel in event_starts:
             level = (with_previous >> channel) & 1
             event_starts[channel] += int(np.count_nonzero(level[1:] > level[:-1]))
@@ -97,13 +160,17 @@ def attribute_charge(
 
     if previous_time is None:
         raise ValueError("the capture has no samples")
+    if clock is None:
+        elapsed_s = (previous_time - first_time + period_ms) / 1000
 
-    period_s = period_ms / 1000.0
     result = _attribute(current_sum * period_s, sample_count * period_s, segment_count, markers)
     result["capture"] = {
+        "samples_sha256": waveform.hexdigest(),
+        "first_sample_ms": first_time,
+        "last_sample_ms": previous_time,
         "samples": int(sample_count.sum()),
         "sample_period_s": period_s,
-        "elapsed_s": (previous_time - first_time + period_ms) / 1000,
+        "elapsed_s": elapsed_s,
         "irregular_steps": irregular_steps,
         "gap_count": int(gap_count),
         "gap_s": gap_ms / 1000.0,
@@ -111,6 +178,10 @@ def attribute_charge(
         "marker_undriven_samples": undriven_samples,
     }
     result["event_counts"] = {markers.events[ch]: n for ch, n in sorted(event_starts.items())}
+    if used_mask:
+        result["capture"]["markers_sha256"] = marker_digest.hexdigest()
+    if clock is not None:
+        result["capture"]["sample_clock"] = clock
     return result
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 from pocketpet_analysis.attribution import UC_PER_MAH
+from pocketpet_analysis.capture_identity import capture_fingerprints
 from pocketpet_analysis.manifest import parse_metadata
 from pocketpet_analysis.trace import number
 
@@ -133,6 +134,14 @@ def mixed_day(profile: dict, workload: dict, capacity_mah: float, measured: dict
             or not all(math.isclose(s, 86400, rel_tol=0, abs_tol=1e-6) for s in durations)
         ):
             raise ValueError("validation needs one continuous 24-hour capture")
+        if profile["run_id"] == measured["run_id"]:
+            raise ValueError("mixed-day validation requires a separate run_id")
+        if capture_fingerprints(profile, require_source=True) & capture_fingerprints(
+            measured, require_source=True
+        ):
+            raise ValueError(
+                "mixed-day validation requires a separate acquisition for the full day"
+            )
         charge = measured["total"]["charge_mah"]
         result["measured_24h"] = {
             "run_id": measured["run_id"],

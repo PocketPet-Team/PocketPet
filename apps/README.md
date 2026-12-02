@@ -14,7 +14,9 @@ uv run --project experiments/analysis --locked pocketpet-analysis summarize "$ru
 uv run --project experiments/analysis --locked pocketpet-analysis response-criteria build/recovered.summary.json
 ```
 
-Each invocation writes a new directory containing a run manifest and a synthetic PPK2-format CSV. Keep both files together. The manifest includes the timestamped phone event log, raw characteristic bytes, decoded RQ2 parameter reads and the RQ3, RQ4 and Find observations consumed by the analysis CLI. The zero firmware SHA and numeric supply, temperature and current values are fixture data. All clocks share a simulated origin.
+Each invocation writes a new directory containing a run manifest and a synthetic PPK2-format CSV. Finishing a trial assigns its run ID. Copies completed independently get separate IDs. Copies or repeated exports of an already finished trial keep its ID and contents. Earlier app versions assigned a fresh ID to each export. Keep one export per trial when pooling older records.
+
+Keep the manifest and CSV together. The manifest includes the timestamped phone event log, raw characteristic bytes, decoded RQ2 parameter reads and the RQ3, RQ4 and Find observations consumed by the analysis CLI. The zero firmware SHA and numeric supply, temperature and current values are fixture data. All clocks share a simulated origin.
 
 | Scenario | Reconnection | Find | Routine state |
 | --- | --- | --- | --- |

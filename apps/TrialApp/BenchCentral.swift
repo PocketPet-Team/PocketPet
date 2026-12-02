@@ -44,11 +44,12 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
 
   func begin(scene: String) {
     guard !active else { return }
+    let sessionID = UUID().uuidString
     do {
       let directory = try FileManager.default.url(
         for: .documentDirectory, in: .userDomainMask,
         appropriateFor: nil, create: true)
-      let url = directory.appendingPathComponent("phone-\(UUID().uuidString).jsonl")
+      let url = directory.appendingPathComponent("phone-\(sessionID).jsonl")
       try Data().write(to: url, options: .withoutOverwriting)
       log = try FileHandle(forWritingTo: url)
       file = url
@@ -62,7 +63,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     lastLinkLossMs = nil
     start = .now
     status = "Checking Bluetooth"
-    note("sessionStarted", details: ["scene": scene])
+    note("sessionStarted", details: ["scene": scene, "session_id": sessionID])
     central = CBCentralManager(delegate: self, queue: .main)
   }
 

@@ -18,6 +18,7 @@ from typing import Any
 
 import numpy as np
 
+from pocketpet_analysis import rq3
 from pocketpet_analysis import schedule as schedules
 from pocketpet_analysis.manifest import ROLES, parse_markers, parse_metadata
 from pocketpet_analysis.output import write_new_files
@@ -55,6 +56,7 @@ class Definition:
     metadata: dict[str, Any]
     markers: dict[str, Any] | None
     schedules: dict[str, Schedule] | None
+    candidate_controls: dict[str, dict]
 
 
 @dataclass(frozen=True)
@@ -155,6 +157,10 @@ def _manifest(definition: Definition, run: PlannedRun) -> dict[str, Any]:
     }
     if definition.markers is not None:
         manifest["markers"] = definition.markers
+    if run.role == "candidate":
+        manifest["metadata"].update(definition.candidate_controls.get(run.condition, {}))
+    if definition.rq.upper() == "RQ3" and definition.metadata["phase"] == "formal-frozen":
+        rq3.expected_return_phase(manifest["metadata"], run.role, run.condition, run.run_id)
     return manifest
 
 
@@ -194,6 +200,17 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> Definition:
     if any(not isinstance(workload, str) or not workload for _, workload in conditions):
         raise ValueError("each condition needs a workload name")
 
+    candidate_controls = {}
+    if rq.upper() == "RQ3":
+        for entry in raw["conditions"]:
+            controls = {
+                key: raw["candidate"][key]
+                for key in ("adv_fast_duration_ms", "slow_adv_interval_units")
+                if key in raw["candidate"]
+            }
+            if "candidate_return_phase" in entry:
+                controls["candidate_return_phase"] = entry["candidate_return_phase"]
+            candidate_controls[entry["condition"]] = controls
     return Definition(
         rq=rq,
         pairs=pairs,
@@ -205,6 +222,7 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> Definition:
         metadata=metadata,
         markers=_markers(raw, base_dir),
         schedules=_schedules(raw, base_dir, conditions),
+        candidate_controls=candidate_controls,
     )
 
 

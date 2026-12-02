@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import csv
 import glob
-import hashlib
 import json
 import sys
 from collections.abc import Sequence
@@ -18,6 +17,12 @@ from pocketpet_analysis import __version__, trials
 from pocketpet_analysis import schedule as schedules
 from pocketpet_analysis.attribution import attribute_charge
 from pocketpet_analysis.breakeven import break_even
+from pocketpet_analysis.capture_identity import (
+    SOURCE_CHECK_VERSION,
+    file_sha256,
+    recording_version,
+    source_evidence,
+)
 from pocketpet_analysis.compare import compare_runs
 from pocketpet_analysis.manifest import load_manifest
 from pocketpet_analysis.motion import check_replay, score_motion
@@ -37,6 +42,11 @@ HOURS_PER_DAY = 24.0
 def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict[str, Any]:
     """Build the compact summary for one run: labels, totals, and attributed charge."""
     manifest = load_manifest(manifest_path)
+    versions = {
+        p: recording_version(p)
+        for p in (manifest.capture, manifest.source_recording)
+        if p is not None
+    }
     obs = manifest.observations
     trace = MarkerTrace(manifest.markers, obs) if obs.keys() & {"rq3", "rq4", "responses"} else None
     result = attribute_charge(
@@ -44,9 +54,20 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
         manifest.markers,
         manifest.sample_period_s,
         trace=trace,
+        record_clock="rq2" in obs,
     )
     # Only the file name is kept so a committed summary never carries a local path.
-    capture = {"file": manifest.capture.name, "sha256": _sha256(manifest.capture)}
+    capture = result["capture"]
+    capture.update(file=manifest.capture.name, sha256=file_sha256(manifest.capture))
+    if manifest.source_recording is not None:
+        capture.update(
+            source_evidence(
+                manifest.source_recording, manifest.capture, capture, manifest.markers.used_mask
+            ),
+            source_check_version=SOURCE_CHECK_VERSION,
+        )
+    if any(recording_version(path) != before for path, before in versions.items()):
+        raise ValueError("capture changed while summarizing. Finish the export and try again")
     summary = {
         "schema": SUMMARY_SCHEMA,
         "analysis_version": __version__,
@@ -54,7 +75,6 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
         **manifest.pairing,
         "metadata": manifest.metadata,
         **result,
-        "capture": capture | result["capture"],
     }
     if manifest.notes:
         summary["notes"] = manifest.notes
@@ -152,14 +172,6 @@ def budget(capacity_mah: float, days: float, summary: dict[str, Any] | None) -> 
     return result
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while block := handle.read(1 << 20):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _expand(paths: Sequence[Path]) -> list[Path]:
     """Expand wildcards ourselves, because PowerShell and cmd pass them through unexpanded."""
     expanded: list[Path] = []
@@ -208,6 +220,14 @@ def _parser() -> argparse.ArgumentParser:
 
     command = add("phone-window", "extract RQ2 observations from a live phone JSONL log")
     command.add_argument("log", type=Path)
+    command.add_argument(
+        "--capture", type=Path, help="bind the aligned PPK2 CSV to this phone window"
+    )
+    command.add_argument(
+        "--phone-at-capture-start-ms",
+        type=int,
+        help="phone time of the first exported PPK2 sample from the sync reference",
+    )
     command.add_argument("--start-ms", type=int, required=True)
     command.add_argument("--end-ms", type=int, required=True)
     command.add_argument(
@@ -333,6 +353,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     args.lfclk,
                     args.calibration_period_ms,
                     quiet=not args.allow_activity,
+                    capture=args.capture,
+                    phone_at_capture_start_ms=args.phone_at_capture_start_ms,
                 ),
                 args.output,
             )
