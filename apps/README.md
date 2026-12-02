@@ -1,8 +1,8 @@
 # PocketPet companion and trial recorder
 
-The iPhone app opens on **My pet** for feeding, nearby Find and separation alerts. Open **Keychain settings** to manage alerts and the last iPhone location. In **Research**, choose **Companion measurements** to tune polling, set the separation delay or export a recorded trace. **Live bench session** and **Simulated BLE trial** open the respective experiment tools. Starting a live bench session pauses everyday monitoring until the session ends. Live radio and locked-phone behavior await verification on a tag and phone. [Interface design](DESIGN.md)
+For an in-range motion alert, open **My pet → Bag watch** on a connected motion-capable keychain. The tag waits for the bag to settle and sends one movement alert per session. [Setup, Apple Watch mirroring and pilot checks](../docs/companion.md#watch-a-resting-bag)
 
-On iPhone, pet readings and feeding require a tag running firmware with the companion care service. In the iOS Simulator, choose **Try a simulated keychain** to exercise these controls. **Research → Simulator controls** can change range and send button or tilt inputs. The simulator records synthetic events.
+The iPhone app opens on **My pet** for feeding, nearby Find and separation alerts. Open **Keychain settings** to manage alerts and the last iPhone location. In **Research**, choose **Companion measurements** to tune polling, set the separation delay or export a recorded trace. **Live bench session** and **Simulated BLE trial** open the respective experiment tools. Starting a live bench session pauses everyday monitoring until the session ends. Live radio and locked-phone behavior await verification on a tag and phone. [Companion behavior and verification](../docs/companion.md)
 
 ## Run a trial on Mac
 

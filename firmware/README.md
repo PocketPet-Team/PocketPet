@@ -170,6 +170,58 @@ See [../README.md](../README.md) and [../docs/architecture.md](../docs/architect
 
 ## Optional bench peripherals
 
+### Daily companion firmware
+
+Build the companion profile from the west workspace root. Update west after switching to this branch so the pinned cryptography modules are available for Bluetooth pairing.
+
+```sh
+west update --narrow -o=--depth=1
+west build -b nrf52840dk/nrf52840 -d build/companion pocketpet/firmware/app -- \
+  -DEXTRA_CONF_FILE=companion.conf
+```
+
+This image uses the DK button and feedback LEDs. For a DK with a BMA400 breakout at 0x14, wire SDA/SCL to the Arduino I2C header and INT1 to D7 (P1.08), with compatible power and common ground. Build the motion variant with the pinned Bosch source:
+
+```sh
+west build --no-sysbuild -b nrf52840dk/nrf52840 -d build/companion-irq pocketpet/firmware/app -- \
+  -DEXTRA_CONF_FILE=companion.conf -DEXTRA_DTC_OVERLAY_FILE=companion-motion.overlay \
+  -DBMA400_API_DIR="$(west list bma400-api -f '{abspath}')" -DCONFIG_POCKETPET_MOTION=y
+```
+
+For a paired sensor-polling image, use a distinct build directory and add `-DCONFIG_POCKETPET_MOTION_POLL=y -DCONFIG_POCKETPET_MOTION_POLL_MS=250`. Set the portion, digestion, hungry threshold, nap, hold, reaction duration, cooldown and tilt parameters with the `POCKETPET_` options in [Kconfig](app/Kconfig). Save each image's actual `zephyr/.config` (under `app/` in sysbuild).
+
+The motion-enabled companion also exposes [Bag watch](../docs/companion.md#watch-a-resting-bag). The connected iPhone selects the quiet period for each watch. The firmware confirms movement using the configured `POCKETPET_BAG_MIN_GAP_MS` and `POCKETPET_BAG_WINDOW_MS`.
+
+The optional `companion-warning.overlay` expects a driven active-low voltage-warning signal on P0.28. Add it only for a wired input. Without it the phone reports no voltage-warning capability. Physical compact revA bring-up needs its own reviewed board definition, display power/VCOM and haptic enable/ARM sequence. The DK motion wiring and the virtual display overlay target the DK and the emulator respectively. [Gestures, state transitions and paired experiments](../docs/companion.md)
+
+### Inky on the Memory LCD
+
+The companion selects Inky automatically with an enabled `pocketpet-panel` alias measuring 144 columns by 168 rows. The DK breakout overlay selects the SHARP LS0XX SPI driver. It uses header D10 for active-high CS, D11 for MOSI and D13 for SCLK on a stock Adafruit 3502 in serial VCOM mode. The driver's requested VCOM interval is 16 ms. The display worker refreshes a held SHARP image after one hour without a pixel write. Actual inversion cadence, panel orientation and optical latency need measurement. Use the compact board's own power sequence and pin map for physical revA bring-up.
+
+```sh
+west build --no-sysbuild -b nrf52840dk/nrf52840 -d build/inky-dk pocketpet/firmware/app -- \
+  -DEXTRA_CONF_FILE=companion.conf \
+  "-DEXTRA_DTC_OVERLAY_FILE=companion-motion.overlay;companion-display-dk.overlay" \
+  -DCONFIG_POCKETPET_MOTION=y -DBMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
+```
+
+Append `companion-warning.overlay` to that overlay list only with the warning input wired. The LED-only DK build and the smaller monochrome fixtures keep their existing display paths. The RQ4 bench firmware keeps its original pictures and timing.
+
+After a failed Inky frame write, the player retries at 50, 100 and 200 ms. If the bus stays unavailable, it retries the current pose every 30 s. A successful write restores normal frame timing, including SHARP's maintenance refresh for a held image.
+
+The QEMU replay drives the tag entry point through emulated button edges, BMA400 registers, motor registers, a warning GPIO, injected BLE callbacks and GATT writes. A recording display compares all 16 clips to the renderer, including intermediate beats and held images. Test-only digestion and nap intervals shorten the run. From the west workspace:
+
+```sh
+west build --no-sysbuild -b mps2/an385 -d build/inky-replay pocketpet/firmware/tests/inky -- \
+  -DBMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
+qemu-system-arm -machine mps2-an385 -nographic -icount shift=0,align=off,sleep=off \
+  -kernel build/inky-replay/zephyr/zephyr.elf
+```
+
+Look for `PASS: all 16 Inky clips` and `PROJECT EXECUTION SUCCESSFUL`. Exit an idle QEMU console with Ctrl-A, X. The synthetic replay covers software trigger ordering, framebuffer contents and stopping the animation timer. Physical BLE, visible LCD response and battery-input charge require the tag. [Clip artwork and pixel format](assets/black-cat/README.md)
+
+### Bench adapters
+
 Enable the adapters separately from the default LED firmware. The tag uses the same event dispatcher, button reaction and Find priority in each build. Both virtual overlays are software fixtures. Physical builds need the actual board's reviewed devicetree and motor settings.
 
 | Option | Behavior and hardware contract |

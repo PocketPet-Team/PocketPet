@@ -18,6 +18,7 @@ static const struct gpio_dt_spec wake = GPIO_DT_SPEC_GET(INPUT, gpios);
 static struct gpio_callback wake_callback;
 static struct k_work work;
 static struct k_timer poll_timer;
+static motion_activity_handler activity_handler;
 
 static int8_t read_reg(uint8_t reg, uint8_t *data, uint32_t len, void *context)
 {
@@ -118,13 +119,42 @@ SHELL_CMD_REGISTER(wake_begin, NULL, "Start a new RAM capture", capture_begin);
 SHELL_CMD_REGISTER(wake_end, NULL, "Stop and dump the interrupt CSV", capture_end);
 #endif
 
+/* A failed INT_STAT read can leave the BMA400's latched IRQ asserted. No
+ * further rising edge is possible then. Acknowledge the old event on the
+ * same workqueue without counting the recovery as motion or a capture. */
+static void clear_latch(struct k_work *item);
+static K_WORK_DELAYABLE_DEFINE(latch_retry, clear_latch);
+static unsigned latch_retry_ms;
+
+static void clear_latch(struct k_work *item)
+{
+    ARG_UNUSED(item);
+    uint16_t ignored;
+    if (gpio_pin_get_dt(&wake) == 0 ||
+        bma400_get_interrupt_status(&ignored, &sensor) == BMA400_OK) {
+        latch_retry_ms = 0;
+        return;
+    }
+    latch_retry_ms = MIN(2U * latch_retry_ms, 5000U);
+    k_work_reschedule(&latch_retry, K_MSEC(latch_retry_ms));
+}
+
 static void sample(struct k_work *item)
 {
     ARG_UNUSED(item);
     uint16_t status;
     struct bma400_sensor_data xyz;
-    if (bma400_get_interrupt_status(&status, &sensor) != BMA400_OK ||
-        bma400_get_accel_data(BMA400_DATA_ONLY, &xyz, &sensor) != BMA400_OK) {
+    int8_t result = bma400_get_interrupt_status(&status, &sensor);
+    if (!IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL)) {
+        if (result != BMA400_OK) {
+            latch_retry_ms = 25;
+            k_work_reschedule(&latch_retry, K_MSEC(latch_retry_ms));
+        } else if (latch_retry_ms) {
+            k_work_cancel_delayable(&latch_retry);
+            latch_retry_ms = 0;
+        }
+    }
+    if (result != BMA400_OK || bma400_get_accel_data(BMA400_DATA_ONLY, &xyz, &sensor) != BMA400_OK) {
 #ifdef CONFIG_POCKETPET_MOTION_CAPTURE
         k_spinlock_key_t key = k_spin_lock(&capture_lock);
         if (item == &capture_work) {
@@ -134,6 +164,9 @@ static void sample(struct k_work *item)
 #endif
         LOG_ERR("Motion sample failed; repeat this run");
         return;
+    }
+    if (activity_handler && (status & BMA400_ASSERTED_GEN1_INT)) {
+        activity_handler(xyz.x, xyz.y, xyz.z);
     }
 #ifdef CONFIG_POCKETPET_MOTION_CAPTURE
     if (item == &capture_work && IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL) &&
@@ -176,12 +209,13 @@ static void interrupted(const struct device *port, struct gpio_callback *cb, gpi
     request_sample(true);
 }
 
-int motion_init(void)
+int motion_init(motion_activity_handler on_activity)
 {
     if (!i2c_is_ready_dt(&bus) || !gpio_is_ready_dt(&wake)) {
         return -ENODEV;
     }
     k_work_init(&work, sample);
+    activity_handler = on_activity;
 #ifdef CONFIG_POCKETPET_MOTION_CAPTURE
     k_work_init(&capture_work, sample);
 #endif

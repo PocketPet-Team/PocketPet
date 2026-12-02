@@ -1,5 +1,59 @@
 menu "PocketPet"
 
+config POCKETPET_COMPANION
+	bool "Enable durable pet care and encrypted companion commands"
+	depends on SETTINGS && BT_SMP && BT_SETTINGS
+	help
+	  Build the daily-use profile with companion.conf. The research bench
+	  keeps its original GATT service and flash workload by default.
+
+if POCKETPET_COMPANION
+config POCKETPET_MEAL_PORTION
+	int "Fullness points per meal"
+	range 1 100
+	default 25
+
+config POCKETPET_DIGESTION_S
+	int "Seconds per point of fullness lost"
+	range 1 86400
+	default 600
+
+config POCKETPET_MEAL_FEEDBACK_MS
+	int "Pet reaction duration (ms)"
+	range 50 10000
+	default 900
+
+config POCKETPET_HOLD_MS
+	int "Hold time for a local meal (ms)"
+	range 250 5000
+	default 800
+
+config POCKETPET_HUNGRY_AT
+	int "Hungry at or below this fullness"
+	range 0 99
+	default 25
+
+config POCKETPET_NAP_S
+	int "Idle time before sleep (s)"
+	range 1 86400
+	default 120
+
+config POCKETPET_MOTION_COOLDOWN_MS
+	int "Minimum interval between motion reactions (ms)"
+	range 100 60000
+	default 10000
+
+config POCKETPET_TILT_THRESHOLD
+	int "Minimum dominant X tilt (BMA400 raw counts, 2 g range)"
+	range 1 2047
+	default 512
+
+config POCKETPET_TILT_WINDOW_MS
+	int "Time allowed between opposite tilts (ms)"
+	range 100 10000
+	default 2500
+endif
+
 config POCKETPET_RQ2
 	bool "Use a single preferred BLE interval for an RQ2 trial"
 	depends on BT_GAP_AUTO_UPDATE_CONN_PARAMS && BT_GAP_PERIPHERAL_PREF_PARAMS
@@ -56,10 +110,16 @@ config POCKETPET_SYNC_MAX_HOLD_MS
 
 config POCKETPET_PANEL
 	bool "Render bench frames on the pocketpet-panel devicetree alias"
+	default y if $(dt_alias_enabled,pocketpet-panel)
 	select DISPLAY
 	help
 	  Updates on boot, button and routine state ticks. Supply a byte-aligned
 	  monochrome panel with driver-managed VCOM in the board overlay.
+
+config POCKETPET_INKY
+	def_bool POCKETPET_COMPANION && POCKETPET_PANEL
+	depends on $(dt_node_int_prop_int,pocketpet-panel,width) = 144
+	depends on $(dt_node_int_prop_int,pocketpet-panel,height) = 168
 
 config POCKETPET_DISPLAY_RETAIN
 	bool "Retain an unchanged frame at routine ticks"
@@ -91,6 +151,25 @@ config POCKETPET_MOTION_DURATION
 	int "Generic interrupt duration in filter samples"
 	range 1 65535
 	default 1
+
+if POCKETPET_COMPANION
+config POCKETPET_BAG_MIN_GAP_MS
+	int "Minimum separation of two bag activity events (ms)"
+	range 1 1000
+	default 150
+
+config POCKETPET_BAG_WINDOW_MS
+	int "Maximum separation of two bag activity events (ms)"
+	range POCKETPET_BAG_MIN_GAP_MS 10000
+	default 1500
+
+config POCKETPET_BAG_WATCH
+	def_bool !POCKETPET_MOTION_POLL || POCKETPET_MOTION_POLL_MS <= POCKETPET_BAG_WINDOW_MS
+	help
+	  Select candidate motion profiles. The build also checks that a whole
+	  number of polling periods fits between the minimum and maximum gap
+	  before including the GATT service.
+endif
 
 config POCKETPET_MOTION_CAPTURE
 	bool "Collect wake times in RAM for post-run serial export"

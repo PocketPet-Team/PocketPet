@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - firmware/app/**
+      - firmware/assets/black-cat/**
       - firmware/core/**
       - firmware/west.yml
       - firmware/tests/**
@@ -14,6 +15,7 @@ on:
   pull_request:
     paths:
       - firmware/app/**
+      - firmware/assets/black-cat/**
       - firmware/core/**
       - firmware/west.yml
       - firmware/tests/**
@@ -48,6 +50,13 @@ jobs:
         run: >
           west build -b "$BOARD" -d build/default pocketpet/firmware/app --
           -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+      - name: Build the companion with DK motion and the SHARP display
+        run: >
+          west build --no-sysbuild -b "$BOARD" -d build/companion pocketpet/firmware/app --
+          -DEXTRA_CONF_FILE=companion.conf
+          "-DEXTRA_DTC_OVERLAY_FILE=companion-motion.overlay;companion-display-dk.overlay;companion-warning.overlay"
+          -DBMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
+          -DCONFIG_POCKETPET_MOTION=y -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
       - name: Build the RQ3 fixed-rate baseline
         run: >
           west build -b "$BOARD" -d build/rq3-fixed pocketpet/firmware/app --
@@ -64,6 +73,8 @@ jobs:
           -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
       - name: Check each image has the intended configuration
         run: |
+          grep -x 'CONFIG_POCKETPET_INKY=y' build/companion/zephyr/.config
+          grep -x 'CONFIG_LS0XX=y' build/companion/zephyr/.config
           grep -x 'CONFIG_CLOCK_CONTROL_NRF_K32SRC_XTAL=y' build/default/app/zephyr/.config
           grep -x 'CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y' build/clock-rc/app/zephyr/.config
           grep -x 'CONFIG_POCKETPET_PPK2_MARKERS=y' build/default/app/zephyr/.config

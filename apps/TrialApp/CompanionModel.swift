@@ -16,13 +16,21 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
   @Published private(set) var candidates: [UUID] = []
   @Published private(set) var status = "Choose your keychain"
   @Published private(set) var message: String?
-  @Published private(set) var reading: CareReading?
+  @Published private var readings = CareReadings()
+  var reading: CareReading? { readings.current }
   @Published private(set) var profile: FirmwareProfile?
   @Published private(set) var linked = false
   @Published private(set) var careAvailable = false
   @Published private(set) var canFind = false
   @Published private(set) var waitingForMeal = false
   @Published private(set) var searching = false
+  @Published private(set) var bag: BagWatchReading?
+  @Published private(set) var bagMessage: String?
+  @Published private(set) var bagBusy = false
+  @Published private(set) var canRetryBag = false
+  private var bagPermissionRequest: UUID?
+  private var pendingBagCommand: BagWatchCommand?
+  private var bagWriteAccepted = false
   let trace = CompanionTrace()
   private(set) var foreground = false
   private(set) var benchPaused = false
@@ -30,12 +38,14 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
   private var pollTimer: Timer?
   private var receiptCheck: DispatchWorkItem?
   private var location: CLLocationManager?
+  private var requestedLocation = false
   private var placeTarget: UUID?
   private var linkedSince: Date?
   private var radio: CompanionTransport!
   private let defaults = UserDefaults.standard
   private let notifications = UNUserNotificationCenter.current()
   private var alertPreferenceVersion = 0
+  private static let readFailureMessage = "Could not read the pet. Tap Refresh to try again."
 
   var simulated: Bool {
     #if targetEnvironment(simulator)
@@ -109,6 +119,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
 
   func forget() {
     guard !trace.recording else { return }
+    clearBagNotification()
     cancelAlert()
     radio.stop()
     resetLink()
@@ -195,12 +206,18 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
   }
 
   func servicesLost() {
+    bagUnavailable(nil)
     profile = nil
+    canFind = false
+    readings = CareReadings()
+    careSubscriptionLost()
+  }
+
+  func careSubscriptionLost() {
     receiptCheck?.cancel()
     waitingForMeal = false
     awaitingRead = false
-    reading = nil
-    canFind = false
+    readings.invalidate()
     careAvailable = false
     restartPolling()
   }
@@ -236,6 +253,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
         DispatchQueue.main.async { self.notificationPermission = settings.authorizationStatus }
       }
       refresh(reason: "foreground")
+      if bag?.phase != .off { radio.readBagWatch() }
       capturePlace()
     }
   }
@@ -271,8 +289,8 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
 
   func readFailed(_ source: CareDelivery = .read) {
     if source == .read { awaitingRead = false }
-    reading = nil
-    report("Could not read the pet. Tap Refresh to try again.")
+    readings.invalidate()
+    report(Self.readFailureMessage)
     trace.note("careValueFailed", ["source": source.rawValue])
   }
 
@@ -283,11 +301,11 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
       readFailed(source)
       return
     }
-    if let previous = reading, !value.follows(previous) {
+    guard readings.receive(value) else {
       trace.note("staleCareValue", ["revision": value.revision, "source": source.rawValue])
       return
     }
-    reading = value
+    if message == Self.readFailureMessage { message = nil }
     trace.note(
       "careValue",
       [
@@ -379,6 +397,166 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     }
   }
 
+  func bagUnavailable(_ reason: String?, retryable: Bool = false) {
+    bagPermissionRequest = nil
+    pendingBagCommand = nil
+    bagWriteAccepted = false
+    bagBusy = false
+    bag = nil
+    bagMessage = reason
+    canRetryBag = retryable
+  }
+
+  func startBagWatch(quietSeconds: UInt8) {
+    guard linked, let phase = bag?.phase, phase == .off || phase == .moved,
+      !bagBusy, (1...60).contains(quietSeconds)
+    else { return }
+    let request = UUID()
+    bagPermissionRequest = request
+    bagBusy = true
+    bagMessage = nil
+    notifications.requestAuthorization(options: [.alert, .sound]) { granted, error in
+      DispatchQueue.main.async {
+        guard self.bagPermissionRequest == request, self.linked else { return }
+        self.bagPermissionRequest = nil
+        guard granted else {
+          self.bagBusy = false
+          self.notificationPermission = error == nil ? .denied : .notDetermined
+          self.bagMessage = error?.localizedDescription
+          return
+        }
+        self.notificationPermission = .authorized
+        var session: UInt32
+        repeat {
+          session = UInt32.random(in: 1...UInt32.max)
+        } while session == self.bag?.session || session == self.tag?.alertedBagSession
+        self.sendBagCommand(BagWatchCommand(session: session, quietSeconds: quietSeconds))
+      }
+    }
+  }
+
+  func stopBagWatch() {
+    guard linked, !bagBusy, let bag, bag.phase != .off else { return }
+    sendBagCommand(BagWatchCommand(session: bag.session, quietSeconds: 0))
+  }
+
+  private func sendBagCommand(_ command: BagWatchCommand) {
+    bagBusy = true
+    bagMessage = nil
+    pendingBagCommand = command
+    bagWriteAccepted = false
+    if command.quietSeconds > 0 {
+      tag?.bagSession = command.session
+      saveTag()
+    }
+    trace.note(
+      command.quietSeconds == 0 ? "bagStopRequested" : "bagStartRequested",
+      ["quiet_s": Int(command.quietSeconds)])
+    radio.writeBagWatch(command)
+  }
+
+  func bagWriteAcknowledged(_ error: Error?) {
+    guard linked, pendingBagCommand != nil else { return }
+    if error != nil {
+      pendingBagCommand = nil
+      bagBusy = false
+      bagWriteAccepted = false
+      // A failed response can follow an applied write. Reconcile from the tag.
+      bag = nil
+      bagMessage = "Could not confirm the change. Check the keychain status before trying again."
+    } else {
+      bagWriteAccepted = true
+    }
+    radio.readBagWatch()
+  }
+
+  func receivedBag(_ data: Data) {
+    guard linked else { return }
+    guard let value = BagWatchReading(Array(data)) else {
+      bagUnavailable("This bag watch firmware version is unsupported.")
+      return
+    }
+    if let pending = pendingBagCommand {
+      let matches =
+        pending.quietSeconds == 0 ? value.phase == .off : value.session == pending.session
+      guard matches else { return }
+      if bagWriteAccepted {
+        bagBusy = false
+        pendingBagCommand = nil
+        if pending.quietSeconds == 0 { clearBagNotification() }
+      }
+    } else if let bag, value.phase != .off, value.session != tag?.bagSession,
+      value.session != bag.session
+    {
+      return  // A notification for a session that has already ended.
+    }
+    if value.session == bag?.session, let previous = bag?.phase,
+      value.phase.rawValue < previous.rawValue
+    {
+      return
+    }
+    if value != bag {
+      trace.note(
+        "bagState", ["phase": Int(value.phase.rawValue), "quiet_s": Int(value.quietSeconds)])
+    }
+    if bag == nil { bagMessage = nil }
+    canRetryBag = false
+    bag = value
+    if value.phase == .off, tag?.bagSession != nil {
+      tag?.bagSession = nil
+      saveTag()
+    }
+    if tag?.monitors(value) == true, let previous = tag?.alertedBagSession,
+      previous != value.session
+    {
+      clearBagNotification()
+    }
+    if tag?.claimBagAlert(value) == true {
+      saveTag()
+      notifyBagMoved(session: value.session)
+    }
+  }
+
+  private func bagNotificationID(_ session: UInt32) -> String? {
+    tag.map { "pocketpet.bag.\($0.id.uuidString).\(session)" }
+  }
+
+  private func clearBagNotification() {
+    guard let session = tag?.alertedBagSession, let id = bagNotificationID(session) else { return }
+    notifications.removePendingNotificationRequests(withIdentifiers: [id])
+    notifications.removeDeliveredNotifications(withIdentifiers: [id])
+    tag?.alertedBagSession = nil
+    saveTag()
+  }
+
+  private func notifyBagMoved(session: UInt32) {
+    guard let id = bagNotificationID(session) else { return }
+    let content = UNMutableNotificationContent()
+    content.title = "Your bag moved"
+    content.body = "PocketPet detected movement after your bag was resting."
+    content.sound = .default
+    trace.note("bagAlertRequested")
+    notifications.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) {
+      error in
+      DispatchQueue.main.async {
+        guard let current = self.tag?.alertedBagSession, self.bagNotificationID(current) == id
+        else {
+          self.notifications.removePendingNotificationRequests(withIdentifiers: [id])
+          self.notifications.removeDeliveredNotifications(withIdentifiers: [id])
+          return
+        }
+        if let error {
+          self.tag?.alertedBagSession = nil
+          self.saveTag()
+          self.bagMessage = "Could not post the movement alert: " + error.localizedDescription
+          self.trace.note("bagAlertFailed")
+        } else {
+          self.trace.note("bagAlertAccepted")
+        }
+      }
+    }
+  }
+
   private func scheduleAlert() {
     guard alerts, let tag, tag.notificationID == nil,
       let deadline = tag.alertDeadline(graceSeconds: tuning.graceSeconds)
@@ -398,6 +576,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
       DispatchQueue.main.async {
         guard self.tag?.notificationID == id else {
           self.notifications.removePendingNotificationRequests(withIdentifiers: [id])
+          self.notifications.removeDeliveredNotifications(withIdentifiers: [id])
           return
         }
         if let error {
@@ -426,8 +605,12 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
   ) {
     DispatchQueue.main.async {
       let active = notification.request.identifier == self.tag?.notificationID && self.alerts
+      let bagAlert =
+        self.tag?.alertedBagSession.flatMap { self.bagNotificationID($0) }
+        == notification.request.identifier
       if active { self.trace.note("alertWillPresentForeground") }
-      completion(active ? [.banner, .sound, .list] : [])
+      if bagAlert { self.trace.note("bagAlertWillPresentForeground") }
+      completion(active || bagAlert ? [.banner, .sound, .list] : [])
     }
   }
 
@@ -446,10 +629,16 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
   }
 
   private func capturePlace() {
-    guard places, linked, foreground, !simulated, location == nil else { return }
+    guard places, linked, foreground, !simulated else { return }
+    if let location {
+      // The permission sheet can resolve while the scene is inactive.
+      updateLocationRequest(location)
+      return
+    }
     placeTarget = tag?.id
     let manager = CLLocationManager()
     location = manager
+    requestedLocation = false
     manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
     manager.delegate = self
     // Assigning the delegate delivers the initial authorization state.
@@ -457,10 +646,17 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
 
   func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
     guard manager === location else { return }
+    updateLocationRequest(manager)
+  }
+
+  private func updateLocationRequest(_ manager: CLLocationManager) {
+    guard foreground, linked else { return }
     switch manager.authorizationStatus {
     case .notDetermined: manager.requestWhenInUseAuthorization()
     case .authorizedAlways, .authorizedWhenInUse:
-      if foreground && linked { manager.requestLocation() }
+      guard !requestedLocation else { return }
+      requestedLocation = true
+      manager.requestLocation()
     default:
       report("Last place needs location access in iPhone Settings.")
       location = nil
@@ -497,6 +693,9 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     }
     func simulateMotion(x: Int16) {
       if linked { (radio as? SimulatedKeychain)?.motion(x: x) }
+    }
+    func simulateBagLift() {
+      if linked { (radio as? SimulatedKeychain)?.liftBag() }
     }
   #endif
 }

@@ -60,6 +60,24 @@ struct CareReading: Equatable, Codable {
   }
 }
 
+/// Read requests and notifications can finish out of order on the same link.
+struct CareReadings {
+  private var latest: CareReading?
+  private(set) var current: CareReading?
+
+  mutating func receive(_ value: CareReading) -> Bool {
+    if let latest, !value.follows(latest) { return false }
+    latest = value
+    current = value
+    return true
+  }
+
+  mutating func invalidate() {
+    // Hide the controls after an error, retaining the revision until rediscovery.
+    current = nil
+  }
+}
+
 struct CompanionTuning: Codable, Equatable {
   static let pollChoices = [0, 1, 5, 15, 30, 60, 300]
   static let graceChoices = [5, 15, 30, 60, 120, 300]
@@ -100,6 +118,39 @@ struct LastPlace: Codable {
   let measured: Date
 }
 
+enum BagWatchPhase: UInt8 { case off, settling, watching, moved }
+
+struct BagWatchCommand {
+  let session: UInt32
+  let quietSeconds: UInt8
+
+  var data: Data {
+    Data([1, quietSeconds] + (0..<4).map { UInt8(truncatingIfNeeded: session >> (8 * $0)) })
+  }
+}
+
+struct BagWatchReading: Equatable {
+  let phase: BagWatchPhase
+  let session: UInt32
+  let quietSeconds: UInt8
+
+  init?(_ bytes: [UInt8]) {
+    guard bytes.count == 7, bytes[0] == 1, let phase = BagWatchPhase(rawValue: bytes[1]) else {
+      return nil
+    }
+    let session = bytes[3...6].enumerated().reduce(UInt32(0)) {
+      $0 | UInt32($1.element) << (8 * $1.offset)
+    }
+    guard
+      phase == .off
+        ? (session == 0 && bytes[2] == 0) : (session != 0 && (1...60).contains(bytes[2]))
+    else { return nil }
+    self.phase = phase
+    self.session = session
+    quietSeconds = bytes[2]
+  }
+}
+
 struct RememberedKeychain: Codable {
   let id: UUID
   var lastSeen: Date?
@@ -108,6 +159,20 @@ struct RememberedKeychain: Codable {
   var pendingMeal: UInt32?
   var place: LastPlace?
   var notificationID: String?
+  var bagSession: UInt32?
+  var alertedBagSession: UInt32?
+
+  func monitors(_ reading: BagWatchReading) -> Bool {
+    linked && reading.phase != .off && reading.session == bagSession
+  }
+
+  mutating func claimBagAlert(_ reading: BagWatchReading) -> Bool {
+    guard monitors(reading), reading.phase == .moved,
+      alertedBagSession != reading.session
+    else { return false }
+    alertedBagSession = reading.session
+    return true
+  }
 
   mutating func connected(at date: Date) {
     linked = true
@@ -118,6 +183,7 @@ struct RememberedKeychain: Codable {
   /// Only a previously established link starts a loss episode. Failed retries
   /// never extend the grace period or create a second notification.
   mutating func disconnected(at date: Date) -> Bool {
+    bagSession = nil
     guard linked else { return false }
     linked = false
     lastSeen = date
@@ -126,6 +192,7 @@ struct RememberedKeychain: Codable {
   }
 
   mutating func unavailable() {
+    bagSession = nil
     linked = false
     loss = nil
   }

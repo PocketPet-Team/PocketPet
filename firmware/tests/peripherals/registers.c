@@ -52,6 +52,13 @@ static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int 
 }
 
 void fixture_motion_event(void) { sensor_regs[BMA400_REG_INT_STAT0] = BMA400_ASSERTED_GEN1_INT; }
+bool fixture_motion_latched(void) { return sensor_regs[BMA400_REG_INT_STAT0] != 0; }
+void fixture_tilt(int16_t x)
+{
+    sensor_regs[BMA400_REG_ACCEL_DATA] = (uint8_t)x;
+    sensor_regs[BMA400_REG_ACCEL_DATA + 1] = ((uint16_t)x >> 8) & 0x0f;
+    fixture_motion_event();
+}
 unsigned fixture_samples(void) { return samples; }
 bool fixture_sensor_active(void)
 {

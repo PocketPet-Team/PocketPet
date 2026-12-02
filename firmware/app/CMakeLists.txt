@@ -1,12 +1,16 @@
 cmake_minimum_required(VERSION 3.20.0)
 
-find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
-project(pocketpet_app LANGUAGES C)
+# The Inky QEMU replay imports this directory to exercise the same application.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
+    project(pocketpet_app LANGUAGES C)
+endif()
 
 # The portable cores are shared with the host replays in ../host.
 set(POCKETPET_CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 
-target_include_directories(app PRIVATE ${POCKETPET_CORE_DIR} ${POCKETPET_CORE_DIR}/wire/include)
+target_include_directories(app PRIVATE ${POCKETPET_CORE_DIR} ${POCKETPET_CORE_DIR}/wire/include
+                                     ${POCKETPET_CORE_DIR}/care/include)
 target_sources(app PRIVATE
     ${POCKETPET_CORE_DIR}/tag.c
     ${POCKETPET_CORE_DIR}/tag_queue.c
@@ -19,8 +23,27 @@ target_sources(app PRIVATE
     ${POCKETPET_CORE_DIR}/sync_policy.c
 )
 target_sources_ifdef(CONFIG_POCKETPET_PPK2_MARKERS app PRIVATE src/markers.c)
+if(CONFIG_POCKETPET_COMPANION)
+    target_sources(app PRIVATE src/companion.c ${POCKETPET_CORE_DIR}/care/pet_care.c)
+    if(CONFIG_POCKETPET_BAG_WATCH)
+        set(first_gap_ms ${CONFIG_POCKETPET_BAG_MIN_GAP_MS})
+        if(CONFIG_POCKETPET_MOTION_POLL)
+            # The first qualifying pair must be a whole number of polls apart.
+            set(period_ms ${CONFIG_POCKETPET_MOTION_POLL_MS})
+            math(EXPR first_gap_ms "((${first_gap_ms} + ${period_ms} - 1) / ${period_ms}) * ${period_ms}")
+        endif()
+        if(first_gap_ms LESS_EQUAL CONFIG_POCKETPET_BAG_WINDOW_MS)
+            target_compile_definitions(app PRIVATE POCKETPET_HAS_BAG_SERVICE)
+            target_sources(app PRIVATE src/bag_service.c ${POCKETPET_CORE_DIR}/care/bag_watch.c)
+        endif()
+    endif()
+endif()
 
 target_sources_ifdef(CONFIG_POCKETPET_PANEL app PRIVATE src/panel.c ${POCKETPET_CORE_DIR}/display_policy.c)
+if(CONFIG_POCKETPET_INKY)
+    target_include_directories(app PRIVATE ../assets/black-cat)
+    target_sources(app PRIVATE src/inky_view.c ../assets/black-cat/inky.c)
+endif()
 target_sources_ifdef(CONFIG_POCKETPET_MOTOR app PRIVATE src/motor.c)
 if(CONFIG_POCKETPET_MOTION)
     if(NOT EXISTS "${BMA400_API_DIR}/bma400.c")

@@ -23,6 +23,7 @@
 		EB0000000000000000000005 /* CompanionScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC0000000000000000000005 /* CompanionScreen.swift */; };
 		EB0000000000000000000006 /* SimulatedKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC0000000000000000000006 /* SimulatedKeychain.swift */; };
 		EB0000000000000000000007 /* pet_care.c in Sources */ = {isa = PBXBuildFile; fileRef = EC0000000000000000000007 /* pet_care.c */; };
+		EB000000000000000000000B /* bag_watch.c in Sources */ = {isa = PBXBuildFile; fileRef = EC000000000000000000000B /* bag_watch.c */; };
 		EB0000000000000000000008 /* pet_state.c in Sources */ = {isa = PBXBuildFile; fileRef = EC0000000000000000000008 /* pet_state.c */; };
 /* End PBXBuildFile section */
 
@@ -44,6 +45,7 @@
 		EC0000000000000000000005 /* CompanionScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CompanionScreen.swift"; sourceTree = "<group>"; };
 		EC0000000000000000000006 /* SimulatedKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SimulatedKeychain.swift"; sourceTree = "<group>"; };
 		EC0000000000000000000007 /* pet_care.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../firmware/core/care/pet_care.c"; sourceTree = "<group>"; };
+		EC000000000000000000000B /* bag_watch.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../firmware/core/care/bag_watch.c"; sourceTree = "<group>"; };
 		EC0000000000000000000008 /* pet_state.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../firmware/core/pet_state.c"; sourceTree = "<group>"; };
 		EC0000000000000000000009 /* SimulatorBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "SimulatorBridge.h"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -106,6 +108,7 @@
 				EC0000000000000000000009 /* SimulatorBridge.h */,
 				EC0000000000000000000008 /* pet_state.c */,
 				EC0000000000000000000007 /* pet_care.c */,
+				EC000000000000000000000B /* bag_watch.c */,
 				EC0000000000000000000006 /* SimulatedKeychain.swift */,
 				EC0000000000000000000005 /* CompanionScreen.swift */,
 				EC0000000000000000000004 /* CompanionTrace.swift */,
@@ -195,6 +198,7 @@
 				0FE2434D539CBEEE920CEF33 /* TrialApp.swift in Sources */,
 				EB0000000000000000000008 /* pet_state.c in Sources */,
 				EB0000000000000000000007 /* pet_care.c in Sources */,
+				EB000000000000000000000B /* bag_watch.c in Sources */,
 				EB0000000000000000000006 /* SimulatedKeychain.swift in Sources */,
 				EB0000000000000000000005 /* CompanionScreen.swift in Sources */,
 				EB0000000000000000000004 /* CompanionTrace.swift in Sources */,
@@ -276,7 +280,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = TrialApp/Info.plist;
 				"SWIFT_OBJC_BRIDGING_HEADER[sdk=iphonesimulator*]" = TrialApp/SimulatorBridge.h;
-				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = "pet_care.c pet_state.c";
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = "pet_care.c pet_state.c bag_watch.c";
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../firmware/core/care/include";
 				INFOPLIST_KEY_CFBundleDisplayName = PocketPet;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -300,7 +304,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = TrialApp/Info.plist;
 				"SWIFT_OBJC_BRIDGING_HEADER[sdk=iphonesimulator*]" = TrialApp/SimulatorBridge.h;
-				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = "pet_care.c pet_state.c";
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = "pet_care.c pet_state.c bag_watch.c";
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../firmware/core/care/include";
 				INFOPLIST_KEY_CFBundleDisplayName = PocketPet;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

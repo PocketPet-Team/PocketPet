@@ -1,0 +1,18 @@
+&bench_gpio { ngpios = <3>; };
+/ {
+    aliases {
+        sw0 = &tap;
+        pocketpet-battery-warning = &warning;
+        pocketpet-panel = &lcd;
+    };
+    fixture-inputs {
+        compatible = "gpio-keys";
+        tap: tap { gpios = <&bench_gpio 1 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>; };
+        warning: warning { gpios = <&bench_gpio 2 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>; };
+    };
+    lcd: lcd {
+        compatible = "pocketpet,recording-display";
+        width = <144>;
+        height = <168>;
+    };
+};

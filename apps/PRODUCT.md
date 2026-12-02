@@ -2,11 +2,11 @@
 
 ## Platform
 
-iOS. The SwiftUI application supports iPhone on iOS 16 and later.
+ios
 
 ## Users and purpose
 
-People who carry the keychain check on their pet, feed it and find nearby keys. Researchers use the same app to observe the companion, run controlled trials and export timestamped evidence.
+The SwiftUI app supports iPhone on iOS 16 and later. People who carry the keychain check on their pet, feed it and find nearby keys. Researchers use the same app to observe the companion, run controlled trials and export timestamped evidence.
 
 ## Product constraints
 

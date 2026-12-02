@@ -28,7 +28,13 @@ static void remove_at(struct tag_queue *queue, size_t index)
 
 bool tag_queue_push(struct tag_queue *queue, enum tag_event event)
 {
-    if (queue->count >= TAG_QUEUE_NORMAL_LIMIT) {
+    /* A displayed press must always get its matching tap or hold, even if
+     * Bluetooth and timers fill the queue between the two physical edges. */
+    bool release = queue->button_release_reserved && (event == TAG_BUTTON || event == TAG_LOCAL_MEAL);
+    if (event == TAG_TOUCH_DOWN && queue->button_release_reserved) {
+        return false;
+    }
+    if (queue->count >= TAG_QUEUE_NORMAL_LIMIT && !release) {
         const int transition = link_transition(event);
         if (transition < 0) {
             return false;
@@ -45,6 +51,8 @@ bool tag_queue_push(struct tag_queue *queue, enum tag_event event)
             }
         }
     }
+    if (release) { queue->button_release_reserved = false; }
+    if (event == TAG_TOUCH_DOWN) { queue->button_release_reserved = true; }
     queue->events[queue->count++] = event;
     return true;
 }

@@ -10,15 +10,15 @@ strict=-DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
 
 run_qemu() {
     local image=$1 transcript=$2
-    python3 - "$image" "$transcript" <<'PY'
+    python3 - "$image" "$transcript" "${3:-lm3s6965evb}" "${4:-5}" <<'PY'
 import subprocess
 import sys
 from pathlib import Path
 
-cmd = ["qemu-system-arm", "-machine", "lm3s6965evb", "-nographic", "-icount",
+cmd = ["qemu-system-arm", "-machine", sys.argv[3], "-nographic", "-icount",
        "shift=0,align=off,sleep=off", "-kernel", sys.argv[1]]
 try:
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5)
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=int(sys.argv[4]))
     output = result.stdout
 except subprocess.TimeoutExpired as timeout:
     # A completed Zephyr application remains in its idle thread.
@@ -27,6 +27,13 @@ Path(sys.argv[2]).write_bytes(output)
 print(output.decode(errors="replace"))
 PY
 }
+
+out="$BENCH_BUILD_DIR/inky-replay"
+"${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \
+    "-DBMA400_API_DIR=$BMA400_API_DIR" "$strict"
+run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 20
+grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/replay.log"
+grep -q "PASS: all 16 Inky clips" "$out/replay.log"
 
 for poll in n y; do
     profile=immediate

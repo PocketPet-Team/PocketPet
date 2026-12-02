@@ -6,11 +6,12 @@
 
 enum { TAG_QUEUE_NORMAL_LIMIT = 16 };
 
-/* Admission reserves one entry for each link transition class when the
- * normal FIFO fills. The adapter serializes push and pop, including in ISRs. */
+/* Reserve one entry per link transition class and one release for an admitted
+ * physical press. The adapter serializes push and pop, including in ISRs. */
 struct tag_queue {
-    enum tag_event events[TAG_QUEUE_NORMAL_LIMIT + 4];
+    enum tag_event events[TAG_QUEUE_NORMAL_LIMIT + 4 + 1];
     size_t count;
+    bool button_release_reserved;
 };
 
 bool tag_queue_push(struct tag_queue *queue, enum tag_event event);
