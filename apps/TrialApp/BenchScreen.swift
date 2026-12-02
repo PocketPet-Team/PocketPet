@@ -2,6 +2,7 @@ import SwiftUI
 
 struct BenchScreen: View {
   @StateObject private var bench = BenchCentral()
+  @EnvironmentObject private var companion: CompanionModel
   @Environment(\.scenePhase) private var scenePhase
   @State private var distance = 1
   @State private var placement = "Line of sight"
@@ -11,9 +12,16 @@ struct BenchScreen: View {
       Section("Session") {
         LabeledContent("Bluetooth", value: bench.status)
         if bench.active {
-          Button("End session") { bench.stop() }
+          Button("End session") { endSession() }
         } else {
-          Button("Start scanning") { bench.begin(scene: String(describing: scenePhase)) }
+          Button("Start scanning") {
+            guard !companion.trace.recording else { return }
+            companion.pauseForBench()
+            bench.begin(scene: String(describing: scenePhase))
+            if !bench.active { companion.resumeAfterBench() }
+          }
+          .disabled(companion.trace.recording)
+          if companion.tag != nil { Text("A live bench session pauses companion monitoring.") }
           if let file = bench.file { ShareLink("Export phone log", item: file) }
         }
         if let error = bench.logError { Text("Recording error: \(error)") }
@@ -54,6 +62,11 @@ struct BenchScreen: View {
     .onChange(of: scenePhase) { phase in
       if bench.active { bench.note("scenePhase", details: ["value": String(describing: phase)]) }
     }
-    .onDisappear { bench.stop() }
+    .onDisappear { endSession() }
+  }
+
+  private func endSession() {
+    bench.stop()
+    companion.resumeAfterBench()
   }
 }

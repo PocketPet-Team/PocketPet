@@ -2,7 +2,6 @@
 
 enum {
     MAX_MOOD = 100,
-    MOOD_DECAY_PERIOD_MS = 5 * 60 * 1000,
     BUTTON_MOOD_GAIN = 4,
 };
 
@@ -54,9 +53,9 @@ bool pet_step(struct pet_state *state, enum pet_event event, uint64_t now_ms,
     }
 
     const uint64_t elapsed_periods =
-        (now_ms - state->last_decay_ms) / MOOD_DECAY_PERIOD_MS;
+        (now_ms - state->last_decay_ms) / PET_MOOD_DECAY_MS;
     // Keep the partial period so frequent events cannot delay decay.
-    state->last_decay_ms += elapsed_periods * MOOD_DECAY_PERIOD_MS;
+    state->last_decay_ms += elapsed_periods * PET_MOOD_DECAY_MS;
     const unsigned int decayed_mood =
         elapsed_periods >= state->mood ? 0 : state->mood - (unsigned int)elapsed_periods;
     const unsigned int new_mood = decayed_mood + mood_gain;

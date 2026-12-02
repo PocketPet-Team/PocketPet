@@ -1,0 +1,156 @@
+import Foundation
+
+enum MealResult: UInt8, Codable { case none, ate, full }
+enum KeychainPower: UInt8, Codable { case unavailable, normal, low }
+
+enum PetPhase: UInt8, Codable, CaseIterable {
+  case content, hungry, asleep, attentive, petted, eating, full, exploring, playing
+
+  var title: String {
+    switch self {
+    case .content: return "Content"
+    case .hungry: return "Feeling hungry"
+    case .asleep: return "Napping"
+    case .attentive: return "Looking up"
+    case .petted: return "Enjoying a pat"
+    case .eating: return "Eating a bite"
+    case .full: return "Already full"
+    case .exploring: return "Looking around"
+    case .playing: return "Playing"
+    }
+  }
+}
+
+struct CareReading: Equatable, Codable {
+  let mood: UInt8
+  let fullness: UInt8
+  let result: MealResult
+  let sequence: UInt32
+  let phase: PetPhase
+  let revision: UInt32
+  let power: KeychainPower
+
+  var nextMeal: UInt32 { sequence == .max ? 1 : sequence + 1 }
+
+  init(bytes: [UInt8]) throws {
+    guard bytes.count == 14 else { throw PacketError.length }
+    guard bytes[0] == 1 else { throw PacketError.version }
+    guard bytes[1] <= 100, bytes[2] <= 100, let result = MealResult(rawValue: bytes[3]),
+      let phase = PetPhase(rawValue: bytes[8]), let power = KeychainPower(rawValue: bytes[13])
+    else {
+      throw PacketError.value
+    }
+    mood = bytes[1]
+    fullness = bytes[2]
+    self.result = result
+    self.phase = phase
+    self.power = power
+    sequence = bytes[4..<8].enumerated().reduce(0) { $0 | UInt32($1.element) << (8 * $1.offset) }
+    revision = bytes[9..<13].enumerated().reduce(0) { $0 | UInt32($1.element) << (8 * $1.offset) }
+    guard (sequence == 0) == (result == .none) else { throw PacketError.value }
+  }
+
+  func follows(_ previous: CareReading) -> Bool {
+    let distance = revision &- previous.revision
+    return distance == 0 ? self == previous : distance <= UInt32(Int32.max)
+  }
+
+  static func feed(_ sequence: UInt32) -> Data {
+    Data([1] + (0..<4).map { UInt8(truncatingIfNeeded: sequence >> (8 * $0)) })
+  }
+}
+
+struct CompanionTuning: Codable, Equatable {
+  static let pollChoices = [0, 1, 5, 15, 30, 60, 300]
+  static let graceChoices = [5, 15, 30, 60, 120, 300]
+  var pollSeconds = 0
+  var graceSeconds = 30
+  var valid: Bool { (0...3600).contains(pollSeconds) && (1...3600).contains(graceSeconds) }
+
+  func shouldPoll(foreground: Bool, ready: Bool) -> Bool {
+    foreground && ready && pollSeconds > 0
+  }
+}
+
+struct FirmwareProfile {
+  let motion: String
+  let values: [String: Int]
+
+  init(_ bytes: [UInt8]) throws {
+    guard bytes.count == 30 else { throw PacketError.length }
+    guard bytes[0] == 1 else { throw PacketError.version }
+    let modes = ["Disabled", "Interrupt", "Polling"]
+    guard modes.indices.contains(Int(bytes[1])) else { throw PacketError.value }
+    motion = modes[Int(bytes[1])]
+    func u16(_ i: Int) -> Int { Int(bytes[i]) | Int(bytes[i + 1]) << 8 }
+    func u32(_ i: Int) -> Int { u16(i) | u16(i + 2) << 16 }
+    values = [
+      "motion_mode": Int(bytes[1]), "portion": Int(bytes[2]), "hungry_at": Int(bytes[3]),
+      "digestion_s": u32(4), "nap_s": u32(8), "sensor_poll_ms": u32(12),
+      "hold_ms": u16(16), "reaction_ms": u16(18), "tilt_counts": u16(20),
+      "tilt_window_ms": u16(22), "motion_cooldown_ms": u16(24), "gen1_threshold": Int(bytes[26]),
+      "gen1_duration": u16(27), "peripheral_flags": Int(bytes[29]),
+    ]
+  }
+}
+
+struct LastPlace: Codable {
+  let latitude: Double
+  let longitude: Double
+  let measured: Date
+}
+
+struct RememberedKeychain: Codable {
+  let id: UUID
+  var lastSeen: Date?
+  var loss: Date?
+  var linked = false
+  var pendingMeal: UInt32?
+  var place: LastPlace?
+  var notificationID: String?
+
+  mutating func connected(at date: Date) {
+    linked = true
+    lastSeen = date
+    loss = nil
+  }
+
+  /// Only a previously established link starts a loss episode. Failed retries
+  /// never extend the grace period or create a second notification.
+  mutating func disconnected(at date: Date) -> Bool {
+    guard linked else { return false }
+    linked = false
+    lastSeen = date
+    loss = date
+    return true
+  }
+
+  mutating func unavailable() {
+    linked = false
+    loss = nil
+  }
+
+  func alertDeadline(graceSeconds: Int) -> Date? {
+    loss?.addingTimeInterval(TimeInterval(graceSeconds))
+  }
+
+  enum MealReceipt { case none, confirmed, retry, changed }
+
+  mutating func beginMeal(liveReading: CareReading?) -> UInt32? {
+    guard linked, let liveReading else { return nil }
+    let sequence = pendingMeal ?? liveReading.nextMeal
+    pendingMeal = sequence
+    return sequence
+  }
+
+  mutating func reconcile(_ reading: CareReading) -> MealReceipt {
+    guard let pendingMeal else { return .none }
+    if reading.sequence == pendingMeal {
+      self.pendingMeal = nil
+      return .confirmed
+    }
+    if reading.nextMeal == pendingMeal { return .retry }
+    self.pendingMeal = nil
+    return .changed
+  }
+}

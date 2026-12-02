@@ -6,11 +6,11 @@ import Foundation
 /// selected peripheral is eligible for reconnect during this session.
 final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate
 {
-  private static let service = CBUUID(string: "D0F80001-B8BF-4FA6-A92B-FAD4AB69A07D")
-  private static let state = CBUUID(string: "D0F80002-B8BF-4FA6-A92B-FAD4AB69A07D")
-  private static let find = CBUUID(string: "D0F80003-B8BF-4FA6-A92B-FAD4AB69A07D")
-  private static let rq2 = CBUUID(string: "D0F80004-B8BF-4FA6-A92B-FAD4AB69A07D")
-  private static let rq2Clock = CBUUID(string: "D0F80005-B8BF-4FA6-A92B-FAD4AB69A07D")
+  private static let service = PetUUID.service
+  private static let state = PetUUID.state
+  private static let find = PetUUID.find
+  private static let rq2 = PetUUID.rq2
+  private static let rq2Clock = PetUUID.rq2Clock
 
   struct Candidate: Identifiable {
     let peripheral: CBPeripheral

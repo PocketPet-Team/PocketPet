@@ -6,6 +6,8 @@ on:
       - Package.swift
       - apps/**
       - firmware/core/wire/**
+      - firmware/core/care/**
+      - firmware/core/pet_state.*
       - firmware/app/ppk2-markers.json
       - experiments/analysis/**
       - .github/workflows/offline-trials.yml
@@ -15,6 +17,8 @@ on:
       - Package.swift
       - apps/**
       - firmware/core/wire/**
+      - firmware/core/care/**
+      - firmware/core/pet_state.*
       - firmware/app/ppk2-markers.json
       - experiments/analysis/**
       - .github/workflows/offline-trials.yml
