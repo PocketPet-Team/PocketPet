@@ -17,7 +17,11 @@
 BUILD_ASSERT(IS_ENABLED(CONFIG_POCKETPET_INKY));
 extern int boot_tag(void);
 extern void fixture_tilt(int16_t x);
+extern void fixture_motion_event(void);
+extern unsigned fixture_samples(void);
 extern bool fixture_playing(void);
+extern void fixture_reject_motor_stop(bool reject);
+extern void fixture_reject_motion_status(bool reject);
 extern const struct bt_gatt_service_static care_service, pet_service;
 static const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 static const struct gpio_dt_spec wake = GPIO_DT_SPEC_GET(DT_ALIAS(pocketpet_wake), gpios);
@@ -68,15 +72,27 @@ static const struct bt_gatt_attr *bag_attr;
 static bool bag_subscribed;
 static uint8_t bag_notification[BAG_STATUS_BYTES];
 static unsigned bag_notifications;
+static const struct bt_gatt_attr *routine_attr;
+static unsigned routine_attempts;
+static K_SEM_DEFINE(state_submitted, 0, 1);
 
 bool __wrap_bt_gatt_is_subscribed(struct bt_conn *conn, const struct bt_gatt_attr *attr,
                                   uint16_t ccc)
 {
-    return conn == link && attr == bag_attr && ccc == BT_GATT_CCC_NOTIFY && bag_subscribed;
+    return conn == link && ccc == BT_GATT_CCC_NOTIFY &&
+           (attr == routine_attr || (attr == bag_attr && bag_subscribed));
 }
 
 int __wrap_bt_gatt_notify_cb(struct bt_conn *conn, struct bt_gatt_notify_params *params)
 {
+    if (params->attr == routine_attr) {
+        if (++routine_attempts == 1) {
+            return -ENOMEM;
+        }
+        params->func(conn, params->user_data);
+        k_sem_give(&state_submitted);
+        return 0;
+    }
     zassert_true(conn == link && params->attr == bag_attr && bag_subscribed);
     zassert_equal(params->len, sizeof(bag_notification));
     memcpy(bag_notification, params->data, params->len);
@@ -351,8 +367,101 @@ static void connection_during_retry(void)
     zassert_equal(link_marker(), MARKER_STATE_CONNECTED);
 }
 
+static void wait_for_poll(void)
+{
+    unsigned before = fixture_samples();
+    int64_t deadline = k_uptime_get() + 2 * CONFIG_POCKETPET_MOTION_POLL_MS;
+    while (fixture_samples() == before && k_uptime_get() < deadline) {
+        k_msleep(2);
+    }
+    zassert_true(fixture_samples() > before);
+}
+
+ZTEST(inky, test_polled_motor_latch)
+{
+    if (!IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL)) {
+        ztest_test_skip();
+        return;
+    }
+    zassert_ok(boot_tag());
+    tag_callbacks()->connected(link, 0);
+    bag_attr = attribute(&care_service, 11);
+    bag_subscribed = true;
+    uint8_t arm[BAG_COMMAND_BYTES] = {1, 1, 1, 0, 0, 0};
+    zassert_equal(bag_attr->write(link, bag_attr, arm, sizeof(arm), 0, 0), sizeof(arm));
+    k_msleep(1100);
+    wait_for_poll();
+    zassert_equal(find(1), 1);
+    k_msleep(20);
+    zassert_true(fixture_playing());
+    fixture_motion_event(); /* Latched during Find, no physical pickup. */
+    wait_for_poll();
+    zassert_false(fixture_playing());
+    uint8_t care[CARE_BYTES];
+    const struct bt_gatt_attr *snapshot = attribute(&care_service, 10);
+    zassert_equal(snapshot->read(link, snapshot, care, sizeof(care), 0), sizeof(care));
+    zassert_not_equal(care[8], CARE_EXPLORING);
+    fixture_motion_event();
+    wait_for_poll();
+    uint8_t status[BAG_STATUS_BYTES];
+    zassert_equal(bag_attr->read(link, bag_attr, status, sizeof(status), 0), sizeof(status));
+    zassert_equal(status[1], BAG_WATCHING, "one real bump cannot confirm movement");
+    fixture_motion_event();
+    wait_for_poll();
+    zassert_equal(bag_attr->read(link, bag_attr, status, sizeof(status), 0), sizeof(status));
+    zassert_equal(status[1], BAG_MOVED, "ordinary motion must resume after Find");
+
+    arm[2] = 2;
+    zassert_equal(bag_attr->write(link, bag_attr, arm, sizeof(arm), 0, 0), sizeof(arm));
+    k_msleep(1100);
+    fixture_reject_motor_stop(true);
+    zassert_equal(find(1), 1);
+    k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS + 100);
+    for (int i = 0; i < 2; ++i) {
+        zassert_true(fixture_playing());
+        fixture_motion_event();
+        wait_for_poll();
+    }
+    zassert_equal(bag_attr->read(link, bag_attr, status, sizeof(status), 0), sizeof(status));
+    zassert_equal(status[1], BAG_WATCHING, "failed stop must keep vibration masked");
+    fixture_reject_motor_stop(false);
+    k_msleep(1100);
+    zassert_false(fixture_playing(), "stop must retry without a new Find");
+    for (int i = 0; i < 2; ++i) {
+        fixture_motion_event();
+        wait_for_poll();
+    }
+    zassert_equal(bag_attr->read(link, bag_attr, status, sizeof(status), 0), sizeof(status));
+    zassert_equal(status[1], BAG_MOVED, "motion must recover after a confirmed stop");
+
+    arm[2] = 3;
+    zassert_equal(bag_attr->write(link, bag_attr, arm, sizeof(arm), 0, 0), sizeof(arm));
+    k_msleep(1100);
+    fixture_reject_motion_status(true);
+    zassert_equal(find(1), 1);
+    k_msleep(20);
+    fixture_motion_event();
+    /* The drain worker is now waiting for its five-second retry. */
+    k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS + 6700);
+    zassert_false(fixture_playing());
+    fixture_reject_motion_status(false);
+    wait_for_poll();
+    fixture_motion_event();
+    wait_for_poll();
+    zassert_equal(bag_attr->read(link, bag_attr, status, sizeof(status), 0), sizeof(status));
+    zassert_equal(status[1], BAG_WATCHING, "the recovered poll drains the old motor latch");
+    fixture_motion_event();
+    wait_for_poll();
+    zassert_equal(bag_attr->read(link, bag_attr, status, sizeof(status), 0), sizeof(status));
+    zassert_equal(status[1], BAG_MOVED, "two fresh bumps count before the next drain retry");
+}
+
 ZTEST(inky, test_tag_inputs_and_pixels)
 {
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL)) {
+        ztest_test_skip();
+        return;
+    }
     zassert_ok(boot_tag());
     expect_clip(INKY_CONTENT);
     zassert_equal(screen[21 * 18 + 2] & BIT(2), 0);
@@ -400,6 +509,14 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     expect_pose(INKY_ATTENTIVE, 0, 100);
     watch_bag();
     connection_during_retry();
+    /* Routine ticks accumulated while unsubscribed. The first submission
+     * fails once. A healthy link must retry before another routine tick. */
+    routine_attr = attribute(&pet_service, 2);
+    const struct bt_gatt_attr *ccc = routine_attr + 1;
+    struct bt_gatt_ccc_managed_user_data *subscription = ccc->user_data;
+    subscription->cfg_changed(ccc, BT_GATT_CCC_NOTIFY);
+    zassert_ok(k_sem_take(&state_submitted, K_MSEC(200)));
+    zassert_equal(routine_attempts, 2);
     printk("PASS: all 16 Inky clips, real workqueue deadlines, retained pixels and I/O recovery\n");
 }
 ZTEST_SUITE(inky, NULL, NULL, NULL, NULL, NULL);

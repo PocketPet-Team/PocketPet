@@ -71,6 +71,9 @@ static struct tag tag;
 static enum adv_phase on_air;
 static struct adv_action pending_adv;
 static unsigned int adv_retry_ms;
+static unsigned int state_retry_ms;
+static unsigned int motor_stop_retry_ms;
+static int64_t find_stop_at_ms;
 
 /* Shared with the Bluetooth RX thread. */
 static struct k_spinlock link_lock;
@@ -208,6 +211,31 @@ static int send_state(void)
     return err;
 }
 
+static void submit_state(uint32_t updates, uint64_t now_ms)
+{
+    int err = send_state();
+    if (!err) {
+        if (state_retry_ms) {
+            (void)k_work_cancel_delayable(&hold_timer);
+        }
+        state_retry_ms = 0;
+        return;
+    }
+
+    /* Dispatch tentatively flushed this batch. Keep its snapshot due so a
+     * Find, a restored subscription or the retry timer can submit it again. */
+    tag.pet.routine_sync_pending = true;
+    tag.sync.pending_updates = MAX(1U, updates);
+    tag.sync.hold_deadline_ms = now_ms;
+    if (!state_retry_ms) {
+        LOG_WRN("State notification failed (%d)", err);
+    }
+    if (err == -ENOMEM || err == -ENOBUFS || err == -EAGAIN || err == -EBUSY) {
+        state_retry_ms = state_retry_ms ? MIN(2 * state_retry_ms, 1000U) : 25;
+        (void)k_work_reschedule(&hold_timer, K_MSEC(state_retry_ms));
+    }
+}
+
 static void apply_pet_action(enum pet_action action)
 {
     switch (action) {
@@ -229,17 +257,26 @@ static void apply_pet_action(enum pet_action action)
         if (!companion_allows_find()) {
             break;
         }
-        if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
-            companion_ignore_motor_motion(CONFIG_POCKETPET_FIND_INDICATION_MS + BUTTON_LOCKOUT_MS);
-        }
 #endif
         markers_set_event(MARKER_EVENT_HAPTIC, true);
+#ifdef CONFIG_POCKETPET_COMPANION
+        if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
+            companion_set_motor_state(true, CONFIG_POCKETPET_FIND_INDICATION_MS);
+        }
+#endif
         if ((IS_ENABLED(CONFIG_POCKETPET_MOTOR) ? motor_start() :
              gpio_pin_set_dt(&haptic_led, 1)) != 0) {
-            markers_set_event(MARKER_EVENT_HAPTIC, false);
+            if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
+                /* A failed I2C transaction leaves the actual GO bit uncertain. */
+                find_stop_at_ms = k_uptime_get();
+                k_work_reschedule(&find_indication_timer, K_NO_WAIT);
+            } else {
+                markers_set_event(MARKER_EVENT_HAPTIC, false);
+            }
             LOG_ERR("Find feedback failed");
             break;
         }
+        find_stop_at_ms = k_uptime_get() + CONFIG_POCKETPET_FIND_INDICATION_MS;
         (void)k_work_reschedule(&find_indication_timer,
                                 K_MSEC(CONFIG_POCKETPET_FIND_INDICATION_MS));
 #ifdef CONFIG_POCKETPET_INKY
@@ -247,14 +284,6 @@ static void apply_pet_action(enum pet_action action)
 #endif
         LOG_INF("Find indication");
         break;
-    case PET_ACTION_SEND_STATE: {
-        const int err = send_state();
-        if (err != 0) {
-            tag.pet.routine_sync_pending = true;
-            LOG_WRN("State notification failed (%d)", err);
-        }
-        break;
-    }
     case PET_ACTION_NONE:
     default:
         break;
@@ -307,12 +336,15 @@ static void process_events(struct k_work *work)
         apply_adv_action(&actions.advertising, event);
         if (actions.sync.cancel_hold_timer) {
             (void)k_work_cancel_delayable(&hold_timer);
+            if (!tag.sync.link_ready) {
+                state_retry_ms = 0;
+            }
         }
         if (actions.sync.arm_hold_timer) {
             (void)k_work_reschedule(&hold_timer, K_MSEC(actions.sync.hold_deadline_ms - now_ms));
         }
         if (actions.send_state) {
-            apply_pet_action(PET_ACTION_SEND_STATE);
+            submit_state(actions.sync.flushed_updates, now_ms);
         }
         markers_set_state(marker_state_for(tag.pet.connected, on_air));
     }
@@ -340,10 +372,24 @@ static void hold_timer_expired(struct k_work *work)
 static void find_indication_done(struct k_work *work)
 {
     ARG_UNUSED(work);
+    int64_t remaining = find_stop_at_ms - k_uptime_get();
+    if (remaining > 0) {
+        k_work_reschedule(&find_indication_timer, K_MSEC(remaining));
+        return;
+    }
     if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
         if (motor_stop() != 0) {
-            LOG_ERR("Find playback stop failed");
+            if (!motor_stop_retry_ms) {
+                LOG_ERR("Find playback stop failed, retrying");
+            }
+            motor_stop_retry_ms = motor_stop_retry_ms ? MIN(2U * motor_stop_retry_ms, 1000U) : 25U;
+            k_work_reschedule(&find_indication_timer, K_MSEC(motor_stop_retry_ms));
+            return;
         }
+        motor_stop_retry_ms = 0;
+#ifdef CONFIG_POCKETPET_COMPANION
+        companion_set_motor_state(false, BUTTON_LOCKOUT_MS);
+#endif
     } else {
         (void)gpio_pin_set_dt(&haptic_led, 0);
     }

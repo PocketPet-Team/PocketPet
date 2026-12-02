@@ -11,9 +11,13 @@ static uint8_t sensor_regs[256] = {[BMA400_REG_CHIP_ID] = BMA400_CHIP_ID};
 static uint8_t motor_regs[256] = {[0] = 0xe0}; /* DRV2605L ID */
 static unsigned samples;
 static atomic_t fail_sample;
+static atomic_t reject_motion_status;
+static atomic_t reject_motor_stop;
 static K_SEM_DEFINE(sample_started, 0, 1);
 
 void fixture_fail_next_sample(void) { atomic_set(&fail_sample, 1); }
+void fixture_reject_motion_status(bool reject) { atomic_set(&reject_motion_status, reject); }
+void fixture_reject_motor_stop(bool reject) { atomic_set(&reject_motor_stop, reject); }
 int fixture_wait_for_sample(void) { return k_sem_take(&sample_started, K_SECONDS(1)); }
 
 static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int addr)
@@ -24,6 +28,9 @@ static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int 
     }
     uint8_t *regs = target->data;
     uint8_t reg = msgs[0].buf[0];
+    if (regs == sensor_regs && reg == BMA400_REG_INT_STAT0 && atomic_get(&reject_motion_status)) {
+        return -EIO;
+    }
     if (regs == sensor_regs && reg == BMA400_REG_INT_STAT0 && atomic_cas(&fail_sample, 1, 0)) {
         k_sem_give(&sample_started);
         k_msleep(25);
@@ -41,6 +48,10 @@ static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int 
                     ++samples;
                 }
             } else {
+                if (regs == motor_regs && reg == 0x0c && !(msgs[i].buf[j] & 1) &&
+                    atomic_get(&reject_motor_stop)) {
+                    return -EIO;
+                }
                 regs[reg] = msgs[i].buf[j];
                 if (regs == motor_regs && reg == 1) {
                     regs[reg] &= 0x7f; /* RESET clears after reboot. */

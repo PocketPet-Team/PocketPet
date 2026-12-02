@@ -9,6 +9,7 @@
 #include <zephyr/sys/byteorder.h>
 
 #include "companion.h"
+#include "bench_peripherals.h"
 #include "pet_care.h"
 #include "pet_service.h"
 #ifdef POCKETPET_HAS_BAG_SERVICE
@@ -40,7 +41,6 @@ static struct pet_care pet;
 static struct care_value published;
 static uint32_t pending_meal;
 static uint64_t armed_deadline;
-static uint64_t motor_quiet_ms;
 static int (*draw)(uint8_t, uint8_t, uint8_t);
 static unsigned frame_failures;
 static bool started;
@@ -361,7 +361,7 @@ void companion_local_meal(void)
 void companion_motion(int16_t x, int16_t y, int16_t z)
 {
     uint64_t now = k_uptime_get();
-    if (!started || now < motor_quiet_ms) { return; }
+    if (!started) { return; }
 #ifdef POCKETPET_HAS_BAG_SERVICE
     bag_service_motion(now);
 #endif
@@ -370,11 +370,14 @@ void companion_motion(int16_t x, int16_t y, int16_t z)
     }
 }
 
-void companion_ignore_motor_motion(uint32_t duration_ms)
+void companion_set_motor_state(bool running, uint32_t quiet_ms)
 {
-    motor_quiet_ms = k_uptime_get() + duration_ms;
+    const int64_t deadline = k_uptime_get() + quiet_ms;
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTION)) {
+        motion_set_motor_state(running, deadline);
+    }
 #ifdef POCKETPET_HAS_BAG_SERVICE
-    bag_service_mask_motor(motor_quiet_ms);
+    bag_service_set_motor_state(running, deadline);
 #endif
     pet.tilt_side = 0;
 }

@@ -35,6 +35,14 @@ run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 20
 grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/replay.log"
 grep -q "PASS: all 16 Inky clips" "$out/replay.log"
 
+out="$BENCH_BUILD_DIR/inky-poll"
+"${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \
+    "-DBMA400_API_DIR=$BMA400_API_DIR" -DCONFIG_POCKETPET_MOTION_POLL=y \
+    -DCONFIG_POCKETPET_MOTION_POLL_MS=1000 "$strict"
+run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385
+grep -q "PASS - test_polled_motor_latch" "$out/replay.log"
+grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/replay.log"
+
 for poll in n y; do
     profile=immediate
     if [[ $poll == y ]]; then profile=batched; fi

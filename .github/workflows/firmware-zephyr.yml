@@ -57,10 +57,14 @@ jobs:
           "-DEXTRA_DTC_OVERLAY_FILE=companion-motion.overlay;companion-display-dk.overlay;companion-warning.overlay"
           -DBMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
           -DCONFIG_POCKETPET_MOTION=y -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
-      - name: Build the RQ3 fixed-rate baseline
-        run: >
-          west build -b "$BOARD" -d build/rq3-fixed pocketpet/firmware/app --
-          -DEXTRA_CONF_FILE=rq3-fixed.conf -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+      - name: Build the two RQ3 measurement images
+        run: |
+          for schedule in fixed switching; do
+            config=measurement.conf
+            if [[ $schedule == fixed ]]; then config+=";rq3-fixed.conf"; fi
+            west build -b "$BOARD" -d "build/rq3-$schedule" pocketpet/firmware/app -- \
+              "-DEXTRA_CONF_FILE=$config" -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+          done
       - name: Build the RC clock image
         run: >
           west build -b "$BOARD" -d build/clock-rc pocketpet/firmware/app --
@@ -79,7 +83,7 @@ jobs:
           grep -x 'CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y' build/clock-rc/app/zephyr/.config
           grep -x 'CONFIG_POCKETPET_PPK2_MARKERS=y' build/default/app/zephyr/.config
           grep -x '# CONFIG_POCKETPET_PPK2_MARKERS is not set' build/no-markers/app/zephyr/.config
-          default_config=build/default/app/zephyr/.config
+          default_config=build/rq3-switching/app/zephyr/.config
           fixed_config=build/rq3-fixed/app/zephyr/.config
           grep -x '# CONFIG_POCKETPET_ADV_FIXED_RATE is not set' "$default_config"
           grep -x 'CONFIG_POCKETPET_ADV_FIXED_RATE=y' "$fixed_config"
@@ -92,11 +96,11 @@ jobs:
         run: |
           for clock in xtal rc; do
             for interval in short long; do
-              config="rq2-${interval}.conf"
+              config="measurement.conf;rq2-${interval}.conf"
               if [[ $clock == rc ]]; then config+=";clock-rc.conf"; fi
               out="build/rq2-$clock-$interval"
               west build -b "$BOARD" -d "$out" pocketpet/firmware/app -- \
-                "-DEXTRA_CONF_FILE=$config" -DCONFIG_LOG=n -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+                "-DEXTRA_CONF_FILE=$config" -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
               grep -x 'CONFIG_POCKETPET_RQ2=y' "$out/app/zephyr/.config"
               expected=24
               if [[ $interval == long ]]; then expected=96; fi
@@ -106,6 +110,13 @@ jobs:
               grep -x 'CONFIG_BT_PERIPHERAL_PREF_LATENCY=0' "$out/app/zephyr/.config"
               grep -x 'CONFIG_BT_CTLR_TX_PWR_DBM=0' "$out/app/zephyr/.config"
               grep -x "CONFIG_CLOCK_CONTROL_NRF_K32SRC_${clock^^}=y" "$out/app/zephyr/.config"
+            done
+          done
+      - name: Check the measurement images have no serial driver
+        run: |
+          for config in build/rq{2,3}-*/app/zephyr/.config; do
+            for option in SERIAL CONSOLE LOG; do
+              grep -x "# CONFIG_${option} is not set" "$config"
             done
           done
       - uses: astral-sh/setup-uv@v10.3.3

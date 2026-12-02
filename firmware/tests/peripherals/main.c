@@ -48,6 +48,17 @@ static int check_routine_transfers(void)
 
 static struct pet_care pet;
 static struct bag_watch bag;
+static bool slow_callback;
+static K_SEM_DEFINE(activity_started, 0, 1);
+static K_SEM_DEFINE(worker_blocked, 0, 1);
+static K_SEM_DEFINE(release_worker, 0, 1);
+static void block_sensor_queue(struct k_work *item)
+{
+    ARG_UNUSED(item);
+    k_sem_give(&worker_blocked);
+    (void)k_sem_take(&release_worker, K_SECONDS(2));
+}
+static K_WORK_DEFINE(blocker, block_sensor_queue);
 static const struct care_rules care = {
     .digestion_ms = 600000, .nap_ms = 120000, .reaction_ms = 900,
     .motion_cooldown_ms = 10000, .tilt_window_ms = 2500, .tilt_threshold = 512,
@@ -55,6 +66,10 @@ static const struct care_rules care = {
 };
 static void motion_received(int16_t x, int16_t y, int16_t z)
 {
+    if (slow_callback) {
+        k_sem_give(&activity_started);
+        k_msleep(80);
+    }
     uint64_t now = k_uptime_get();
     bag_watch_motion(&bag, now, 150, 1500);
     care_motion(&pet, x, y, z, now, &care);
@@ -129,6 +144,28 @@ int main(void)
     }
     CHECK(shell_execute_cmd(shell, "wake_begin") == 0);
     CHECK(shell_execute_cmd(shell, "wake_end") == 0);
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTION_POLL)) {
+        /* Queue a background poll before opening the capture. Its status
+         * read and slow callback straddle the two capture boundaries. */
+        k_work_submit(&blocker);
+        CHECK(k_sem_take(&worker_blocked, K_SECONDS(1)) == 0);
+        k_msleep(CONFIG_POCKETPET_MOTION_POLL_MS + 1);
+        shell_backend_dummy_clear_output(shell);
+        CHECK(shell_execute_cmd(shell, "wake_begin") == 0);
+        slow_callback = true;
+        fixture_motion_event();
+        k_sem_give(&release_worker);
+        CHECK(k_sem_take(&activity_started, K_SECONDS(1)) == 0);
+        CHECK(shell_execute_cmd(shell, "wake_end") == 0);
+        slow_callback = false;
+        size_t length;
+        const char *csv = shell_backend_dummy_get_output(shell, &length);
+        const char *header = strstr(csv, "time_ms");
+        CHECK(length && header);
+        const char *row = header + strlen("time_ms");
+        row += strspn(row, "\r\n");
+        CHECK(*row >= '0' && *row <= '9');
+    }
     CHECK(check_routine_transfers() == 0);
     CHECK(fixture_check_panel());
     CHECK(motor_init() == 0);

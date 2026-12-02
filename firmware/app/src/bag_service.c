@@ -11,6 +11,7 @@ LOG_MODULE_REGISTER(pocketpet_bag, LOG_LEVEL_INF);
 static struct k_spinlock lock;
 static struct bag_watch bag;
 static uint64_t motor_until_ms;
+static bool motor_running;
 static struct bt_conn *owner;
 static const struct bt_gatt_attr *status_attr;
 
@@ -24,6 +25,11 @@ static void settle(struct k_work *work)
     ARG_UNUSED(work);
     k_spinlock_key_t key = k_spin_lock(&lock);
     uint64_t now = k_uptime_get();
+    if (motor_running) {
+        /* A successful stop starts a new quiet period. */
+        k_spin_unlock(&lock, key);
+        return;
+    }
     if (bag_watch_settle(&bag, now)) {
         k_work_reschedule(&send_status, K_NO_WAIT);
     } else if (bag.phase == BAG_SETTLING) {
@@ -43,11 +49,16 @@ void bag_service_motion(uint64_t now)
     k_spin_unlock(&lock, key);
 }
 
-void bag_service_mask_motor(uint64_t until_ms)
+void bag_service_set_motor_state(bool running, uint64_t quiet_until_ms)
 {
     k_spinlock_key_t key = k_spin_lock(&lock);
-    motor_until_ms = until_ms;
-    bag_watch_mask_motor(&bag, until_ms);
+    motor_running = running;
+    motor_until_ms = quiet_until_ms;
+    bag_watch_mask_motor(&bag, quiet_until_ms);
+    if (!running && bag.phase == BAG_SETTLING) {
+        int64_t remaining = (int64_t)bag.quiet_until_ms - k_uptime_get();
+        k_work_reschedule(&quiet_timer, K_MSEC(MAX(0, remaining)));
+    }
     k_spin_unlock(&lock, key);
 }
 
