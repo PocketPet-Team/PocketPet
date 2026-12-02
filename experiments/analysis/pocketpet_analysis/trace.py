@@ -5,12 +5,18 @@ from __future__ import annotations
 import math
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
 
 from pocketpet_analysis.manifest import MarkerMap
 from pocketpet_analysis.ppk2 import Chunk
+
+
+def decimal_ms(stamp: float) -> Decimal:
+    """Use the recorded decimal timestamps for inclusive deadline comparisons."""
+    return Decimal(str(stamp))
 
 
 def number(value: Any, name: str) -> float:

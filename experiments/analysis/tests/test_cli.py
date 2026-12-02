@@ -82,6 +82,9 @@ def test_compare_rejects_unmatched_and_incomplete_pairs(summaries):
     with pytest.raises(ValueError, match="two baseline runs"):
         compare_runs([*summaries, summaries[0]], seed=0)
 
+    with pytest.raises(ValueError, match="duplicate run"):
+        compare_runs([*summaries, summaries[0] | {"pair_id": "another-pair"}], seed=0)
+
     unlabelled = copy.deepcopy(summaries[0])
     del unlabelled["pair_id"]
     with pytest.raises(ValueError, match="missing pairing fields"):

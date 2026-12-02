@@ -157,6 +157,65 @@ def test_physical_response_thresholds(bench, capsys):
     assert button["success_rate"] == 0.95 and button["physical_target_met"] is True
 
 
+def test_deadlines_use_recorded_decimal_milliseconds(bench):
+    root, raw = bench
+    raw["observations"] = {
+        "responses": {
+            "source": "synthetic",
+            "trials": [
+                {"kind": "button", "request_ms": 106.1, "response_ms": 256.1},
+                {"kind": "button", "request_ms": 306.1, "response_ms": 456.100001},
+                {"kind": "find", "request_ms": 48.01, "response_ms": 2048.01},
+            ],
+        },
+        "rq4": {
+            "freshness_limit_ms": 50,
+            "updates": [
+                {"due_ms": 14.01, "received_ms": 64.01},
+                {"due_ms": 14.02, "received_ms": 64.020001},
+            ],
+        },
+    }
+    summary = cli.summarize(save(root / "decimal.json", raw))
+    by_kind = summary["responses"]["by_kind"]
+    assert by_kind["button"]["successes"] == 1 and by_kind["find"]["successes"] == 1
+    assert by_kind["find"]["latencies_ms"] == [2000]
+    assert summary["rq4"]["freshness_failures"] == 1
+
+
+@pytest.mark.parametrize(("timeout", "missed"), [(0.7, 0), (0.699999, 1)])
+def test_fractional_reconnection_deadline(bench, timeout, missed):
+    root, raw = bench
+    raw["sample_period_s"] = 0.00005
+    raw["observations"] = {
+        "rq3": {"timeout_ms": timeout, "trials": [{"depart_ms": 0, "return_ms": 0.1}]}
+    }
+    lines = ["Timestamp(ms),Current(uA),D0-D7"]
+    for tick in range(21):
+        state = "11000000" if tick == 0 or tick >= 16 else "10000000"
+        lines.append(f"{tick / 20},10,{state}")
+    (root / raw["capture"]).write_text("\n".join(lines))
+    result = cli.summarize(save(root / "decimal.json", raw))["rq3"]
+    assert result["timeouts"] == missed
+    assert result["mean_recovery_ms"] == (None if missed else 0.7)
+
+
+@pytest.mark.parametrize(
+    ("section", "field"), [("rq3", "timeout_ms"), ("rq4", "freshness_limit_ms")]
+)
+def test_comparison_keeps_one_deadline_per_condition(bench, section, field):
+    root, raw = bench
+    raw.update(rq="RQ3", workload="bench", condition="after-switch")
+    runs = []
+    for pair, limit in [("p1", 100), ("p2", 200)]:
+        raw["observations"][section][field] = limit
+        for role in ("baseline", "candidate"):
+            raw.update(role=role, variant=role, run_id=f"{pair}-{role}", pair_id=pair)
+            runs.append(cli.summarize(save(root / "run.json", raw)))
+    with pytest.raises(ValueError, match=field):
+        cli.compare_runs(runs, seed=0)
+
+
 @pytest.mark.parametrize(
     ("section", "change", "message"),
     [
@@ -275,6 +334,7 @@ def test_reconnection_ignores_uncertain_unrelated_event_and_checks_controls(benc
     raw["metadata"]["tx_power_dbm"] = 0
     baseline = cli.summarize(save(root / "r.json", raw))
     candidate = baseline | {
+        "run_id": "candidate",
         "role": "candidate",
         "metadata": baseline["metadata"] | {"tx_power_dbm": 4},
     }
@@ -316,7 +376,12 @@ def test_decimal_separation_tolerance_is_inclusive(bench, back, matches):
     if matches:
         assert matched_pairs([baseline, candidate])["RQ3", "return"]
         second_pair = [
-            run | {"pair_id": "p2", "rq3": run["rq3"] | {"apart_tolerance_ms": 0.2}}
+            run
+            | {
+                "pair_id": "p2",
+                "run_id": f"p2-{run['role']}",
+                "rq3": run["rq3"] | {"apart_tolerance_ms": 0.2},
+            }
             for run in (baseline, candidate)
         ]
         with pytest.raises(ValueError, match="frozen separation tolerances"):

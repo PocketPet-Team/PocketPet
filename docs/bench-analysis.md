@@ -35,6 +35,11 @@ The first result for each clock uses short minus long charge, in µC. The intera
 
 ### RQ3 separation and return
 
+Use a distinct `run_id` for every run entering a paired comparison. All pairs
+in a condition must share the frozen reconnection timeout and, when tracking
+RQ4 updates, the freshness limit. The analysis compares timestamps at their
+recorded decimal precision. An observation exactly at its deadline is on time.
+
 ```json
 {"observations": {"rq3": {"timeout_ms": 5000, "trials": [
   {"depart_ms": 1000, "return_ms": 17000}

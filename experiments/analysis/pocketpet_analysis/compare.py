@@ -7,7 +7,7 @@ from typing import Any
 
 from pocketpet_analysis.manifest import PAIRING_FIELDS
 from pocketpet_analysis.stats import DEFAULT_RESAMPLES, paired_difference_ci
-from pocketpet_analysis.trace import number
+from pocketpet_analysis.trace import decimal_ms, number
 
 # A pair must share these, because a difference in any of them is a competing explanation
 # for a charge difference. ``board_id`` is checked too when a manifest records it.
@@ -47,6 +47,7 @@ def matched_pairs(summaries: list[dict[str, Any]]) -> dict[tuple[str, str], list
     one twice, and a pair whose two runs are not matched.
     """
     conditions: dict[tuple[str, str], dict[str, dict[str, dict[str, Any]]]] = {}
+    run_ids = set()
     for summary in summaries:
         missing = [name for name in PAIRING_FIELDS if name not in summary]
         if missing:
@@ -58,6 +59,10 @@ def matched_pairs(summaries: list[dict[str, Any]]) -> dict[tuple[str, str], list
                 f"pair {summary['pair_id']!r} in {summary['condition']!r} has two "
                 f"{summary['role']} runs"
             )
+        run_id = summary["run_id"]
+        if run_id in run_ids:
+            raise ValueError(f"duplicate run {run_id!r} in paired comparisons")
+        run_ids.add(run_id)
         roles[summary["role"]] = summary
 
     matched: dict[tuple[str, str], list[Pair]] = {}
@@ -93,6 +98,10 @@ def _compare_condition(
     tolerances = {r["rq3"].get("apart_tolerance_ms", 0) for r in runs if "rq3" in r}
     if len(tolerances) > 1:
         raise ValueError(f"{condition!r} mixes several frozen separation tolerances")
+    for section, field in (("rq3", "timeout_ms"), ("rq4", "freshness_limit_ms")):
+        limits = {r[section][field] for r in runs if field in r.get(section, {})}
+        if len(limits) > 1:
+            raise ValueError(f"{condition!r} mixes several frozen {field} values")
     result = paired_difference_ci(
         [_metric(run, metric) for run in baselines],
         [_metric(run, metric) for run in candidates],
@@ -119,9 +128,9 @@ def _apart_ms(trial: dict) -> Decimal:
     # Summaries retain both original decimal timestamps, including older
     # summaries whose stored duration contains binary subtraction roundoff.
     if "depart_ms" not in trial and "return_ms" not in trial:
-        return Decimal(str(number(trial["apart_ms"], "apart_ms")))
-    start = Decimal(str(number(trial["depart_ms"], "depart_ms")))
-    end = Decimal(str(number(trial["return_ms"], "return_ms")))
+        return decimal_ms(number(trial["apart_ms"], "apart_ms"))
+    start = decimal_ms(number(trial["depart_ms"], "depart_ms"))
+    end = decimal_ms(number(trial["return_ms"], "return_ms"))
     return end - start
 
 
@@ -150,7 +159,7 @@ def _require_matched(pair_id: str, baseline: dict[str, Any], candidate: dict[str
     elif len(base_trials) != len(cand_trials):
         mismatched.append("number of separations")
     elif any(
-        abs(_apart_ms(a) - _apart_ms(b)) > Decimal(str(tolerance))
+        abs(_apart_ms(a) - _apart_ms(b)) > decimal_ms(tolerance)
         for a, b in zip(base_trials, cand_trials, strict=True)
     ):
         mismatched.append("separation durations (apart_ms)")
