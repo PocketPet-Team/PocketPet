@@ -1,6 +1,8 @@
-# PocketPet trial recorder
+# PocketPet companion and trial recorder
 
-Run a simulated BLE trial on an iPhone simulator or from the Mac terminal. Both use the same Swift recorder, virtual clock and packet decoder. A separate live bench screen uses Core Bluetooth and stores timestamped phone observations. The wireless path and locked-phone behavior await verification on a tag and phone.
+The iPhone app opens on **My pet** for feeding, nearby Find and separation alerts. Open **Keychain settings** to manage alerts and the last iPhone location. In **Research**, choose **Companion measurements** to tune polling, set the separation delay or export a recorded trace. **Live bench session** and **Simulated BLE trial** open the respective experiment tools. Starting a live bench session pauses everyday monitoring until the session ends. Live radio and locked-phone behavior await verification on a tag and phone. [Interface design](DESIGN.md)
+
+On iPhone, pet readings and feeding require a tag running firmware with the companion care service. In the iOS Simulator, choose **Try a simulated keychain** to exercise these controls. **Research → Simulator controls** can change range and send button or tilt inputs. The simulator records synthetic events.
 
 ## Run a trial on Mac
 
@@ -34,7 +36,7 @@ To replay your own sequence, pass a JSON file instead of a scenario name. Start 
 
 ## Run the iPhone app
 
-Open [PocketPetTrials.xcodeproj](PocketPetTrials.xcodeproj) in Xcode and run the PocketPetTrials scheme on an iPhone simulator with iOS 16 or newer. Choose a scenario and use **Step one event** to inspect each transition or **Run to end** to complete it. **Export trial files** saves the manifest and capture together. **New trial** resets the current simulation.
+Open [PocketPetTrials.xcodeproj](PocketPetTrials.xcodeproj) in Xcode and run the PocketPetTrials scheme on an iPhone simulator with iOS 16 or newer. Open **Research → Simulated BLE trial**, choose a scenario and use **Step one event** to inspect each transition or **Run to end** to complete it. **Export trial files** saves the manifest and capture together. **New trial** resets the current simulation.
 
 ## Verify
 

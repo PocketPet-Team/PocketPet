@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-02T07:08:16+00:00",
+  "title": "Design System: PocketPet for iPhone",
+  "extensions": {
+    "typographyMeta": {
+      "pet-name": {
+        "displayName": "Pet name",
+        "purpose": "SwiftUI largeTitle with the rounded design."
+      },
+      "link-status": {
+        "displayName": "Link status",
+        "purpose": "SwiftUI title with the monospaced design."
+      }
+    }
+  },
+  "components": [],
+  "narrative": {
+    "northStar": "Inky's clearing",
+    "overview": "My pet opens on a woodland scene. Inky's pose, the phase label and two care meters tell the owner how the keychain pet is doing. Research opens on the companion link so the operator can check the source and trace state before starting a trial.",
+    "keyCharacteristics": [
+      "Static pixel artwork for pet care.",
+      "Labeled readouts for research.",
+      "Native tabs, navigation stacks and grouped detail forms."
+    ],
+    "rules": [],
+    "dos": [
+      "Do expose each meter's spoken label and value out of 100.",
+      "Do label simulator inputs and distinguish timing settings from observed events."
+    ],
+    "donts": [
+      "Don't show a remembered pet's pose or meters before its care snapshot arrives."
+    ]
+  }
+}
