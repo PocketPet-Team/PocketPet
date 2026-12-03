@@ -6,10 +6,12 @@ on:
     paths:
       - experiments/ble-client/**
       - .github/workflows/ble-client.yml
+      - apps/TrialKitTests/Fixtures/wire.json
   pull_request:
     paths:
       - experiments/ble-client/**
       - .github/workflows/ble-client.yml
+      - apps/TrialKitTests/Fixtures/wire.json
 
 permissions:
   contents: read
