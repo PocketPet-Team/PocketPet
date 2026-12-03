@@ -40,7 +40,11 @@ struct CompanionScreen: View {
             .font(.headline).controlSize(.large)
 
             if let message = pet.message {
-              Notice(text: message, symbol: "info.circle").transition(.opacity)
+              Notice(
+                text: message.text,
+                symbol: message.problem ? "exclamationmark.triangle" : "info.circle",
+                color: message.problem ? Color(uiColor: .systemOrange) : PetStyle.secondaryText
+              ).transition(.opacity)
             }
             if pet.batteryLow {
               Notice(
@@ -97,10 +101,7 @@ struct CompanionScreen: View {
               pet.refresh()
             } label: {
               Label("Refresh pet", systemImage: "arrow.clockwise")
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
           }
         }
       }
@@ -202,7 +203,7 @@ struct CompanionScreen: View {
           .contentShape(Rectangle())
       }
     } else {
-      if pet.status != "Choose your keychain" {
+      if pet.link != .unpaired {
         StatusBadge(text: pet.status, tone: pet.linkTone)
           .foregroundStyle(PetStyle.secondaryText).font(.subheadline)
       }

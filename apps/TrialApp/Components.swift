@@ -175,10 +175,11 @@ struct PadRow<Content: View>: View {
 
 extension CompanionModel {
   var linkTone: Tone {
-    if linked { return .good }
-    // The model reports progress and failures through one status string.
-    let waiting = ["Looking for your keychain", "Searching nearby…", "Connecting…", "Reconnecting…"]
-    if waiting.contains(status) { return .busy }
-    return benchPaused || status == "Choose your keychain" ? .idle : .bad
+    switch link {
+    case .connected: return .good
+    case .searching, .looking, .connecting, .reconnecting: return .busy
+    case .unpaired, .paused: return .idle
+    case .unavailable: return .bad
+    }
   }
 }

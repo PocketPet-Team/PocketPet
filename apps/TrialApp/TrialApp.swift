@@ -48,7 +48,6 @@ struct RecorderScreen: View {
   @State private var exportName = ""
   @State private var exporting = false
   @State private var message: String?
-  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     let total = scenario.events.count
@@ -88,7 +87,7 @@ struct RecorderScreen: View {
               advance(all: true)
             } label: {
               PadLabel("Run to end", symbol: "forward.end")
-                .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                .foregroundStyle(PetStyle.onTint)
             }.buttonStyle(.borderedProminent)
           }
         }

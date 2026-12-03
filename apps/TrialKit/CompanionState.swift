@@ -21,6 +21,32 @@ enum PetPhase: UInt8, Codable, CaseIterable {
   }
 }
 
+/// The phone's link to its keychain. Views pick the indicator from the case
+/// and show `title` beside it.
+enum CompanionLink: Equatable {
+  case unpaired, searching, looking, connecting, reconnecting, connected, paused
+  case unavailable(String)
+
+  var title: String {
+    switch self {
+    case .unpaired: return "Choose your keychain"
+    case .searching: return "Searching nearby…"
+    case .looking: return "Looking for your keychain"
+    case .connecting: return "Connecting…"
+    case .reconnecting: return "Reconnecting…"
+    case .connected: return "Connected"
+    case .paused: return "Paused for live bench session"
+    case .unavailable(let reason): return reason
+    }
+  }
+}
+
+/// A line shown under the care actions. A problem needs the owner to act or retry.
+struct CompanionMessage: Equatable {
+  let text: String
+  var problem = false
+}
+
 struct CareReading: Equatable, Codable {
   let mood: UInt8
   let fullness: UInt8

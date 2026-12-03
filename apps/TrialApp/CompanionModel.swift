@@ -14,8 +14,9 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
   @Published private(set) var places: Bool
   @Published private(set) var notificationPermission = UNAuthorizationStatus.notDetermined
   @Published private(set) var candidates: [UUID] = []
-  @Published private(set) var status = "Choose your keychain"
-  @Published private(set) var message: String?
+  @Published private(set) var link = CompanionLink.unpaired
+  var status: String { link.title }
+  @Published private(set) var message: CompanionMessage?
   @Published private var readings = CareReadings()
   var reading: CareReading? { readings.current }
   @Published private(set) var profile: FirmwareProfile?
@@ -75,7 +76,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
       if simulated { radio = SimulatedKeychain(self) }
     #endif
     if let tag {
-      status = "Looking for your keychain"
+      link = .looking
       radio.resume(tag.id)
     }
   }
@@ -92,7 +93,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     guard tag == nil, !benchPaused else { return }
     searching = true
     candidates = []
-    status = "Searching nearby…"
+    link = .searching
     radio.search()
   }
 
@@ -101,7 +102,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     radio.stop()
     candidates = []
     searching = false
-    status = "Choose your keychain"
+    link = .unpaired
   }
 
   func found(_ id: UUID) {
@@ -114,7 +115,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     saveTag()
     candidates = []
     searching = false
-    status = "Connecting…"
+    link = .connecting
     message = nil
     radio.resume(id)
   }
@@ -130,7 +131,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     message = nil
     candidates = []
     searching = false
-    status = "Choose your keychain"
+    link = .unpaired
     trace.note("forgotten")
     #if targetEnvironment(simulator)
       radio = CompanionRadio(self)
@@ -147,18 +148,18 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     resetLink()
     candidates = []
     searching = false
-    status = "Paused for live bench session"
+    link = .paused
   }
 
   func resumeAfterBench() {
     guard benchPaused else { return }
     benchPaused = false
-    status = tag == nil ? "Choose your keychain" : "Looking for your keychain"
+    link = tag == nil ? .unpaired : .looking
     if let tag { radio.resume(tag.id) }
   }
 
   func radioAvailable() {
-    status = tag == nil ? "Searching nearby…" : "Looking for your keychain"
+    link = tag == nil ? .searching : .looking
   }
 
   func radioUnavailable(_ reason: String) {
@@ -168,7 +169,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     saveTag()
     resetLink()
     candidates = []
-    status = reason
+    link = .unavailable(reason)
     trace.note("radioUnavailable")
   }
 
@@ -180,7 +181,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     tag?.connected(at: now)
     saveTag()
     linked = true
-    status = "Connected"
+    link = .connected
     message = nil
     trace.note("connected")
     capturePlace()
@@ -190,7 +191,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     guard tag != nil, !benchPaused else { return }
     message = nil
     resetLink()
-    status = "Reconnecting…"
+    link = .reconnecting
     if tag?.disconnected(at: Date()) == true {
       saveTag()
       trace.note("linkLost")
@@ -230,7 +231,9 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     refresh(reason: "discovery")
     restartPolling()
   }
-  func report(_ text: String) { message = text }
+  func report(_ text: String, problem: Bool = true) {
+    message = CompanionMessage(text: text, problem: problem)
+  }
 
   func receivedProfile(_ data: Data) {
     guard linked, let value = try? FirmwareProfile(Array(data)) else { return }
@@ -268,7 +271,9 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     defaults.set(try? JSONEncoder().encode(tuning), forKey: "companion.tuning")
     restartPolling()
     // Keep the grace that was in effect when an existing separation began.
-    if graceChanged, tag?.loss != nil { report("The new delay applies to the next separation.") }
+    if graceChanged, tag?.loss != nil {
+      report("The new delay applies to the next separation.", problem: false)
+    }
   }
 
   private func restartPolling() {
@@ -307,7 +312,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
       trace.note("staleCareValue", ["revision": value.revision, "source": source.rawValue])
       return
     }
-    if message == Self.readFailureMessage { message = nil }
+    if message?.text == Self.readFailureMessage { message = nil }
     trace.note(
       "careValue",
       [
@@ -318,13 +323,15 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     case .confirmed:
       waitingForMeal = false
       receiptCheck?.cancel()
-      message = value.result == .ate ? "Your pet ate a bite." : "Your pet is already full."
+      report(
+        value.result == .ate ? "Your pet ate a bite." : "Your pet is already full.",
+        problem: false)
       trace.note("mealConfirmed", ["sequence": value.sequence, "result": value.result.rawValue])
       saveTag()
     case .changed:
       waitingForMeal = false
       receiptCheck?.cancel()
-      message = "The pet's meal history changed. Check its fullness before feeding again."
+      report("The pet's meal history changed. Check its fullness before feeding again.")
       saveTag()
     default: break
     }
@@ -336,7 +343,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     else { return }
     saveTag()
     waitingForMeal = true
-    message = "Waiting for the keychain…"
+    report("Waiting for the keychain…", problem: false)
     trace.note("feedRequested", ["sequence": sequence])
     startReceiptCheck(sequence)
     radio.feed(sequence)
@@ -347,7 +354,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     let work = DispatchWorkItem { [weak self] in
       guard let self, self.tag?.pendingMeal == sequence else { return }
       self.waitingForMeal = false
-      self.message = "Meal unconfirmed. Retry uses the same meal number."
+      self.report("Meal unconfirmed. Retry uses the same meal number.")
       self.refresh(reason: "receipt")
     }
     receiptCheck = work
@@ -358,7 +365,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     trace.note(error == nil ? "feedWriteAcknowledged" : "feedWriteFailed")
     if error != nil, tag?.pendingMeal != nil {
       waitingForMeal = false
-      message = "Feed write failed. Refresh or retry the same meal."
+      report("Feed write failed. Refresh or retry the same meal.")
       refresh(reason: "reconcile")
     }
   }
@@ -372,7 +379,11 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
 
   func findAcknowledged(_ error: Error?) {
     findWritable = linked
-    message = error == nil ? "Find request accepted." : "Find request failed. Try again nearby."
+    if error == nil {
+      report("Find request accepted.", problem: false)
+    } else {
+      report("Find request failed. Try again nearby.")
+    }
     trace.note(error == nil ? "findWriteAcknowledged" : "findWriteFailed")
   }
 

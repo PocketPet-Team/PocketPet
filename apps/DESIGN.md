@@ -7,6 +7,8 @@ colors:
   clearing-page: "rgb(95% 96% 93%)"
   clearing-page-dark: "rgb(6% 9% 8%)"
   instrument: "rgb(8.5% 14% 21%)"
+  research-blue: "rgb(0% 34% 72%)"
+  research-blue-dark-mode: "rgb(0% 57% 100%)"
 typography:
   pet-name:
     fontFamily: "SF Pro Rounded"
@@ -68,7 +70,7 @@ A single rounded rectangle clips the clearing and its white or dark system surfa
 
 **Clearing.** Before pairing, the welcome illustration introduces Inky. With a remembered keychain, a care snapshot supplies the pose and meter values. While awaiting a snapshot, the clearing stays empty. The illustration is hidden from VoiceOver and the text conveys the current state.
 
-**Care actions.** Feed uses a large prominent bordered button and Find keys uses a bordered button beside it. Their availability follows the link and pet state. Meal receipts and the low-battery warning appear as notices on the grouped surface below the buttons. Location, separation alerts and forgetting the keychain belong in Keychain settings.
+**Care actions.** Feed uses a large prominent bordered button and Find keys uses a bordered button beside it. Their availability follows the link and pet state. Meal receipts and the low-battery warning appear as notices on the grouped surface below the buttons. A notice that needs the owner to act or retry uses an orange warning triangle. Other notices use a gray info symbol. Location, separation alerts and forgetting the keychain belong in Keychain settings.
 
 **Research tools.** Companion measurements, Live bench session and Simulated BLE trial have separate navigation rows. Each row includes a system symbol, title, description and disclosure indicator. A row shows a status line while its tool has a recording or trial in progress. The instrument panel identifies the selected source and whether a trace is recording.
 

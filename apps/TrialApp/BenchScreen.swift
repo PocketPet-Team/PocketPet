@@ -16,7 +16,8 @@ struct BenchScreen: View {
           Spacer(minLength: 8)
           if bench.active, let began {
             Text(began, style: .timer).monospacedDigit().multilineTextAlignment(.trailing)
-              .foregroundStyle(.secondary).fixedSize().accessibilityLabel("Session time")
+              .foregroundStyle(.secondary).fixedSize()
+              .accessibilityLabel(Text("Session time ") + Text(began, style: .timer))
           }
         }
         if bench.active {
@@ -53,7 +54,7 @@ struct BenchScreen: View {
         }
       }
 
-      if bench.status == "Scanning" || !bench.candidates.isEmpty {
+      if bench.phase == .scanning || !bench.candidates.isEmpty {
         Section("Select a tag") {
           if bench.candidates.isEmpty {
             StatusBadge(text: "Looking for PocketPet tags…", tone: .busy)
@@ -141,7 +142,7 @@ struct BenchScreen: View {
     }
     .navigationTitle("Bench session").navigationBarTitleDisplayMode(.inline)
     .animation(.easeOut(duration: 0.25), value: bench.active)
-    .animation(.easeOut(duration: 0.25), value: bench.status)
+    .animation(.easeOut(duration: 0.25), value: bench.phase)
     .onChange(of: scenePhase) { phase in
       if bench.active { bench.note("scenePhase", details: ["value": String(describing: phase)]) }
     }
@@ -163,12 +164,11 @@ struct BenchScreen: View {
 
 extension BenchCentral {
   fileprivate var tone: Tone {
-    switch status {
-    case "Connected": return .good
-    case "Ready", "Session ended": return .idle
-    case "Scanning", "Connecting", "Reconnecting", "Discovering service", "Checking Bluetooth":
-      return .busy
-    default: return .bad
+    switch phase {
+    case .connected: return .good
+    case .ready, .ended: return .idle
+    case .checking, .scanning, .connecting, .reconnecting, .discovering: return .busy
+    case .unauthorized, .unavailable, .serviceUnavailable, .discoveryFailed: return .bad
     }
   }
 }

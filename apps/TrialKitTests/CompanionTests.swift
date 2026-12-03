@@ -5,6 +5,14 @@ import Testing
 @testable import TrialKit
 
 struct CompanionTests {
+  @Test func linkStatesShowTheirTitleAndPassAFailureReasonThrough() {
+    #expect(CompanionLink.unpaired.title == "Choose your keychain")
+    #expect(CompanionLink.reconnecting.title == "Reconnecting…")
+    #expect(CompanionLink.paused.title == "Paused for live bench session")
+    #expect(CompanionLink.unavailable("Bluetooth is unavailable.").title == "Bluetooth is unavailable.")
+    #expect(CompanionLink.unavailable("a") != CompanionLink.unavailable("b"))
+  }
+
   @Test func bagAlertRequiresAnExplicitLiveWatchAndIsClaimedOnceAcrossRestoration() throws {
     var bag = bag_watch()
     var phone = RememberedKeychain(id: UUID())
