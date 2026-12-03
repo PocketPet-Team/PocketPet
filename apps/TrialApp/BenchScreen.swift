@@ -151,7 +151,7 @@ struct BenchScreen: View {
   private func choice(_ title: String, @ViewBuilder picker: () -> some View) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Text(title).font(.subheadline).foregroundStyle(.secondary).accessibilityHidden(true)
-      picker().pickerStyle(.segmented)
+      picker().pickerStyle(.segmented).controlSize(.large)
     }.padding(.vertical, 4)
   }
 

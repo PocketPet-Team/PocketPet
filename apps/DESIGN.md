@@ -44,17 +44,17 @@ My pet opens on a woodland scene. Inky's pose, the phase label and two care mete
 
 Forest green marks actions, the phase label and Fullness. In dark appearance it becomes mint, and the prominent button label switches from white to black. The clearing page changes from pale green to deep green. The artwork switches from day to night. The Mood meter uses system orange.
 
-Research uses system blue for actions and the selected tab. Its navy instrument panel retains white status text, gray field labels and a fine grid in either appearance.
+Research uses deeper blue in light appearance and brighter blue in dark appearance for actions and the selected tab. The prominent replay action uses white text in light appearance and black text in dark appearance. The navy instrument panel retains white status text, a white spinner, gray field labels and a fine grid in either appearance.
 
 Status indicators use system green for an established link, system red for a failure or an active recording, and gray otherwise. A spinner replaces the dot while the app is searching or reconnecting. Text always accompanies the indicator.
 
 ## Typography
 
-Use Dynamic Type roles. Inky's name uses a bold rounded large title. The link status uses a semibold monospaced second-level title, with bold monospaced subheadlines for Source, Polling and Trace. Navigation rows pair a headline with a secondary subheadline. Meter values, timers, counts and logged milliseconds use tabular digits. Logged event identifiers use the monospaced design because they match the exported file.
+Use Dynamic Type roles. Inky's name uses a bold rounded large title. The instrument panel's link status uses a semibold monospaced second-level title and switches to a proportional subheadline at accessibility sizes. Source, Polling and Trace use bold monospaced subheadlines. Navigation rows pair a headline with a secondary subheadline. Meter values, timers, counts and logged milliseconds use tabular digits. Logged event identifiers use the monospaced design because they match the exported file.
 
 ## Layout
 
-Both tab roots scroll in a single column capped at 560 points. My pet uses 18-point side insets and Research uses 20. At accessibility text sizes, the two care meters, the Feed and Find buttons, the three research readouts and paired operator buttons each stack vertically.
+Both tab roots scroll in a single column capped at 560 points. My pet uses 18-point side insets and Research uses 20. At accessibility text sizes, the pet phase and source, the two care meters, the Feed and Find buttons, the three research readouts and paired operator buttons each stack vertically. Navigation rows place the icons above the labels to give the text the full row width.
 
 ## Elevation & Depth
 

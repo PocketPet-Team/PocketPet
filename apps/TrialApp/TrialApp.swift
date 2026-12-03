@@ -20,7 +20,7 @@ struct TrialApp: App {
         ResearchScreen(pet: delegate.companion, trace: delegate.companion.trace) { workspace = 0 }
           .tabItem { Label("Research", systemImage: "waveform.path.ecg") }.tag(1)
       }
-      .tint(workspace == 0 ? PetStyle.tint : .blue)
+      .tint(workspace == 0 ? PetStyle.tint : ResearchStyle.tint)
       .environmentObject(delegate.companion)
       .onAppear { delegate.companion.setForeground(phase == .active) }
       .onChange(of: phase) { delegate.companion.setForeground($0 == .active) }
@@ -48,6 +48,7 @@ struct RecorderScreen: View {
   @State private var exportName = ""
   @State private var exporting = false
   @State private var message: String?
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     let total = scenario.events.count
@@ -87,6 +88,7 @@ struct RecorderScreen: View {
               advance(all: true)
             } label: {
               PadLabel("Run to end", symbol: "forward.end")
+                .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
             }.buttonStyle(.borderedProminent)
           }
         }

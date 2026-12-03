@@ -66,7 +66,7 @@ struct ResearchScreen: View {
       }
       .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
       .navigationTitle("Research")
-    }.tint(.blue)
+    }.tint(ResearchStyle.tint)
   }
 
   private var trialProgress: String? {
@@ -83,12 +83,16 @@ struct ResearchScreen: View {
       StatusBadge(
         text: unpaired ? "No paired keychain" : pet.status, tone: unpaired ? .idle : pet.linkTone
       )
-      .font(.system(.title2, design: .monospaced).weight(.semibold)).foregroundStyle(.white)
+      .font(
+        typeSize.isAccessibilitySize
+          ? .subheadline.weight(.semibold) : .system(.title2, design: .monospaced).weight(.semibold)
+      )
+      .foregroundStyle(.white).tint(.white)
       Rectangle().fill(.white.opacity(0.25)).frame(height: 1)
       let layout =
         typeSize.isAccessibilitySize
         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-        : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
       layout {
         field("Source", pet.measurementSource)
         field("Polling", pet.tuning.pollSeconds == 0 ? "Off" : "\(pet.tuning.pollSeconds) s")

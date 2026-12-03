@@ -44,7 +44,7 @@ struct CompanionScreen: View {
             }
             if pet.batteryLow {
               Notice(
-                text: "Low battery · vibration paused", symbol: "battery.25percent",
+                text: "Low battery · vibration paused", symbol: lowBatterySymbol,
                 color: Color(uiColor: .systemOrange)
               ).transition(.opacity)
             }
@@ -97,11 +97,19 @@ struct CompanionScreen: View {
               pet.refresh()
             } label: {
               Label("Refresh pet", systemImage: "arrow.clockwise")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
           }
         }
       }
     }.tint(PetStyle.tint)
+  }
+
+  private var lowBatterySymbol: String {
+    if #available(iOS 17, *) { return "battery.25percent" }
+    return "battery.25"
   }
 
   private var clearing: some View {
@@ -144,14 +152,17 @@ struct CompanionScreen: View {
             link
           }
         }
-        HStack(alignment: .firstTextBaseline) {
+        let metadata = typeSize.isAccessibilitySize
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+          : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+        metadata {
           if let reading = pet.reading {
             Text(reading.phase.title).font(.headline).foregroundStyle(PetStyle.tint)
           } else if !pet.linked, let last = pet.tag?.lastSeen {
             Text("Last seen \(last.formatted(date: .abbreviated, time: .shortened))")
               .font(.subheadline).foregroundStyle(PetStyle.secondaryText)
           }
-          Spacer(minLength: 4)
+          if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
           if pet.simulated {
             Label("Simulator", systemImage: "iphone").font(.subheadline)
               .foregroundStyle(PetStyle.secondaryText)
@@ -185,8 +196,11 @@ struct CompanionScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }.buttonStyle(.bordered).controlSize(.large)
       }
-      Button("Stop searching", action: pet.stopSearch)
-        .frame(maxWidth: .infinity, minHeight: 44)
+      Button(action: pet.stopSearch) {
+        Text("Stop searching")
+          .frame(maxWidth: .infinity, minHeight: 44)
+          .contentShape(Rectangle())
+      }
     } else {
       if pet.status != "Choose your keychain" {
         StatusBadge(text: pet.status, tone: pet.linkTone)
@@ -199,8 +213,11 @@ struct CompanionScreen: View {
       .buttonStyle(.borderedProminent).controlSize(.large)
       .disabled(pet.benchPaused).padding(.top, 8)
       #if targetEnvironment(simulator)
-        Button("Try a simulated keychain", action: pet.useSimulatedKeychain)
-          .frame(maxWidth: .infinity, minHeight: 44).disabled(pet.benchPaused)
+        Button(action: pet.useSimulatedKeychain) {
+          Text("Try a simulated keychain")
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }.disabled(pet.benchPaused)
       #endif
     }
   }
@@ -214,15 +231,24 @@ private struct Meter: View {
 
   var body: some View {
     VStack(spacing: 8) {
-      HStack {
-        Label(label, systemImage: icon)
-        Spacer(minLength: 3)
-        Text("\(value)").monospacedDigit().bold().contentTransition(.numericText())
-      }.font(.subheadline)
+      let title = Label(label, systemImage: icon)
+      let number = Text("\(value)").monospacedDigit().bold().contentTransition(.numericText())
+      ViewThatFits(in: .horizontal) {
+        HStack {
+          title
+          Spacer(minLength: 3)
+          number
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          title
+          number
+        }.frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .font(.subheadline)
       GeometryReader { track in
         Capsule().fill(Color(uiColor: .tertiarySystemFill))
         Capsule().fill(color)
-          .frame(width: value == 0 ? 0 : max(8, track.size.width * CGFloat(value) / 100))
+          .frame(width: track.size.width * CGFloat(value) / 100)
       }.frame(height: 8)
     }
     .animation(.easeOut(duration: 0.45), value: value)

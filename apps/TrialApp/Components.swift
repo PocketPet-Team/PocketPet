@@ -25,6 +25,15 @@ enum PetStyle {
     })
 }
 
+enum ResearchStyle {
+  static let tint = Color(
+    uiColor: UIColor { trait in
+      trait.userInterfaceStyle == .dark
+        ? UIColor(red: 0, green: 0.57, blue: 1, alpha: 1)
+        : UIColor(red: 0, green: 0.34, blue: 0.72, alpha: 1)
+    })
+}
+
 /// Health of a link or session. A badge always pairs it with text, so color
 /// never carries the state alone.
 enum Tone {
@@ -83,25 +92,51 @@ struct NavRow: View {
   let symbol: String
   var status: String?
   var tone = Tone.plain
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    HStack(spacing: 14) {
-      Image(systemName: symbol).font(.body.weight(.medium)).foregroundStyle(.tint)
-        .frame(width: 36, height: 36)
-        .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 3) {
-        Text(title).font(.headline)
-        Text(detail).font(.subheadline).foregroundStyle(PetStyle.secondaryText)
-        if let status {
-          StatusBadge(text: status, tone: tone).font(.footnote.weight(.semibold)).monospacedDigit()
+    Group {
+      if typeSize.isAccessibilitySize {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack {
+            icon
+            Spacer()
+            disclosure
+          }
+          labels
+        }
+      } else {
+        HStack(spacing: 14) {
+          icon
+          labels
+          Spacer(minLength: 2)
+          disclosure
         }
       }
-      Spacer(minLength: 2)
-      Image(systemName: "chevron.right").font(.footnote.bold())
-        .foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
     }
     .padding(.horizontal, 16).padding(.vertical, 13).contentShape(Rectangle())
+  }
+
+  private var icon: some View {
+    Image(systemName: symbol).font(.system(size: 17, weight: .medium))
+      .foregroundStyle(.tint).frame(width: 36, height: 36)
+      .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+      .accessibilityHidden(true)
+  }
+
+  private var disclosure: some View {
+    Image(systemName: "chevron.right").font(.footnote.bold())
+      .foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
+  }
+
+  private var labels: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text(title).font(.headline)
+      Text(detail).font(.subheadline).foregroundStyle(PetStyle.secondaryText)
+      if let status {
+        StatusBadge(text: status, tone: tone).font(.footnote.weight(.semibold)).monospacedDigit()
+      }
+    }
   }
 }
 
