@@ -575,3 +575,38 @@ def test_formal_clock_windows_are_bound_to_the_csv_and_the_external_clock(tmp_pa
     ]
     with pytest.raises(ValueError, match="overlapping or reused phone_window"):
         cli.compare_runs(paired, seed=0)
+
+
+def test_desktop_sessions_serve_pilots_only(tmp_path):
+    raw = rq2_run(tmp_path, "crystal", False, "a")
+    csv = tmp_path / raw["capture"]
+    csv.write_text(
+        "Timestamp(ms),Current(uA),D0-D7\n" + "".join(f"{t},40,10000000\n" for t in range(1001))
+    )
+    packet = {"parameters": raw["observations"]["rq2"]["before"] | {"observedLFClock": "crystal"}}
+    rows = [
+        (0, "sessionStarted", {"session_id": "desk-session", "central": "desktop"}),
+        (8, "parametersRequested", {}),
+        (9, "parametersReceived", packet),
+        (1020, "parametersRequested", {}),
+        (1021, "parametersReceived", packet),
+    ]
+    log = tmp_path / "desktop.jsonl"
+    log.write_text(
+        "".join(
+            json.dumps({"event": e, "details": d, "phone_ms": t, "link_epoch": 1}) + "\n"
+            for t, e, d in rows
+        )
+    )
+    obs = cli.phone_window(
+        log, 10, 1009, "crystal", None, capture=csv, phone_at_capture_start_ms=10
+    )
+    assert obs["phone_window"]["central"] == "desktop"
+    raw["observations"]["rq2"] = obs
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(raw))
+    assert cli.summarize(path)["rq2"]["phone_window"]["central"] == "desktop"
+    raw["metadata"]["phase"] = "formal-frozen"
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="iPhone central"):
+        cli.summarize(path)
