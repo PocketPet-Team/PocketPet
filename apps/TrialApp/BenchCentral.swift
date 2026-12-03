@@ -21,7 +21,15 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   @Published private(set) var candidates: [Candidate] = []
   @Published private(set) var active = false
   @Published private(set) var status = "Ready"
-  @Published private(set) var lastEvent = ""
+  struct Entry: Identifiable {
+    let id: Int
+    let ms: Int64
+    let event: String
+  }
+
+  /// The newest logged rows, for the operator. The file keeps the full session.
+  @Published private(set) var recent: [Entry] = []
+  private var logged = 0
   @Published private(set) var canFind = false
   @Published private(set) var canReadParameters = false
   @Published private(set) var file: URL?
@@ -58,6 +66,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       return
     }
     logError = nil
+    recent = []
     active = true
     epoch = 0
     lastLinkLossMs = nil
@@ -97,7 +106,9 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       var row = try JSONSerialization.data(withJSONObject: record, options: .sortedKeys)
       row.append(10)
       try log.write(contentsOf: row)
-      lastEvent = "\(ms) ms · \(event)"
+      logged += 1
+      recent.insert(Entry(id: logged, ms: ms, event: event), at: 0)
+      if recent.count > 40 { recent.removeLast() }
     } catch {
       logError = error.localizedDescription
     }

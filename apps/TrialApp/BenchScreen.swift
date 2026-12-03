@@ -6,67 +6,174 @@ struct BenchScreen: View {
   @Environment(\.scenePhase) private var scenePhase
   @State private var distance = 1
   @State private var placement = "Line of sight"
+  @State private var began: Date?
 
   var body: some View {
     List {
-      Section("Session") {
-        LabeledContent("Bluetooth", value: bench.status)
+      Section {
+        HStack {
+          StatusBadge(text: bench.status, tone: bench.tone).font(.headline)
+          Spacer(minLength: 8)
+          if bench.active, let began {
+            Text(began, style: .timer).monospacedDigit().multilineTextAlignment(.trailing)
+              .foregroundStyle(.secondary).fixedSize().accessibilityLabel("Session time")
+          }
+        }
         if bench.active {
-          Button("End session") { endSession() }
+          Button(role: .destructive) {
+            endSession()
+          } label: {
+            Label("End session", systemImage: "stop.circle")
+          }
         } else {
-          Button("Start scanning") {
+          Button {
             guard !companion.trace.recording else { return }
             companion.pauseForBench()
             bench.begin(scene: String(describing: scenePhase))
-            if !bench.active { companion.resumeAfterBench() }
+            if bench.active { began = Date() } else { companion.resumeAfterBench() }
+          } label: {
+            Label("Start scanning", systemImage: "dot.radiowaves.left.and.right")
           }
           .disabled(companion.trace.recording)
-          if companion.tag != nil { Text("A live bench session pauses companion monitoring.") }
-          if let file = bench.file { ShareLink("Export phone log", item: file) }
+          if let file = bench.file {
+            ShareLink(item: file) {
+              Label("Export phone log", systemImage: "square.and.arrow.up")
+            }
+          }
         }
-        if let error = bench.logError { Text("Recording error: \(error)") }
+        if let error = bench.logError {
+          Label("Recording error: \(error)", systemImage: "exclamationmark.triangle.fill")
+            .foregroundStyle(Color(uiColor: .systemRed))
+        }
+      } header: {
+        Text("Session")
+      } footer: {
+        if !bench.active && companion.tag != nil {
+          Text("A live bench session pauses companion monitoring.")
+        }
       }
-      if !bench.candidates.isEmpty {
+
+      if bench.status == "Scanning" || !bench.candidates.isEmpty {
         Section("Select a tag") {
+          if bench.candidates.isEmpty {
+            StatusBadge(text: "Looking for PocketPet tags…", tone: .busy)
+              .foregroundStyle(.secondary)
+          }
           ForEach(bench.candidates) { tag in
-            Button("PocketPet · \(tag.id.uuidString.prefix(6)) · \(tag.signal) dBm") {
+            Button {
               bench.connect(tag)
+            } label: {
+              HStack {
+                Label {
+                  Text("PocketPet · \(tag.id.uuidString.prefix(6))")
+                } icon: {
+                  Image(systemName: "cellularbars", variableValue: tag.strength)
+                }
+                Spacer(minLength: 8)
+                Text("\(tag.signal) dBm").monospacedDigit().foregroundStyle(.secondary)
+              }
             }
           }
         }
       }
+
       if bench.active {
-        Section("Observations") {
-          Button("Mark departure") { bench.note("departureMarked") }
-          Button("Mark return") { bench.note("returnMarked") }
-          Button("Read link parameters") { bench.readParameters() }
-            .disabled(!bench.canReadParameters)
+        Section {
+          PadRow {
+            Button {
+              bench.note("departureMarked")
+            } label: {
+              PadLabel("Mark departure", symbol: "figure.walk.departure")
+            }
+            Button {
+              bench.note("returnMarked")
+            } label: {
+              PadLabel("Mark return", symbol: "figure.walk.arrival")
+            }
+          }.buttonStyle(.bordered)
+        } header: {
+          Text("Observations")
+        }
+        Section {
+          Button {
+            bench.readParameters()
+          } label: {
+            Label("Read link parameters", systemImage: "slider.horizontal.3")
+          }.disabled(!bench.canReadParameters)
         }
         Section("Nearby Find") {
-          Picker("Distance", selection: $distance) {
-            ForEach([1, 5, 10], id: \.self) { Text("\($0) m").tag($0) }
+          choice("Distance") {
+            Picker("Distance", selection: $distance) {
+              ForEach([1, 5, 10], id: \.self) { Text("\($0) m").tag($0) }
+            }
           }
-          Picker("Placement", selection: $placement) {
-            ForEach(["Line of sight", "In bag"], id: \.self) { Text($0) }
+          choice("Placement") {
+            Picker("Placement", selection: $placement) {
+              ForEach(["Line of sight", "In bag"], id: \.self) { Text($0) }
+            }
           }
-          Button("Send Find") {
+          Button {
             bench.sendFind(
               distance: distance, placement: placement, scene: String(describing: scenePhase))
+          } label: {
+            Label("Send Find", systemImage: "wave.3.right")
           }
           .disabled(!bench.canFind)
         }
-        if !bench.lastEvent.isEmpty { Section("Last event") { Text(bench.lastEvent) } }
+      }
+
+      if !bench.recent.isEmpty {
+        Section {
+          ForEach(bench.recent) { entry in
+            HStack(alignment: .firstTextBaseline) {
+              Text(entry.event).font(.system(.subheadline, design: .monospaced))
+              Spacer(minLength: 8)
+              Text("\(entry.ms) ms").font(.subheadline).monospacedDigit()
+                .foregroundStyle(.secondary)
+            }.accessibilityElement(children: .combine)
+          }
+        } header: {
+          Text("Recent events")
+        } footer: {
+          Text("Newest first. The exported phone log keeps every row.")
+        }
       }
     }
-    .navigationTitle("Bench session")
+    .navigationTitle("Bench session").navigationBarTitleDisplayMode(.inline)
+    .animation(.easeOut(duration: 0.25), value: bench.active)
+    .animation(.easeOut(duration: 0.25), value: bench.status)
     .onChange(of: scenePhase) { phase in
       if bench.active { bench.note("scenePhase", details: ["value": String(describing: phase)]) }
     }
     .onDisappear { endSession() }
   }
 
+  private func choice(_ title: String, @ViewBuilder picker: () -> some View) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(title).font(.subheadline).foregroundStyle(.secondary).accessibilityHidden(true)
+      picker().pickerStyle(.segmented)
+    }.padding(.vertical, 4)
+  }
+
   private func endSession() {
     bench.stop()
     companion.resumeAfterBench()
   }
+}
+
+extension BenchCentral {
+  fileprivate var tone: Tone {
+    switch status {
+    case "Connected": return .good
+    case "Ready", "Session ended": return .idle
+    case "Scanning", "Connecting", "Reconnecting", "Discovering service", "Checking Bluetooth":
+      return .busy
+    default: return .bad
+    }
+  }
+}
+
+extension BenchCentral.Candidate {
+  /// Map the usable RSSI span onto the four signal bars.
+  fileprivate var strength: Double { min(1, max(0, Double(signal + 100) / 55)) }
 }

@@ -46,17 +46,19 @@ Forest green marks actions, the phase label and Fullness. In dark appearance it 
 
 Research uses system blue for actions and the selected tab. Its navy instrument panel retains white status text, gray field labels and a fine grid in either appearance.
 
+Status indicators use system green for an established link, system red for a failure or an active recording, and gray otherwise. A spinner replaces the dot while the app is searching or reconnecting. Text always accompanies the indicator.
+
 ## Typography
 
-Use Dynamic Type roles. Inky's name uses a bold rounded large title. The link status uses a semibold monospaced title, with bold monospaced subheadlines for Source, Polling and Trace. Navigation rows pair a headline with a secondary subheadline. Meter values use bold tabular digits.
+Use Dynamic Type roles. Inky's name uses a bold rounded large title. The link status uses a semibold monospaced second-level title, with bold monospaced subheadlines for Source, Polling and Trace. Navigation rows pair a headline with a secondary subheadline. Meter values, timers, counts and logged milliseconds use tabular digits. Logged event identifiers use the monospaced design because they match the exported file.
 
 ## Layout
 
-Both tab roots scroll in a single column capped at 560 points. My pet uses 18-point side insets and Research uses 20. At accessibility text sizes, the two care meters, the Feed and Find buttons, and the three research readouts each stack vertically.
+Both tab roots scroll in a single column capped at 560 points. My pet uses 18-point side insets and Research uses 20. At accessibility text sizes, the two care meters, the Feed and Find buttons, the three research readouts and paired operator buttons each stack vertically.
 
 ## Elevation & Depth
 
-The pet portrait and settings rows sit on the system's secondary grouped background. Research uses a dark panel above a flat list with dividers. The custom panels have no drop shadows.
+The pet portrait and settings rows sit on the system's secondary grouped background. Research sets a dark panel above the same grouped rows on the system grouped background, so its tools match the forms they open. The custom panels have no drop shadows.
 
 ## Shapes
 
@@ -66,12 +68,20 @@ A single rounded rectangle clips the clearing and its white or dark system surfa
 
 **Clearing.** Before pairing, the welcome illustration introduces Inky. With a remembered keychain, a care snapshot supplies the pose and meter values. While awaiting a snapshot, the clearing stays empty. The illustration is hidden from VoiceOver and the text conveys the current state.
 
-**Care actions.** Feed uses a prominent bordered button and Find keys uses a bordered button beside it. Their availability follows the link and pet state. A low-battery label explains when vibration is paused. Location, separation alerts and forgetting the keychain belong in Keychain settings.
+**Care actions.** Feed uses a large prominent bordered button and Find keys uses a bordered button beside it. Their availability follows the link and pet state. Meal receipts and the low-battery warning appear as notices on the grouped surface below the buttons. Location, separation alerts and forgetting the keychain belong in Keychain settings.
 
-**Research tools.** Companion measurements, Live bench session and Simulated BLE trial have separate navigation rows. Each row includes a system symbol, title, description and disclosure indicator. The instrument panel identifies the selected source and whether a trace is recording.
+**Research tools.** Companion measurements, Live bench session and Simulated BLE trial have separate navigation rows. Each row includes a system symbol, title, description and disclosure indicator. A row shows a status line while its tool has a recording or trial in progress. The instrument panel identifies the selected source and whether a trace is recording.
+
+**Status badge.** A dot or spinner followed by the model's status text. It appears beside Inky's name, in the instrument panel, in connection rows and at the top of a bench session.
+
+**Operator pads.** Paired actions an operator taps at an exact moment, such as marking departure and return or stepping a replay, are large bordered buttons with a symbol above a short title. Bench choices with two or three options use segmented controls.
+
+**Event lists.** The bench session lists its newest logged rows by event identifier and elapsed milliseconds. The trial recorder shows replay progress above a log of named events.
 
 ## Do's and Don'ts
 
 - Do expose each meter's spoken label and value out of 100.
 - Do label simulator inputs and distinguish timing settings from observed events.
 - Don't show a remembered pet's pose or meters before its care snapshot arrives.
+- Don't color a synthetic trial's timeout counts as a pass or fail verdict.
+- Don't animate the event lists row by row. Fade state changes and keep motion under 0.5 seconds.
