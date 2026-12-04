@@ -7,18 +7,48 @@ import Testing
   var status = HapticAvailability.legacy
   #expect(status.permitsFind)
   status.discovered(supported: true)
+  #expect(status == .subscribing)
+  let needsInitialRead = status.subscriptionChanged(enabled: true)
+  #expect(needsInitialRead)
   #expect(status == .checking)
   #expect(!status.permitsFind)
-  status.receive([2, 0])
+  status.receive([2, 0], notifying: true)
   #expect(status == .unavailable)
   #expect(!status.permitsFind)
-  status.receive([1, 0])
+  status.receive([1, 0], notifying: true)
   #expect(status.permitsFind)
-  status.receive([1, 1])
+  status.receive([1, 1], notifying: true)
   status.discovered(supported: true)
-  status.receive([1, 0])
+  let readAfterInterlock = status.subscriptionChanged(enabled: true)
+  #expect(!readAfterInterlock)
+  status.receive([1, 0], notifying: true)
   #expect(status == .powerCycle)
   #expect(!status.permitsFind)
+}
+
+@Test func findRequiresLiveHapticNotificationsOnSupportingFirmware() {
+  var status = HapticAvailability.legacy
+  status.discovered(supported: true)
+  status.receive([1, 0], notifying: true)
+  #expect(!status.permitsFind)
+  let readAfterFailure = status.subscriptionChanged(enabled: false)
+  #expect(!readAfterFailure)
+  status.receive([1, 0], notifying: true)
+  #expect(status == .subscriptionFailed)
+
+  let readAfterRecovery = status.subscriptionChanged(enabled: true)
+  #expect(readAfterRecovery)
+  #expect(!status.permitsFind)
+  status.receive([1, 0], notifying: true)
+  #expect(status.permitsFind)
+  status.receive([1, 0], notifying: false)
+  #expect(!status.permitsFind)
+  let readAfterLoss = status.subscriptionChanged(enabled: false)
+  #expect(!readAfterLoss)
+  status.receive([1, 0], notifying: false)
+  #expect(!status.permitsFind)
+  status.receive([1, 1], notifying: false)
+  #expect(status == .powerCycle)
 }
 
 struct CompanionTests {

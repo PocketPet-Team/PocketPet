@@ -258,11 +258,20 @@ def test_phone_log_window(tmp_path, capsys):
         [row(10, "stateReceived")],
         [row(40, "subscription")],
         [row(8, "subscriptionRequested")],
+        [row(8, "hapticSubscriptionRequested"), row(9, "subscription")],
+        [row(20, "hapticSubscription", {"enabled": False})],
+        [row(8, "sensorSleepRequested")],
         [row(8, "findRequested")],
     ):
         write(start + middle + end)
         assert cli.main(args) == 1
     assert cli.main([*args, "--allow-activity"]) == 0
+
+    for bad in [row(5, "sensorSleep", {"verified": False}), row(5, "sensorSleepUnverified")]:
+        write(start + [bad] + end)
+        assert cli.main([*args, "--allow-activity"]) == 1
+    write(start + [row(5, "sensorSleepRequested"), row(6, "sensorSleep", {"verified": True})] + end)
+    assert cli.main(args) == 0
 
     packet["parameters"] = packet["parameters"] | {"observedLFClock": "RC"}
     write(start + end)

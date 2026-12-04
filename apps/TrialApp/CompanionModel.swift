@@ -229,8 +229,9 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
 
   func findReady(_ ready: Bool) { findWritable = ready }
   func hapticSupport(_ supported: Bool) { haptics.discovered(supported: supported) }
-  func hapticStatus(_ bytes: [UInt8]) {
-    haptics.receive(bytes)
+  func hapticSubscription(enabled: Bool) -> Bool { haptics.subscriptionChanged(enabled: enabled) }
+  func hapticStatus(_ bytes: [UInt8], notifying: Bool) {
+    haptics.receive(bytes, notifying: notifying)
     trace.note("hapticStatus", ["bytes": bytes, "powerCycleRequired": haptics == .powerCycle])
   }
   func careReady() {

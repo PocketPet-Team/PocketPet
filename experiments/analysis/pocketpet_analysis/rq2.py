@@ -27,6 +27,10 @@ FIELDS = {
 
 QUIET_MARKERS = {"button", "haptic", "transfer"}
 PHONE_TRAFFIC = {
+    "sensorSleepRequested",
+    "sensorSleep",
+    "hapticSubscriptionRequested",
+    "hapticSubscription",
     "hapticStatusRequested",
     "hapticStatus",
     "findRequested",
@@ -414,6 +418,14 @@ def phone_window(
     epoch = rows[first]["link_epoch"]
     if type(epoch) is not int or epoch <= 0:
         raise ValueError("missing established link at initial parameter read")
+    for row in rows:
+        if row.get("link_epoch") == epoch and (
+            row["event"] == "sensorSleepUnverified"
+            or (
+                row["event"] == "sensorSleep" and row.get("details", {}).get("verified") is not True
+            )
+        ):
+            raise ValueError("BMA400 sleep was not verified for this power run")
     invalid = {
         "bluetoothState",
         "serviceInvalidated",
@@ -447,10 +459,18 @@ def phone_window(
                 pending.add("subscription")
             elif event == "subscription":
                 pending.discard("subscription")
+            elif event == "hapticSubscriptionRequested":
+                pending.add("hapticSubscription")
+            elif event == "hapticSubscription":
+                pending.discard("hapticSubscription")
             elif event == "hapticStatusRequested":
                 pending.add("hapticStatus")
             elif event == "hapticStatus":
                 pending.discard("hapticStatus")
+            elif event == "sensorSleepRequested":
+                pending.add("sensorSleep")
+            elif event == "sensorSleep":
+                pending.discard("sensorSleep")
             elif event in ("disconnected", "bluetoothState", "serviceInvalidated"):
                 pending.clear()
         if pending:

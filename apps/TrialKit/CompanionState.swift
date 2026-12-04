@@ -5,22 +5,32 @@ enum KeychainPower: UInt8, Codable { case unavailable, normal, low }
 
 enum HapticAvailability {
   static let inhibitATTCode = 0x80
-  case legacy, checking, ready, unavailable, powerCycle
+  case legacy, subscribing, checking, ready, unavailable, subscriptionFailed, powerCycle
 
   var permitsFind: Bool { self == .legacy || self == .ready }
 
   mutating func discovered(supported: Bool) {
-    if self != .powerCycle { self = supported ? .checking : .legacy }
+    if self != .powerCycle { self = supported ? .subscribing : .legacy }
   }
 
-  mutating func receive(_ bytes: [UInt8]) {
+  // Read the initial value only once Core Bluetooth can deliver later interlocks.
+  mutating func subscriptionChanged(enabled: Bool) -> Bool {
+    guard self != .powerCycle else { return false }
+    self = enabled ? .checking : .subscriptionFailed
+    return enabled
+  }
+
+  mutating func receive(_ bytes: [UInt8], notifying: Bool) {
     // On a single link, even a late read cannot clear a reported interlock.
     guard self != .powerCycle else { return }
-    switch bytes {
-    case [1, 0]: self = .ready
-    case [1, 1]: self = .powerCycle
-    default: self = .unavailable
+    if bytes == [1, 1] {
+      self = .powerCycle
+      return
     }
+    guard notifying else { self = .subscriptionFailed; return }
+    // A queued read can arrive after subscription loss or rediscovery.
+    guard self == .checking || self == .ready || self == .unavailable else { return }
+    self = bytes == [1, 0] ? .ready : .unavailable
   }
 }
 

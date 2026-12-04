@@ -5,6 +5,7 @@ enum PetUUID {
   static let snapshot = uuid(10)
   static let bagWatch = uuid(11)
   static let hapticStatus = uuid(12)
+  static let sensorSleep = uuid(13)
   private static func uuid(_ n: Int) -> CBUUID {
     CBUUID(string: String(format: "D0F8%04X-B8BF-4FA6-A92B-FAD4AB69A07D", n))
   }
@@ -254,7 +255,9 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
       model?.hapticSupport(hapticStatus != nil)
       if let hapticStatus {
         if hapticStatus.isNotifying {
-          peripheral.readValue(for: hapticStatus)
+          if model?.hapticSubscription(enabled: true) == true {
+            peripheral.readValue(for: hapticStatus)
+          }
         } else {
           peripheral.setNotifyValue(true, for: hapticStatus)
         }
@@ -307,7 +310,9 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
       return
     }
     if characteristic === hapticStatus {
-      peripheral.readValue(for: characteristic)
+      if model?.hapticSubscription(enabled: error == nil && characteristic.isNotifying) == true {
+        peripheral.readValue(for: characteristic)
+      }
       return
     }
     guard characteristic === care else { return }
@@ -374,7 +379,8 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
       return
     }
     if characteristic === hapticStatus {
-      model?.hapticStatus(error == nil ? Array(characteristic.value ?? Data()) : [])
+      model?.hapticStatus(
+        error == nil ? Array(characteristic.value ?? Data()) : [], notifying: characteristic.isNotifying)
       return
     }
     guard characteristic === care || characteristic === snapshot else { return }
