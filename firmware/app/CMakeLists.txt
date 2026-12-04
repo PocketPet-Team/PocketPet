@@ -40,6 +40,7 @@ if(CONFIG_POCKETPET_COMPANION)
 endif()
 
 target_sources_ifdef(CONFIG_POCKETPET_PANEL app PRIVATE src/panel.c ${POCKETPET_CORE_DIR}/display_policy.c)
+target_sources_ifdef(CONFIG_POCKETPET_MEMORY_LCD app PRIVATE src/memory_lcd.c)
 if(CONFIG_POCKETPET_INKY)
     target_include_directories(app PRIVATE ../assets/black-cat)
     target_sources(app PRIVATE src/inky_view.c ../assets/black-cat/inky.c)

@@ -50,6 +50,8 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_BT_CTLR_LE_POWER_CONTROL));
 #define BUTTON_LOCKOUT_MS 50
 static struct k_spinlock queue_lock;
 static struct tag_queue event_queue;
+/* Under queue_lock, all queued Finds belong to the same warning generation. */
+static uint32_t queued_find_generation;
 
 static const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 static const struct gpio_dt_spec display_led = GPIO_DT_SPEC_GET_OR(DT_ALIAS(led0), gpios, {0});
@@ -113,6 +115,19 @@ static int show_pet(uint8_t mood, uint8_t fullness, uint8_t phase)
 static bool queue_event(enum tag_event event)
 {
     k_spinlock_key_t key = k_spin_lock(&queue_lock);
+    if (event == TAG_FIND && IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
+        uint32_t generation = motor_warning_generation();
+        if (!motor_can_start(generation)) {
+            k_spin_unlock(&queue_lock, key);
+            return false;
+        }
+        /* Finds still queued from before a warning edge are void. Dropping
+         * them here lets one stamp describe every Find in the queue. */
+        if (generation != queued_find_generation) {
+            tag_queue_discard_finds(&event_queue);
+            queued_find_generation = generation;
+        }
+    }
     bool queued = tag_queue_push(&event_queue, event);
     k_spin_unlock(&queue_lock, key);
     if (!queued) {
@@ -236,7 +251,7 @@ static void submit_state(uint32_t updates, uint64_t now_ms)
     }
 }
 
-static void apply_pet_action(enum pet_action action)
+static void apply_pet_action(enum pet_action action, uint32_t find_generation)
 {
     switch (action) {
     case PET_ACTION_REFRESH_DISPLAY:
@@ -258,13 +273,19 @@ static void apply_pet_action(enum pet_action action)
             break;
         }
 #endif
+        /* A board that would veto the effect gets no marker edge, so the
+         * request scores as a missed Find instead of a played one. */
+        if (IS_ENABLED(CONFIG_POCKETPET_MOTOR) && !motor_can_start(find_generation)) {
+            LOG_WRN("Find vetoed by the board");
+            break;
+        }
         markers_set_event(MARKER_EVENT_HAPTIC, true);
 #ifdef CONFIG_POCKETPET_COMPANION
         if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
             companion_set_motor_state(true, CONFIG_POCKETPET_FIND_INDICATION_MS);
         }
 #endif
-        if ((IS_ENABLED(CONFIG_POCKETPET_MOTOR) ? motor_start() :
+        if ((IS_ENABLED(CONFIG_POCKETPET_MOTOR) ? motor_start(find_generation) :
              gpio_pin_set_dt(&haptic_led, 1)) != 0) {
             if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
                 /* A failed I2C transaction leaves the actual GO bit uncertain. */
@@ -298,9 +319,17 @@ static void process_events(struct k_work *work)
     for (;;) {
         k_spinlock_key_t key = k_spin_lock(&queue_lock);
         bool available = tag_queue_pop(&event_queue, &event);
+        uint32_t find_generation = queued_find_generation;
         k_spin_unlock(&queue_lock, key);
         if (!available) {
             break;
+        }
+        if (event == TAG_FIND && IS_ENABLED(CONFIG_POCKETPET_MOTOR) &&
+            !motor_can_start(find_generation)) {
+            /* The battery warning changed after this Find was accepted. It
+             * gets no haptic marker, so it scores as a missed Find. */
+            LOG_WRN("Find cancelled by a battery warning");
+            continue;
         }
         if (event == TAG_SWITCH_TIMER && on_air != ADV_PHASE_FAST) {
             continue; /* A queued timer from an earlier advertising window. */
@@ -309,7 +338,7 @@ static void process_events(struct k_work *work)
         const struct tag_actions actions =
             tag_dispatch(&tag, event, now_ms, atomic_get(&notifications_enabled));
         pet_service_set_mood(tag.pet.mood);
-        apply_pet_action(actions.feedback);
+        apply_pet_action(actions.feedback, find_generation);
         if (!IS_ENABLED(CONFIG_POCKETPET_COMPANION) && IS_ENABLED(CONFIG_POCKETPET_PANEL) && event == TAG_UPDATE_DUE &&
             panel_present(tag.pet.mood, false) != 0) {
             LOG_WRN("Routine frame write failed");
@@ -394,6 +423,15 @@ static void find_indication_done(struct k_work *work)
         (void)gpio_pin_set_dt(&haptic_led, 0);
     }
     markers_set_event(MARKER_EVENT_HAPTIC, false);
+}
+
+/* The board removed the motor's drive. Stop now so the haptic marker and the
+ * motion mask end with the vibration and record the truncated effect. */
+static void find_cut_short(void)
+{
+    LOG_WRN("Find effect truncated by battery warning");
+    find_stop_at_ms = k_uptime_get();
+    (void)k_work_reschedule(&find_indication_timer, K_NO_WAIT);
 }
 
 #ifdef CONFIG_POCKETPET_COMPANION
@@ -677,6 +715,13 @@ int main(void)
         return 0;
     }
 
+    /* Before the first frame, so its pixel write is marked too. */
+    int err = markers_init();
+    if (err != 0) {
+        LOG_ERR("Marker init failed (%d)", err);
+        return 0;
+    }
+
 #ifdef CONFIG_POCKETPET_COMPANION
     if (companion_init(&tag.pet.mood, show_pet)) {
         LOG_ERR("Cannot load pet checkpoint");
@@ -689,18 +734,13 @@ int main(void)
         return 0;
     }
     pet_service_set_mood(tag.pet.mood);
-    int err = init_gpio();
+    err = init_gpio();
     if (err != 0) {
         LOG_ERR("GPIO init failed (%d)", err);
         return 0;
     }
-    err = markers_init();
-    if (err != 0) {
-        LOG_ERR("Marker init failed (%d)", err);
-        return 0;
-    }
 
-    if (IS_ENABLED(CONFIG_POCKETPET_MOTOR) && motor_init() != 0) {
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTOR) && motor_init(find_cut_short) != 0) {
         LOG_ERR("Motor initialization failed");
         return 0;
     }

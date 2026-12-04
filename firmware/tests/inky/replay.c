@@ -5,7 +5,9 @@
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/drivers/display.h>
+#include <zephyr/drivers/emul.h>
 #include <zephyr/drivers/gpio/gpio_emul.h>
+#include <zephyr/drivers/spi_emul.h>
 #include <zephyr/ztest.h>
 
 #include "inky.h"
@@ -20,12 +22,27 @@ extern void fixture_tilt(int16_t x);
 extern void fixture_motion_event(void);
 extern unsigned fixture_samples(void);
 extern bool fixture_playing(void);
+extern unsigned fixture_go_commands(void);
 extern void fixture_reject_motor_stop(bool reject);
+extern void fixture_reject_motor(bool reject);
 extern void fixture_reject_motion_status(bool reject);
 extern const struct bt_gatt_service_static care_service, pet_service;
 static const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 static const struct gpio_dt_spec wake = GPIO_DT_SPEC_GET(DT_ALIAS(pocketpet_wake), gpios);
 static const struct gpio_dt_spec warning = GPIO_DT_SPEC_GET(DT_ALIAS(pocketpet_battery_warning), gpios);
+/* gated.overlay adds the compact board's panel supply and haptic gate. */
+#define SUPPLY DT_COMPAT_GET_ANY_STATUS_OKAY(pocketpet_panel_supply)
+#define GATE DT_COMPAT_GET_ANY_STATUS_OKAY(pocketpet_haptic_gate)
+#define GATED (DT_NODE_EXISTS(SUPPLY) && DT_NODE_EXISTS(GATE))
+#if GATED
+static const struct gpio_dt_spec supply_enable = GPIO_DT_SPEC_GET(SUPPLY, enable_gpios);
+static const struct gpio_dt_spec supply_show = GPIO_DT_SPEC_GET(SUPPLY, show_gpios);
+static const struct gpio_dt_spec gate_enable = GPIO_DT_SPEC_GET(GATE, enable_gpios);
+static const struct gpio_dt_spec gate_arm = GPIO_DT_SPEC_GET(GATE, arm_gpios);
+static const struct gpio_dt_spec haptic_marker =
+    GPIO_DT_SPEC_GET_BY_IDX(DT_NODELABEL(bench_markers), gpios, 3);
+BUILD_ASSERT(MARKER_STATE_CHANNELS + MARKER_EVENT_HAPTIC == 3);
+#endif
 static bt_addr_le_t peer = {.type = BT_ADDR_LE_PUBLIC, .a.val = {1}};
 static max_align_t connection_token;
 static struct bt_conn *const link = (struct bt_conn *)&connection_token;
@@ -102,6 +119,161 @@ int __wrap_bt_gatt_notify_cb(struct bt_conn *conn, struct bt_gatt_notify_params 
 
 static uint8_t screen[INKY_PANEL_BYTES], expected[INKY_PANEL_BYTES];
 static unsigned attempts, fail_writes;
+#if GATED
+/*
+ * Model of the Memory LCD on the emulated SPI bus. It decodes what the
+ * application's serial link sends into the same screen the other replays
+ * record, and checks the link against the panel's rules as it goes:
+ * - nothing reaches an unpowered panel
+ * - the COM polarity changes only in a command of its own
+ * - the first frame after a start arrives while the panel is still blanked
+ * A transfer takes as long here as it does on the wire, so a link that
+ * holds the bus too long shows up as a late polarity change.
+ */
+#define LCD_ROW_BYTES (INKY_PANEL_WIDTH / 8)
+#define LCD_MODE_WRITE BIT(0)
+#define LCD_MODE_COM BIT(1)
+#define LCD_MODE_CLEAR BIT(2)
+static struct {
+    bool running, polarity, in_frame, first_frame, blanked;
+    unsigned transfers, clears, changes, changes_in_frames, power_ups, power_downs;
+    int64_t changed_at, shortest, longest;
+    uint32_t blanked_at;
+} lcd = {.shortest = INT64_MAX};
+
+static int lcd_transfer(const struct emul *target, const struct spi_config *config,
+                        const struct spi_buf_set *tx, const struct spi_buf_set *rx)
+{
+    ARG_UNUSED(target);
+    ARG_UNUSED(rx);
+    zassert_true(tx && tx->count == 1 && tx->buffers[0].len >= 2);
+    const uint8_t *bytes = tx->buffers[0].buf;
+    const size_t length = tx->buffers[0].len;
+    const uint8_t mode = bytes[0];
+    zassert_true((config->operation & SPI_TRANSFER_LSB) && (config->operation & SPI_CS_ACTIVE_HIGH));
+    zassert_equal(gpio_emul_output_get_dt(&supply_enable), 1, "bus traffic to an unpowered panel");
+    ++lcd.transfers;
+
+    const int64_t now = k_uptime_ticks();
+    const bool polarity = mode & LCD_MODE_COM;
+    if (mode & LCD_MODE_CLEAR) {
+        /* The link clears the pixel memory once to start and once to stop. */
+        zassert_equal(length, 2);
+        memset(screen, 0xff, sizeof(screen));
+        ++lcd.clears;
+        lcd.running = !lcd.running;
+        lcd.in_frame = false;
+        if (lcd.running) {
+            zassert_equal(gpio_emul_output_get_dt(&supply_show), 0, "started while shown");
+            lcd.first_frame = true;
+            lcd.polarity = polarity;
+            lcd.changed_at = now;
+        }
+    } else {
+        zassert_true(lcd.running, "traffic outside a started link");
+        if (polarity != lcd.polarity) {
+            zassert_true(length == 2 && !(mode & LCD_MODE_WRITE), "polarity changed in a pixel transfer");
+            lcd.shortest = MIN(lcd.shortest, now - lcd.changed_at);
+            lcd.longest = MAX(lcd.longest, now - lcd.changed_at);
+            lcd.changes += 1;
+            lcd.changes_in_frames += lcd.in_frame;
+            lcd.polarity = polarity;
+            lcd.changed_at = now;
+        }
+    }
+    if (mode & LCD_MODE_WRITE) {
+        zassert_equal((length - 2) % (LCD_ROW_BYTES + 2), 0);
+        const uint8_t *row = &bytes[1];
+        if (row[0] == 1) {
+            /* The top row opens a frame, which is one attempt as for the
+             * recording display. A failed frame leaves garbage behind. */
+            ++attempts;
+            if (lcd.first_frame) {
+                zassert_equal(gpio_emul_output_get_dt(&supply_show), 0, "shown before the first frame");
+            }
+            if (fail_writes) {
+                --fail_writes;
+                memset(screen, 0, sizeof(screen));
+                return -EIO;
+            }
+            lcd.in_frame = true;
+        }
+        for (; row < &bytes[length - 1]; row += LCD_ROW_BYTES + 2) {
+            zassert_true(row[0] >= 1 && row[0] <= INKY_PANEL_HEIGHT);
+            memcpy(&screen[(row[0] - 1) * LCD_ROW_BYTES], &row[1], LCD_ROW_BYTES);
+            if (row[0] == INKY_PANEL_HEIGHT) {
+                lcd.in_frame = false;
+                lcd.first_frame = false;
+            }
+        }
+    }
+    k_sleep(K_USEC((uint64_t)length * 8U * USEC_PER_SEC / config->frequency));
+    return 0;
+}
+static const struct spi_emul_api lcd_api = {.io = lcd_transfer};
+static int lcd_init(const struct emul *target, const struct device *parent)
+{
+    ARG_UNUSED(target);
+    ARG_UNUSED(parent);
+    return 0;
+}
+/* The link is a bus client and does not supply its own Zephyr device. */
+DEVICE_DT_DEFINE(DT_ALIAS(pocketpet_panel), NULL, NULL, NULL, NULL, POST_KERNEL, 80, NULL);
+EMUL_DT_DEFINE(DT_ALIAS(pocketpet_panel), lcd_init, NULL, NULL, &lcd_api, NULL);
+
+/* The supply pins, checked on every edge against the board's start and stop order. */
+static void supply_edge(const struct device *port, struct gpio_callback *cb, gpio_port_pins_t pins)
+{
+    static int enabled, shown;
+    ARG_UNUSED(port);
+    ARG_UNUSED(cb);
+    ARG_UNUSED(pins);
+    const int enable = gpio_emul_output_get_dt(&supply_enable);
+    const int show = gpio_emul_output_get_dt(&supply_show);
+    if (shown && !show) {
+        lcd.blanked = true;
+        lcd.blanked_at = k_cycle_get_32();
+    }
+    if (!enabled && enable) {
+        zassert_equal(gpio_pin_get_dt(&warning), 0, "panel supply enabled during a battery warning");
+        zassert_equal(show, 0, "panel supply enabled while shown");
+        ++lcd.power_ups;
+    }
+    if (enabled && !enable) {
+        zassert_false(lcd.running, "panel supply dropped under a running link");
+        zassert_equal(show, 0, "panel supply dropped while shown");
+        zassert_true(!lcd.blanked || k_cyc_to_us_floor32(k_cycle_get_32() - lcd.blanked_at) >= 30,
+                     "panel supply dropped within 30 us of blanking");
+        lcd.blanked = false;
+        ++lcd.power_downs;
+    }
+    enabled = enable;
+    shown = show;
+}
+static struct gpio_callback supply_wiring;
+
+static void expect_dark(const char *when)
+{
+    zassert_equal(gpio_emul_output_get_dt(&supply_enable), 0, "panel supply on %s", when);
+    zassert_equal(gpio_emul_output_get_dt(&supply_show), 0, "panel shown %s", when);
+    zassert_false(lcd.running, "panel link running %s", when);
+}
+
+/* The panel's reference condition allows 57 to 66 polarity changes a second. */
+static void check_com_cadence(void)
+{
+    const int64_t shortest_us = k_ticks_to_us_floor64(lcd.shortest);
+    const int64_t longest_us = k_ticks_to_us_ceil64(lcd.longest);
+    zassert_true(lcd.running && lcd.changes > 1000);
+    zassert_true(shortest_us >= USEC_PER_SEC / 66, "polarity changed after only %d us", (int)shortest_us);
+    zassert_true(longest_us <= USEC_PER_SEC / 57, "polarity held for %d us", (int)longest_us);
+    zassert_true(k_ticks_to_us_ceil64(k_uptime_ticks() - lcd.changed_at) <= USEC_PER_SEC / 57,
+                 "COM inversion stopped");
+    zassert_true(lcd.changes_in_frames > 0, "no frame was long enough to straddle a polarity change");
+    printk("PASS: %u COM polarity changes %d to %d us apart, %u of them inside a frame\n",
+           lcd.changes, (int)shortest_us, (int)longest_us, lcd.changes_in_frames);
+}
+#else
 static int record(const struct device *dev, uint16_t x, uint16_t y,
                   const struct display_buffer_descriptor *desc, const void *buf)
 {
@@ -118,6 +290,11 @@ static int record(const struct device *dev, uint16_t x, uint16_t y,
 }
 static DEVICE_API(display, recording_api) = {.write = record};
 DEVICE_DT_DEFINE(DT_ALIAS(pocketpet_panel), NULL, NULL, NULL, NULL, POST_KERNEL, 80, &recording_api);
+#endif
+
+/* Extra time a pose needs on the serial link, where a frame takes about 40 ms
+ * and may wait for the frame before it. The recording display is instant. */
+#define FRAME_MS (GATED ? 100 : 0)
 
 static bool sprite_matches(void)
 {
@@ -139,6 +316,15 @@ static uint16_t expect_pose(enum inky_clip clip, uint32_t elapsed, int timeout_m
     }
     zassert_true(sprite_matches(), "Missing clip %d at artistic time %u (writes %u)",
                  (int)clip, (unsigned)elapsed, attempts);
+#if GATED
+    /* The sprite is on the panel before the rows below it. Let the tag finish
+     * the frame, so the next step meets it as idle as after an instant write. */
+    while (lcd.in_frame) {
+        k_msleep(1);
+    }
+    /* The model ends the frame when its last transfer starts. */
+    k_msleep(5);
+#endif
     return delay;
 }
 
@@ -185,7 +371,8 @@ static void feed(uint8_t sequence)
     const struct bt_gatt_attr *attr = attribute(&care_service, 8);
     uint8_t bytes[FEED_BYTES] = {1, sequence};
     zassert_not_null(attr);
-    zassert_equal(attr->write(link, attr, bytes, sizeof(bytes), 0, 0), sizeof(bytes));
+    ssize_t written = attr->write(link, attr, bytes, sizeof(bytes), 0, 0);
+    zassert_equal(written, sizeof(bytes), "meal %u refused (%d)", sequence, (int)written);
     k_msleep(2);
 }
 
@@ -222,6 +409,20 @@ static void buttons_and_food(void)
     input(&button, false);
     expect_clip(INKY_EATING);
 
+    /* The third phone meal finds a full pet only if no point of fullness is
+     * digested after the second. Start the meals right after a digestion
+     * tick, so all three fall well inside one period. */
+    const struct bt_gatt_attr *snapshot = attribute(&care_service, 10);
+    uint8_t care[CARE_BYTES], fullness;
+    zassert_not_null(snapshot);
+    zassert_equal(snapshot->read(NULL, snapshot, care, sizeof(care), 0), sizeof(care));
+    fullness = care[2];
+    for (int waited = 0; care[2] == fullness && waited < 2 * CONFIG_POCKETPET_DIGESTION_S * 1000; ++waited) {
+        k_msleep(1);
+        zassert_equal(snapshot->read(NULL, snapshot, care, sizeof(care), 0), sizeof(care));
+    }
+    zassert_not_equal(care[2], fullness, "no digestion tick to align the meals with");
+
     /* Two accepted phone meals in the same reaction window restart its first
      * frame; replaying a receipt does not restart the animation. */
     feed(1);
@@ -253,6 +454,75 @@ static void movement(void)
     expect_clip(INKY_STRETCH);
 }
 
+#if GATED
+/* The fixture refused the haptic driver at boot. A Find must fail cleanly,
+ * the next one must bring the driver up, and a board veto must end it early. */
+static void gated_find(void)
+{
+    zassert_equal(find(1), 1);
+    k_msleep(100);
+    zassert_false(fixture_playing(), "the refused driver cannot play");
+    zassert_equal(gpio_emul_output_get_dt(&gate_enable), 0, "a failed start leaves the gate open");
+    zassert_equal(gpio_emul_output_get_dt(&haptic_marker), 0, "a failed start leaves its marker up");
+
+    fixture_reject_motor(false);
+    zassert_equal(find(1), 1);
+    k_msleep(300);
+    zassert_true(fixture_playing(), "the next Find must retry the driver's start-up");
+    zassert_equal(gpio_emul_output_get_dt(&gate_enable), 1);
+    zassert_equal(gpio_emul_output_get_dt(&gate_arm), 0, "the arm line is a pulse");
+    zassert_equal(gpio_emul_output_get_dt(&haptic_marker), 1);
+
+    zassert_ok(gpio_emul_input_set_dt(&warning, 0));
+    zassert_equal(gpio_emul_output_get_dt(&gate_enable), 0, "a veto must close the gate at once");
+    zassert_false(fixture_playing());
+    /* The marker follows from the work queue, behind at most one frame. */
+    k_msleep(100);
+    zassert_equal(gpio_emul_output_get_dt(&haptic_marker), 0, "a veto must end the haptic marker");
+    expect_dark("during a battery warning");
+    input(&warning, false);
+    k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS);
+    zassert_false(fixture_playing(), "a vetoed effect must not resume");
+    printk("PASS: haptic gate start-up retry and veto\n");
+}
+
+static K_SEM_DEFINE(queue_held, 0, 1);
+static K_SEM_DEFINE(queue_released, 0, 1);
+static void hold_queue(struct k_work *work)
+{
+    ARG_UNUSED(work);
+    k_sem_give(&queue_held);
+    (void)k_sem_take(&queue_released, K_SECONDS(2));
+}
+static K_WORK_DEFINE(queue_holder, hold_queue);
+
+/* A Find the tag accepted and then a battery warning: the Find is void, even
+ * if the warning has cleared again before the tag gets to it. */
+static void find_before_warning(void)
+{
+    const unsigned commands = fixture_go_commands();
+    k_work_submit(&queue_holder);
+    zassert_ok(k_sem_take(&queue_held, K_MSEC(500)));
+    zassert_equal(find(1), 1, "a healthy tag accepts the Find");
+    input(&warning, true);
+    input(&warning, false);
+    k_sem_give(&queue_released);
+    k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS);
+    zassert_equal(fixture_go_commands(), commands, "a Find from before the warning set GO");
+    zassert_false(fixture_playing());
+    zassert_equal(gpio_emul_output_get_dt(&gate_enable), 0);
+    zassert_equal(gpio_emul_output_get_dt(&haptic_marker), 0, "a void Find raised the haptic marker");
+
+    zassert_equal(find(1), 1);
+    k_msleep(300);
+    zassert_equal(fixture_go_commands(), commands + 1, "a fresh Find after the warning must play");
+    zassert_true(fixture_playing());
+    k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS);
+    zassert_false(fixture_playing());
+    printk("PASS: a battery warning voids the Finds accepted before it\n");
+}
+#endif
+
 static void links_and_power(void)
 {
     k_msleep(1000);
@@ -280,24 +550,42 @@ static void links_and_power(void)
     k_msleep(5);
     zassert_equal(attempts, before);
 
+#if GATED
+    gated_find();
+    find_before_warning();
+#endif
     zassert_true(find(0) < 0);
     zassert_equal(find(1), 1);
-    expect_pose(INKY_FIND, 0, 80);
+    expect_pose(INKY_FIND, 0, 80 + FRAME_MS);
     zassert_true(fixture_playing());
+#if GATED
+    zassert_equal(gpio_emul_output_get_dt(&gate_enable), 1, "playing behind a closed gate");
+#endif
     expect_clip(INKY_FIND);
     input(&button, true);
-    expect_pose(INKY_ATTENTIVE, 0, 60);
+    expect_pose(INKY_ATTENTIVE, 0, 60 + FRAME_MS);
     input(&button, false);
     k_msleep(100);
     input(&warning, true);
+#if GATED
+    /* The switched panel goes dark for the warning, so its low-power clip is
+     * only composed. The stop clears the pixel memory first. */
+    k_msleep(FRAME_MS);
+    expect_dark("during a battery warning");
+    for (size_t i = 0; i < sizeof(screen); ++i) {
+        zassert_equal(screen[i], 0xff, "pixel memory not cleared before the supply dropped");
+    }
+#else
     expect_clip(INKY_LOW_POWER);
+#endif
     zassert_true(find(1) < 0);
     before = attempts;
     k_msleep(180);
     zassert_equal(attempts, before);
     input(&warning, false);
     zassert_true(find(1) == 1);
-    expect_pose(INKY_FIND, 0, 60);
+    /* A switched panel first has to come back up and take the current pose. */
+    expect_pose(INKY_FIND, 0, 60 + (GATED ? 250 : 0));
     /* The button cuts off an in-flight Find. Its queued beat must not repaint. */
     input(&button, true);
     expect_clip(INKY_ATTENTIVE);
@@ -462,7 +750,27 @@ ZTEST(inky, test_tag_inputs_and_pixels)
         ztest_test_skip();
         return;
     }
+#if GATED
+    fixture_reject_motor(true);
+    gpio_init_callback(&supply_wiring, supply_edge, BIT(supply_enable.pin) | BIT(supply_show.pin));
+    zassert_ok(gpio_add_callback(supply_enable.port, &supply_wiring));
+    /* Power-on with the cell already low: BAT_WARN_N is active before the tag
+     * configures a single pin. The panel must stay off and the tag must still boot. */
+    zassert_ok(gpio_pin_configure_dt(&warning, GPIO_INPUT));
+    zassert_ok(gpio_emul_input_set_dt(&warning, 0));
+#endif
     zassert_ok(boot_tag());
+#if GATED
+    zassert_equal(gpio_emul_output_get_dt(&gate_enable), 0, "the gate stays closed after boot");
+    k_msleep(200);
+    expect_dark("after a boot under a battery warning");
+    zassert_true(lcd.transfers == 0 && lcd.power_ups == 0, "the panel was touched under a battery warning");
+    input(&warning, false);
+    k_msleep(200);
+    zassert_equal(lcd.power_ups, 1);
+    zassert_equal(gpio_emul_output_get_dt(&supply_show), 1, "the first frame must show the panel");
+    printk("PASS: panel held dark through a boot under a battery warning\n");
+#endif
     expect_clip(INKY_CONTENT);
     zassert_equal(screen[21 * 18 + 2] & BIT(2), 0);
     zassert_equal(screen[126 * 18 + 2] & BIT(2), 0);
@@ -488,13 +796,31 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     zassert_true(bytes[2] > CONFIG_POCKETPET_HUNGRY_AT);
     k_msleep((bytes[2] - CONFIG_POCKETPET_HUNGRY_AT - 1U) * CONFIG_POCKETPET_DIGESTION_S * 1000U);
     expect_clip(INKY_HUNGRY);
-    zassert_equal(seen, BIT(INKY_CLIP_COUNT) - 1);
+    /* The switched panel is dark whenever the low-power clip would show. */
+    zassert_equal(seen, (BIT(INKY_CLIP_COUNT) - 1) & ~(GATED ? BIT(INKY_LOW_POWER) : 0));
 
     /* Exhaust digestion first so no HUD change can rescue a failed draw. */
     k_msleep((CONFIG_POCKETPET_HUNGRY_AT + 1U) * CONFIG_POCKETPET_DIGESTION_S * 1000U);
     fail_writes = 1;
     input(&button, true);
-    expect_pose(INKY_ATTENTIVE, 0, 100);
+    expect_pose(INKY_ATTENTIVE, 0, 100 + FRAME_MS);
+#if GATED
+    /* The warning stops the panel, so the failing writes belong to the
+     * restart: the frame that follows the warning meets a broken bus. */
+    input(&warning, true);
+    k_msleep(FRAME_MS);
+    expect_dark("during a battery warning");
+    fail_writes = 12;
+    before = attempts;
+    input(&warning, false);
+    k_msleep(800);
+    zassert_equal(attempts, before + 4, "bounded panel retries");
+    fail_writes = 0;
+    expect_pose(INKY_ATTENTIVE, UINT32_MAX, 32000);
+    before = attempts;
+    k_msleep(200);
+    zassert_equal(attempts, before, "a recovered holding frame stays quiet");
+#else
     fail_writes = 12;
     before = attempts;
     input(&warning, true);
@@ -507,6 +833,7 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     zassert_equal(attempts, before, "a recovered holding frame stays quiet");
     input(&warning, false);
     expect_pose(INKY_ATTENTIVE, 0, 100);
+#endif
     watch_bag();
     connection_during_retry();
     /* Routine ticks accumulated while unsubscribed. The first submission
@@ -517,6 +844,19 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     subscription->cfg_changed(ccc, BT_GATT_CCC_NOTIFY);
     zassert_ok(k_sem_take(&state_submitted, K_MSEC(200)));
     zassert_equal(routine_attempts, 2);
+#if GATED
+    zassert_equal(gpio_emul_output_get_dt(&gate_enable), 0, "the gate stays closed between effects");
+    zassert_equal(gpio_emul_output_get_dt(&gate_arm), 0);
+    zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
+    zassert_true(lcd.power_downs >= 3 && lcd.power_ups == lcd.power_downs + 1 &&
+                 lcd.clears == lcd.power_ups + lcd.power_downs,
+                 "every stop clears the panel and every warning ends in a restart");
+    check_com_cadence();
+    printk("PASS: panel supply before the first frame, gate closed between effects\n");
+    printk("PASS: 15 Inky clips on the switched panel, real workqueue deadlines, retained pixels "
+           "and I/O recovery\n");
+#else
     printk("PASS: all 16 Inky clips, real workqueue deadlines, retained pixels and I/O recovery\n");
+#endif
 }
 ZTEST_SUITE(inky, NULL, NULL, NULL, NULL, NULL);

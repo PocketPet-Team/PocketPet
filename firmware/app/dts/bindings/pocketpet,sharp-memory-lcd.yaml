@@ -1,0 +1,21 @@
+description: |
+  SHARP Memory LCD with EXTMODE low, driven by the application's serial link.
+
+  The panel takes its COM polarity from the M1 bit of each command. The link
+  sends a polarity command every com-inversion-ms and fits pixel transfers
+  between two of them, so the cadence does not depend on pixel writes. It can
+  also stop all bus traffic, which a switched panel supply needs.
+
+  Zephyr's sharp,ls0xx driver suits a panel that stays powered.
+
+compatible: "pocketpet,sharp-memory-lcd"
+
+include: [spi-device.yaml, display-controller.yaml]
+
+properties:
+  com-inversion-ms:
+    type: int
+    required: true
+    description: |
+      Interval between COM polarity changes, in milliseconds. Take it from
+      the polarity-change rate the panel specification allows.

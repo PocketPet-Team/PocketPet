@@ -18,6 +18,10 @@ static const struct gpio_dt_spec lines[] = {
 BUILD_ASSERT(ARRAY_SIZE(lines) == MARKER_CHANNEL_COUNT,
              "ppk2-markers must list one GPIO per line in marker.h");
 
+#if DT_INST_NODE_HAS_PROP(0, pixel_gpios)
+static const struct gpio_dt_spec pixel_line = GPIO_DT_SPEC_INST_GET(0, pixel_gpios);
+#endif
+
 /* Guards the fields below and keeps a level change from being interrupted. */
 static struct k_spinlock lock;
 static enum marker_state current_state = MARKER_STATE_IDLE;
@@ -49,7 +53,14 @@ int markers_init(void)
             return err;
         }
     }
+#if DT_INST_NODE_HAS_PROP(0, pixel_gpios)
+    if (!gpio_is_ready_dt(&pixel_line)) {
+        return -ENODEV;
+    }
+    return gpio_pin_configure_dt(&pixel_line, GPIO_OUTPUT_INACTIVE);
+#else
     return 0;
+#endif
 }
 
 void markers_set_state(enum marker_state state)
@@ -68,4 +79,13 @@ void markers_set_event(enum marker_event event, bool active)
     WRITE_BIT(active_events, event, active);
     drive_lines();
     k_spin_unlock(&lock, key);
+}
+
+void markers_set_pixel(bool writing)
+{
+#if DT_INST_NODE_HAS_PROP(0, pixel_gpios)
+    (void)gpio_pin_set_dt(&pixel_line, writing);
+#else
+    ARG_UNUSED(writing);
+#endif
 }

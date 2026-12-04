@@ -1,0 +1,172 @@
+/*
+ * PocketPet compact revA: a Raytac MDBT50Q-1MV2 (nRF52840) tag.
+ *
+ * Every pin follows the "Clock and GPIO assignments" table in
+ * hardware/pcb/compact-revA/README.md. This definition builds but has not run
+ * on a board. Values marked provisional need a measurement before they are
+ * relied on.
+ *
+ * MOUNT_SENSE_N (P0.02) has no node: J6 and R18 are not fitted by default and
+ * the firmware does not read the contact.
+ */
+
+/dts-v1/;
+#include <nordic/nrf52840_qiaa.dtsi>
+#include <nordic/nrf52840_partition.dtsi>
+#include "pocketpet_compact_reva_nrf52840-pinctrl.dtsi"
+
+/ {
+	model = "PocketPet compact revA";
+	compatible = "pocketpet,compact-reva";
+
+	aliases {
+		sw0 = &pet_button;
+		pocketpet-motion = &pet_accelerometer;
+		pocketpet-wake = &motion_irq;
+		pocketpet-sensor-irq = &motion_irq;
+		pocketpet-motor = &pet_haptics;
+		pocketpet-panel = &pet_lcd;
+		pocketpet-battery-warning = &battery_warning;
+	};
+
+	inputs {
+		compatible = "gpio-keys";
+
+		/* SW1 and replay input J3.2. R3 pulls the net up. */
+		pet_button: button {
+			gpios = <&gpio0 11 GPIO_ACTIVE_LOW>;
+		};
+
+		/* BMA400 INT1, push-pull, also on TP8. */
+		motion_irq: motion-irq {
+			gpios = <&gpio0 12 GPIO_ACTIVE_HIGH>;
+		};
+
+		/*
+		 * Replay input J3.3, pulled up by R4 and pulled low by the rig's
+		 * optocoupler. reva-replay.overlay selects it as the wake input.
+		 */
+		replay_motion: replay-motion {
+			gpios = <&gpio0 17 GPIO_ACTIVE_LOW>;
+		};
+
+		/* BAT_WARN_N, buffered by U7 and driven push-pull. */
+		battery_warning: battery-warning {
+			gpios = <&gpio0 28 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	/* J4.3 to J4.7 carry lines 0 to 4. TP9 carries the pixel-write line. */
+	ppk2-markers {
+		compatible = "pocketpet,ppk2-markers";
+		gpios = <&gpio0 19 GPIO_ACTIVE_HIGH>, /* PPK2 D0: state bit 0 */
+			<&gpio0 20 GPIO_ACTIVE_HIGH>, /* PPK2 D1: state bit 1 */
+			<&gpio0 21 GPIO_ACTIVE_HIGH>, /* PPK2 D2: button */
+			<&gpio0 22 GPIO_ACTIVE_HIGH>, /* PPK2 D3: haptic */
+			<&gpio0 23 GPIO_ACTIVE_HIGH>; /* PPK2 D4: transfer */
+		pixel-gpios = <&gpio0 6 GPIO_ACTIVE_HIGH>; /* PPK2 D6 */
+	};
+
+	/*
+	 * LCD_PWR_EN reaches the 3.0 V panel regulator U6 through R17 and C14.
+	 * LCD_SHOW drives the panel's DISP input through U7 and U10. R14 and
+	 * R15 hold both low until the firmware configures the pins. The
+	 * firmware enables U6 only while BAT_WARN_N is inactive.
+	 */
+	panel-supply {
+		compatible = "pocketpet,panel-supply";
+		enable-gpios = <&gpio0 24 GPIO_ACTIVE_HIGH>;
+		show-gpios = <&gpio0 25 GPIO_ACTIVE_HIGH>;
+		/* Provisional. Replace with the settle time scoped at FPC 6 and 7. */
+		settle-ms = <50>;
+		/* The board guide's minimum. R17 and C14 delay U6 further. */
+		blank-us = <30>;
+	};
+
+	/*
+	 * HAPTIC_EN releases the clear input of latch U11 through U9, and a
+	 * rising HAPTIC_ARM edge then sets the DRV2605L's EN pin. R10 and R21
+	 * hold both low at reset. The 10 us guard comes from the board guide.
+	 * U9 also clears the latch while BAT_WARN_N is active.
+	 */
+	haptic-gate {
+		compatible = "pocketpet,haptic-gate";
+		enable-gpios = <&gpio0 16 GPIO_ACTIVE_HIGH>;
+		arm-gpios = <&gpio0 7 GPIO_ACTIVE_HIGH>;
+		guard-us = <10>;
+		/* Provisional: the Zephyr driver's own power-up delay. */
+		startup-us = <250>;
+	};
+};
+
+/* The module contains the REG1 inductors, as on Raytac's MDBT50Q demo board. */
+&reg1 {
+	regulator-initial-mode = <NRF5X_REG_MODE_DCDC>;
+};
+
+/* nRESET is P0.18 on J2.10. */
+&uicr {
+	gpio-as-nreset;
+};
+
+&gpiote {
+	status = "okay";
+};
+
+&gpio0 {
+	status = "okay";
+};
+
+&i2c0 {
+	compatible = "nordic,nrf-twim";
+	status = "okay";
+	pinctrl-0 = <&i2c0_default>;
+	pinctrl-1 = <&i2c0_sleep>;
+	pinctrl-names = "default", "sleep";
+	/* One register address plus the 32-byte bursts the Bosch API sends. */
+	zephyr,concat-buf-size = <33>;
+
+	/* U4, a BMA400 driven through the Bosch SensorAPI. */
+	pet_accelerometer: accelerometer@14 {
+		reg = <0x14>;
+	};
+
+	/*
+	 * U5 with the Vybronics VCLP1020B002L ERM. The haptic gate code
+	 * programs these values itself for every effect, after it has raised
+	 * EN, and never starts Zephyr's driver for this node. Overdrive is
+	 * clamped to the 3.0 V rated drive until a higher level is qualified.
+	 */
+	pet_haptics: haptics@5a {
+		compatible = "ti,drv2605";
+		reg = <0x5a>;
+		actuator-mode = "ERM";
+		vib-rated-mv = <3000>;
+		vib-overdrive-mv = <3000>;
+		zephyr,deferred-init;
+	};
+};
+
+&spi1 {
+	compatible = "nordic,nrf-spim";
+	status = "okay";
+	pinctrl-0 = <&spi1_default>;
+	pinctrl-1 = <&spi1_sleep>;
+	pinctrl-names = "default", "sleep";
+	cs-gpios = <&gpio0 15 GPIO_ACTIVE_HIGH>;
+
+	/*
+	 * 3502-R1 carrier in socket J5. EXTMODE and EXTCOMIN are grounded, so
+	 * COM inversion is serial: one command every 16 ms is about 62
+	 * polarity changes per second. The application's link sends nothing
+	 * until the panel supply is up, and nothing after a controlled stop.
+	 */
+	pet_lcd: display@0 {
+		compatible = "pocketpet,sharp-memory-lcd";
+		reg = <0>;
+		spi-max-frequency = <1000000>;
+		width = <144>;
+		height = <168>;
+		com-inversion-ms = <16>;
+	};
+};

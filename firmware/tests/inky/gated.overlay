@@ -1,0 +1,43 @@
+/*
+ * Puts the Inky replay behind the compact board's switched outputs, all on
+ * emulated pins: a panel supply, a latched haptic gate, and the application's
+ * serial Memory LCD link on an emulated SPI bus in place of the recording
+ * display. Build with gated.conf.
+ */
+&bench_gpio { ngpios = <12>; };
+&bench_motor { zephyr,deferred-init; };
+/* The board drives BAT_WARN_N push-pull, so the input has no pull-up. */
+&warning { gpios = <&bench_gpio 2 GPIO_ACTIVE_LOW>; };
+/delete-node/ &lcd;
+/ {
+    aliases { pocketpet-panel = &serial_lcd; };
+    panel-supply {
+        compatible = "pocketpet,panel-supply";
+        enable-gpios = <&bench_gpio 8 GPIO_ACTIVE_HIGH>;
+        show-gpios = <&bench_gpio 9 GPIO_ACTIVE_HIGH>;
+        settle-ms = <50>;
+        blank-us = <30>;
+    };
+    haptic-gate {
+        compatible = "pocketpet,haptic-gate";
+        enable-gpios = <&bench_gpio 10 GPIO_ACTIVE_HIGH>;
+        arm-gpios = <&bench_gpio 11 GPIO_ACTIVE_HIGH>;
+        guard-us = <10>;
+        startup-us = <250>;
+    };
+    spi-emulator@7f001000 {
+        compatible = "zephyr,spi-emul-controller";
+        reg = <0x7f001000 0x1000>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+        clock-frequency = <1000000>;
+        serial_lcd: display@0 {
+            compatible = "pocketpet,sharp-memory-lcd";
+            reg = <0>;
+            spi-max-frequency = <1000000>;
+            width = <144>;
+            height = <168>;
+            com-inversion-ms = <16>;
+        };
+    };
+};

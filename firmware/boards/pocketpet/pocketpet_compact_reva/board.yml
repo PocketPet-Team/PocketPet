@@ -1,0 +1,6 @@
+board:
+  name: pocketpet_compact_reva
+  full_name: PocketPet compact revA
+  vendor: pocketpet
+  socs:
+    - name: nrf52840

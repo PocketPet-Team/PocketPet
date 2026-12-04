@@ -66,13 +66,8 @@ static void render(int64_t now)
         if (delay) {
             next_at = now + delay;
         }
-#if DT_NODE_HAS_COMPAT(DT_ALIAS(pocketpet_panel), sharp_ls0xx)
-        else {
-            /* Refresh static LCD memory within the panel's two-hour limit.
-             * Serial VCOM is separate and remains owned by the LS0XX driver. */
-            next_at = now + 60 * 60 * 1000;
-        }
-#endif
+        /* A held frame needs no timer here: the panel refreshes its own
+         * static image (CONFIG_POCKETPET_PANEL_REFRESH_S). */
     }
     if (overlay_end && (!next_at || overlay_end < next_at)) {
         next_at = overlay_end;

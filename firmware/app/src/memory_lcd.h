@@ -1,0 +1,27 @@
+#ifndef POCKETPET_MEMORY_LCD_H
+#define POCKETPET_MEMORY_LCD_H
+
+#include <stdint.h>
+
+/*
+ * Serial link to a SHARP Memory LCD wired for serial COM inversion (EXTMODE
+ * low), selected by the pocketpet,sharp-memory-lcd compatible. One thread owns
+ * the bus. It sends a polarity command on a fixed schedule and fits each
+ * pixel transfer between two of them, so a frame never delays a polarity
+ * change.
+ *
+ * Each call blocks until the panel has the data. Call from one thread at a time.
+ */
+
+/* Clear the pixel memory and start COM inversion. The panel must have power. */
+int memory_lcd_start(void);
+
+/* Send a whole frame: one bit per pixel, rows from the top, bit 0 leftmost,
+ * a set bit white. Fails with -ENOTCONN unless the link is started. */
+int memory_lcd_write(const uint8_t *pixels);
+
+/* Clear the pixel memory and stop COM inversion. The bus stays idle from then
+ * on, so the panel supply can be switched off. */
+int memory_lcd_stop(void);
+
+#endif

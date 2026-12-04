@@ -119,9 +119,33 @@ static bool release_when_full(void)
     return true;
 }
 
+/* A battery warning voids the Finds accepted before it. Everything else in
+ * the queue keeps its place and order, and a held press keeps its release. */
+static bool finds_discarded(void)
+{
+    struct tag_queue queue = {0};
+    const enum tag_event queued[] = {TAG_FIND, TAG_TOUCH_DOWN, TAG_FIND, TAG_CONNECTED, TAG_FIND};
+    for (size_t i = 0; i < sizeof(queued) / sizeof(queued[0]); ++i) {
+        CHECK(tag_queue_push(&queue, queued[i]));
+    }
+    tag_queue_discard_finds(&queue);
+    CHECK(queue.count == 2 && queue.button_release_reserved);
+    CHECK(tag_queue_push(&queue, TAG_FIND));
+    const enum tag_event expected[] = {TAG_TOUCH_DOWN, TAG_CONNECTED, TAG_FIND};
+    enum tag_event event;
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+        CHECK(tag_queue_pop(&queue, &event) && event == expected[i]);
+    }
+    CHECK(!tag_queue_pop(&queue, &event));
+    tag_queue_discard_finds(&queue);
+    CHECK(queue.count == 0);
+    return true;
+}
+
 int main(void)
 {
-    if (!separation(false) || !separation(true) || !reconnect_when_full() || !release_when_full()) {
+    if (!separation(false) || !separation(true) || !reconnect_when_full() || !release_when_full() ||
+        !finds_discarded()) {
         return EXIT_FAILURE;
     }
     puts("Both reconnect/timer orderings passed, including resubscription and Find.");

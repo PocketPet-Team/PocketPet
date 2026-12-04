@@ -1,6 +1,6 @@
 # Firmware
 
-> **Status:** The portable pet state machine, the advertising policy, the sync policy, and their host replays are available. A first Zephyr application for the nRF52840 DK builds but has not run on hardware yet.
+> **Status:** The portable pet state machine, the advertising policy, the sync policy, and their host replays are available. A first Zephyr application for the nRF52840 DK builds but has not run on hardware yet. It also builds for a [compact revA board definition](#compact-reva-board), which has not run on a board either.
 
 ## Run on macOS
 
@@ -65,7 +65,7 @@ The combined `tag_replay` runs the [same event dispatcher](core/tag.c) as the Ze
 ## Target Platforms
 
 - **Bench bring-up & debugger-isolated fallback:** Nordic `nRF52840 DK`
-- **Planned compact tag:** `Raytac MDBT50Q-1MV2` (nRF52840 BLE module)
+- **Planned compact tag:** `Raytac MDBT50Q-1MV2` (nRF52840 BLE module), board target `pocketpet_compact_reva/nrf52840`
 
 ## Planned Subsystems
 
@@ -109,7 +109,7 @@ nrfutil sdk-manager toolchain launch --ncs-version v3.4.2 --shell
 west build -b nrf52840dk/nrf52840 -d <build-dir> <repo>/firmware/app
 ```
 
-Zephyr does not support spaces in source or build paths. If the clone path contains one, build through a link without spaces (a directory junction on Windows, a symlink elsewhere).
+Zephyr does not support spaces in source or build paths. If the clone path contains one, build through a link without spaces (a directory junction on Windows, a symlink elsewhere). On Windows, also keep the build directory path short. The companion image stops with `No such file or directory` on a dependency file once its object paths pass 260 characters.
 
 For the RQ2 comparison, build a second image that runs the LF clock from the calibrated RC oscillator:
 
@@ -167,6 +167,36 @@ to the initial interval to both builds. Before measuring, check each generated
 settings. Follow the [first separation trial](../docs/bench-analysis.md#first-rq3-pilot)
 to capture and score the two profiles.
 
+### Compact revA board
+
+[`boards/pocketpet/pocketpet_compact_reva`](boards/pocketpet/pocketpet_compact_reva/) describes the compact tag. Its pins follow the [revA pin table](https://github.com/PocketPet-Team/PocketPet/blob/2e41656824b67b541cb68aa044fc1090c0dababb/hardware/pcb/compact-revA/README.md#clock-and-gpio-assignments). The images below build with NCS v3.4.2, and CI builds them. None has run on a board. The display and haptic sequences below also run on emulated pins and an emulated SPI bus in the Inky replay ([`tests/inky/gated.overlay`](tests/inky/gated.overlay)).
+
+Pass the board root with every build. From a west workspace with the clone at `pocketpet`:
+
+```sh
+west build -b pocketpet_compact_reva/nrf52840 -d build/reva pocketpet/firmware/app -- \
+  -DBOARD_ROOT="$PWD/pocketpet/firmware"
+west build --no-sysbuild -b pocketpet_compact_reva/nrf52840 -d build/reva-companion pocketpet/firmware/app -- \
+  -DBOARD_ROOT="$PWD/pocketpet/firmware" -DEXTRA_CONF_FILE=companion.conf \
+  -DCONFIG_POCKETPET_MOTION=y -DBMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
+```
+
+Flash the tag only with images built for this board. A DK image drives the DK's LED pins and, in the companion profile, its QSPI flash pins. On the tag those pins are the LCD bus, the replay input and the marker lines.
+
+The board selects the SHARP panel and the motor, so the default image uses both where the DK image uses LEDs. Motion stays optional, as on the DK. `measurement.conf`, `clock-rc.conf` and the RQ2, RQ3 and RQ4 profiles apply unchanged. Every profile on the tag also powers the panel and runs its serial VCOM, which the DK measurement images do not, so compare captures only within one board.
+
+| Function | Behavior on the tag |
+| --- | --- |
+| Display | The application drives the panel through its own serial link ([`memory_lcd.c`](app/src/memory_lcd.c)). Zephyr's LS0XX driver cannot stop its VCOM thread, so it would keep driving the bus of an unpowered panel. Before the first frame the firmware checks BAT_WARN_N, raises LCD_PWR_EN, waits `settle-ms`, clears the pixel memory while the panel is blanked, writes the frame and raises LCD_SHOW. The 50 ms settle time is a placeholder until the panel rails are scoped. The link sends a COM polarity command every 16 ms as a transfer of its own. A frame goes out in 21 transfers of 8 rows, and each one starts only if it ends before the next polarity command, so a frame spans two to three polarity intervals at 1 MHz and delays none of them. The cadence on the board still has to be measured. A held image is rewritten after `CONFIG_POCKETPET_PANEL_REFRESH_S` without a pixel write (one hour by default, against the panel's two-hour limit), in every profile. |
+| Haptics | The gate code programs the DRV2605L itself and never starts Zephyr's driver, which configures the chip once and trusts it afterwards. Each Find checks BAT_WARN_N, raises HAPTIC_EN, waits 10 µs, checks BAT_WARN_N again, pulses HAPTIC_ARM for 10 µs and waits 250 µs. With EN high it checks the device ID, clears GO, resets the chip, writes the ERM configuration and the ROM effect, reads every register back and sets GO. A mismatch or a bus error ends the Find without vibration. Stopping clears GO and lowers HAPTIC_EN. The low EN pin stops the motor even when the bus write fails. The rated and overdrive voltages are both 3.0 V until overdrive is qualified. The board selects TI's ROM library B, one of the libraries for 3 V ERMs, as a pilot setting. Choose the library for the fitted motor from its measured rise and brake times. The chip also answers the bus with EN low, so a correct read-back does not prove that the motor moved. Motor onset needs a bench check. |
+| Battery warning | Every image refuses a Find while BAT_WARN_N is asserted, before the haptic marker rises. A vetoed request therefore shows no edge on line 3 and scores as a missed Find. The companion also rejects the phone's write. Any edge on BAT_WARN_N cancels the Finds accepted before it, so a request that was still queued cannot start the motor after the warning clears. A warning during an effect closes the gate at once and ends the indication, and the effect is not restarted. The marker falls when the tag's work queue reaches it, which can be one frame write later than the vibration ends. The panel supply stays off while the warning is asserted. A tag that boots under a warning leaves LCD_PWR_EN and LCD_SHOW low and sends nothing on the LCD bus. A warning during operation runs the controlled stop: clear the pixel memory, end the bus traffic, lower LCD_SHOW, wait 30 µs, lower LCD_PWR_EN. Once the warning clears, the firmware starts the panel again and draws the current frame. That start holds the tag's work queue for the settle time. The companion's low-power picture is therefore never visible on the tag. The phone still receives the low-power state. A warning shorter than the work queue's latency voids pending Finds but does not stop the panel. |
+| Motion and replay | The BMA400 interrupt is P0.12. For an isolated replay, build with motion enabled (`-DCONFIG_POCKETPET_MOTION=y` and `BMA400_API_DIR`, as in the companion command above) and add `-DEXTRA_DTC_OVERLAY_FILE=reva-replay.overlay`. The tag then wakes on J3.3 (P0.17, active low). Without motion enabled the overlay has no effect and the replay input is never read. The sensor keeps sensing and its interrupt pin keeps its polarity. |
+| Markers | Lines 0 to 4 are P0.19 to P0.23 on J4.3 to J4.7. P0.06 (TP9) is high during each pixel write, including the first frame after boot. [Wiring](../docs/ppk2-markers.md#wiring-on-the-compact-reva-board) |
+| Logs | The board has no UART. Logs go to SEGGER RTT over the SWD header. The shell commands for motion capture have not been built for an RTT shell on this board. |
+| LF clock | The default image runs from the crystal through links R12 and R13. `clock-rc.conf` selects the RC oscillator in firmware. The board guide also asks for both links to be opened, or the fitted network to be qualified, before an RC run. |
+
+MOUNT_SENSE_N (P0.02) has no firmware support.
+
 ### Flash
 
 `west flash -d <build-dir>` is the standard command for the DK, but it has not been run against a board yet. It needs SEGGER J-Link installed. For battery-input measurements, add `measurement.conf` to each arm of the comparison and check the generated configuration. Use a separate shell-enabled build for recording motion traces.
@@ -197,11 +227,11 @@ For a paired sensor-polling image, use a distinct build directory and add `-DCON
 
 The motion-enabled companion also exposes [Bag watch](../docs/companion.md#watch-a-resting-bag). The connected iPhone selects the quiet period for each watch. The firmware confirms movement using the configured `POCKETPET_BAG_MIN_GAP_MS` and `POCKETPET_BAG_WINDOW_MS`.
 
-The optional `companion-warning.overlay` expects a driven active-low voltage-warning signal on P0.28. Add it only for a wired input. Without it the phone reports no voltage-warning capability. Physical compact revA bring-up needs its own reviewed board definition, display power/VCOM and haptic enable/ARM sequence. The DK motion wiring and the virtual display overlay target the DK and the emulator respectively. [Gestures, state transitions and paired experiments](../docs/companion.md)
+The optional `companion-warning.overlay` expects a driven active-low voltage-warning signal on P0.28. Add it only for a wired input. Without it the phone reports no voltage-warning capability. The compact revA tag has its own [board definition](#compact-reva-board) with the display power and haptic enable sequences. The DK motion wiring and the virtual display overlay target the DK and the emulator respectively. [Gestures, state transitions and paired experiments](../docs/companion.md)
 
 ### Inky on the Memory LCD
 
-The companion selects Inky automatically with an enabled `pocketpet-panel` alias measuring 144 columns by 168 rows. The DK breakout overlay selects the SHARP LS0XX SPI driver. It uses header D10 for active-high CS, D11 for MOSI and D13 for SCLK on a stock Adafruit 3502 in serial VCOM mode. The driver's requested VCOM interval is 16 ms. The display worker refreshes a held SHARP image after one hour without a pixel write. Actual inversion cadence, panel orientation and optical latency need measurement. Use the compact board's own power sequence and pin map for physical revA bring-up.
+The companion selects Inky automatically with an enabled `pocketpet-panel` alias measuring 144 columns by 168 rows. The DK breakout overlay selects the SHARP LS0XX SPI driver. It uses header D10 for active-high CS, D11 for MOSI and D13 for SCLK on a stock Adafruit 3502 in serial VCOM mode. The driver's requested VCOM interval is 16 ms. The panel code rewrites a held SHARP image after one hour without a pixel write (`CONFIG_POCKETPET_PANEL_REFRESH_S`), in the bench profiles as well as in Inky. On this DK overlay a frame is one bus transaction of about 27 ms at 1 MHz, and the driver's VCOM thread waits for it. Actual inversion cadence, panel orientation and optical latency need measurement. The compact board has its own pin map and power sequence, described under [Compact revA board](#compact-reva-board).
 
 ```sh
 west build --no-sysbuild -b nrf52840dk/nrf52840 -d build/inky-dk pocketpet/firmware/app -- \
@@ -223,7 +253,7 @@ qemu-system-arm -machine mps2-an385 -nographic -icount shift=0,align=off,sleep=o
   -kernel build/inky-replay/zephyr/zephyr.elf
 ```
 
-Look for `PASS: all 16 Inky clips` and `PROJECT EXECUTION SUCCESSFUL`. Exit an idle QEMU console with Ctrl-A, X. The synthetic replay covers software trigger ordering, framebuffer contents and stopping the animation timer. Physical BLE, visible LCD response and battery-input charge require the tag. [Clip artwork and pixel format](assets/black-cat/README.md)
+Look for `PASS: all 16 Inky clips` and `PROJECT EXECUTION SUCCESSFUL`. Exit an idle QEMU console with Ctrl-A, X. Add `-DEXTRA_DTC_OVERLAY_FILE=gated.overlay -DEXTRA_CONF_FILE=gated.conf` to run the same replay behind the compact board's panel supply and haptic gate on emulated pins, with the application's serial LCD link on an emulated SPI bus. A model of the panel decodes every transfer and takes as long as the bus would. That run boots under a battery warning and checks that the panel stays unpowered and untouched until the warning clears. It checks the start and stop order of the supply pins, a haptic start-up that fails and is retried, a board veto during an effect, and a Find that was accepted before a warning and must not play after it. At the end it requires every COM polarity change to have come 1/66 s to 1/57 s after the one before, including those inside a frame. Look for `PASS: panel held dark through a boot under a battery warning`, `PASS: haptic gate start-up retry and veto`, `PASS: a battery warning voids the Finds accepted before it` and the `COM polarity changes` line. The low-power clip is only composed in this run, because the panel is dark while the warning lasts, so the last line reads `PASS: 15 Inky clips on the switched panel`. The synthetic replay covers software trigger ordering, framebuffer contents and stopping the animation timer. Physical BLE, visible LCD response and battery-input charge require the tag. [Clip artwork and pixel format](assets/black-cat/README.md)
 
 ### Bench adapters
 
@@ -232,7 +262,7 @@ Enable the adapters separately from the default LED firmware. The tag uses the s
 | Option | Behavior and hardware contract |
 | --- | --- |
 | `POCKETPET_PANEL` | `pocketpet-panel` selects a full-width, byte-aligned monochrome display. Boot draws the first frame. Buttons change the expression immediately. Routine ticks update the mood bar. For a SHARP LS0XX panel, configure continuous VCOM via its driver (EXTCOMIN or serial inversion) independently of frame traffic. |
-| `POCKETPET_DISPLAY_RETAIN` | Retention skips an unchanged frame after a successful write. The redraw baseline sends the identical pixels on every routine tick. Use both configurations with and without `POCKETPET_SYNC_MAX_HOLD_MS` to separate display and transfer effects. |
+| `POCKETPET_DISPLAY_RETAIN` | Retention skips an unchanged frame after a successful write. The redraw baseline sends the identical pixels on every routine tick. Use both configurations with and without `POCKETPET_SYNC_MAX_HOLD_MS` to separate display and transfer effects. On a SHARP Memory LCD both configurations also rewrite a held image once `POCKETPET_PANEL_REFRESH_S` (3600 s by default) passes without a pixel write, so a retained image costs one frame write an hour. Keep the value identical within a pair. |
 | `POCKETPET_MOTOR` | `pocketpet-motor` selects a `ti,drv2605` I²C device configured for ERM. Set rated and maximum drive voltage for the actual motor. Select the same ROM effect and library for both runs. The haptic marker stays active until the stop succeeds. Failed stops retry after 25 ms, doubling up to 1 s, with companion motion masked throughout. Establish actual motor onset using the physical reference. |
 | `POCKETPET_MOTION` | The Bosch SensorAPI initializes a BMA400 on the `pocketpet-motion` I²C node and keeps it in normal sensing mode. Both roles use 100 Hz, ±2 g and the same GEN1 any-axis detector. Threshold and duration are Kconfig inputs. Their defaults are bring-up values. |
 | `POCKETPET_MOTION_POLL` | The baseline reads latched status and acceleration at the configured period. The interrupt candidate attaches the `pocketpet-wake` GPIO and reads the sensor after an active edge. For physical acquisition use INT1. For an isolated bench replay route the rig to the MCU wake input while the sensor remains active. Avoid electrically joining driven outputs. |

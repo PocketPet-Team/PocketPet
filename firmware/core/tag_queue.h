@@ -16,5 +16,6 @@ struct tag_queue {
 
 bool tag_queue_push(struct tag_queue *queue, enum tag_event event);
 bool tag_queue_pop(struct tag_queue *queue, enum tag_event *event);
+void tag_queue_discard_finds(struct tag_queue *queue);
 
 #endif

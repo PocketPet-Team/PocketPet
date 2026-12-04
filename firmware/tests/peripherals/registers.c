@@ -1,6 +1,9 @@
-/* Minimal register fixtures for exercising bus traffic. Only chip identity
- * and self-clearing reset bits model device behavior. */
+/* Minimal register fixtures for exercising bus traffic. Only chip identity,
+ * self-clearing reset bits and the haptic gate's latch model device behavior. */
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/gpio/gpio_emul.h>
 #include <zephyr/drivers/i2c_emul.h>
+#include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
 #include "bma400.h"
@@ -13,12 +16,60 @@ static unsigned samples;
 static atomic_t fail_sample;
 static atomic_t reject_motion_status;
 static atomic_t reject_motor_stop;
+static atomic_t reject_motor;
 static K_SEM_DEFINE(sample_started, 0, 1);
 
 void fixture_fail_next_sample(void) { atomic_set(&fail_sample, 1); }
 void fixture_reject_motion_status(bool reject) { atomic_set(&reject_motion_status, reject); }
 void fixture_reject_motor_stop(bool reject) { atomic_set(&reject_motor_stop, reject); }
+/* The haptic driver answers nothing, as on a bus fault. */
+void fixture_reject_motor(bool reject) { atomic_set(&reject_motor, reject); }
 int fixture_wait_for_sample(void) { return k_sem_take(&sample_started, K_SECONDS(1)); }
+
+#define GATE DT_COMPAT_GET_ANY_STATUS_OKAY(pocketpet_haptic_gate)
+#if DT_NODE_EXISTS(GATE)
+/*
+ * The board's latch between the gate pins and the driver's EN pin. A low
+ * enable request or an active battery warning clears it. A rising arm edge
+ * sets it while neither holds it clear. The driver keeps answering the bus
+ * and keeps its registers with EN low, so only this output tells whether a
+ * GO bit moves the motor.
+ */
+static const struct gpio_dt_spec gate_enable = GPIO_DT_SPEC_GET(GATE, enable_gpios);
+static const struct gpio_dt_spec gate_arm = GPIO_DT_SPEC_GET(GATE, arm_gpios);
+static const struct gpio_dt_spec gate_warning =
+    GPIO_DT_SPEC_GET(DT_ALIAS(pocketpet_battery_warning), gpios);
+static struct gpio_callback gate_wiring;
+static bool driver_enabled, arm_was_high;
+
+static void gate_changed(const struct device *port, struct gpio_callback *cb, gpio_port_pins_t pins)
+{
+    ARG_UNUSED(port);
+    ARG_UNUSED(cb);
+    ARG_UNUSED(pins);
+    bool arm_high = gpio_emul_output_get_dt(&gate_arm) > 0;
+    if (gpio_emul_output_get_dt(&gate_enable) <= 0 || gpio_pin_get_dt(&gate_warning) != 0) {
+        driver_enabled = false;
+    } else if (arm_high && !arm_was_high) {
+        driver_enabled = true;
+    }
+    arm_was_high = arm_high;
+}
+
+static int wire_gate(void)
+{
+    gpio_init_callback(&gate_wiring, gate_changed,
+                       BIT(gate_enable.pin) | BIT(gate_arm.pin) | BIT(gate_warning.pin));
+    return gpio_add_callback(gate_enable.port, &gate_wiring);
+}
+SYS_INIT(wire_gate, APPLICATION, 0);
+#else
+static const bool driver_enabled = true;
+#endif
+
+/* GO writes that set the bit, whether or not the latch lets the motor move. */
+static unsigned go_commands;
+unsigned fixture_go_commands(void) { return go_commands; }
 
 static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int addr)
 {
@@ -28,6 +79,9 @@ static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int 
     }
     uint8_t *regs = target->data;
     uint8_t reg = msgs[0].buf[0];
+    if (regs == motor_regs && atomic_get(&reject_motor)) {
+        return -EIO;
+    }
     if (regs == sensor_regs && reg == BMA400_REG_INT_STAT0 && atomic_get(&reject_motion_status)) {
         return -EIO;
     }
@@ -53,6 +107,9 @@ static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int 
                     return -EIO;
                 }
                 regs[reg] = msgs[i].buf[j];
+                if (regs == motor_regs && reg == 0x0c && (msgs[i].buf[j] & 1)) {
+                    ++go_commands;
+                }
                 if (regs == motor_regs && reg == 1) {
                     regs[reg] &= 0x7f; /* RESET clears after reboot. */
                 }
@@ -75,7 +132,7 @@ bool fixture_sensor_active(void)
 {
     return (sensor_regs[BMA400_REG_ACCEL_CONFIG_0] & 3) == BMA400_MODE_NORMAL;
 }
-bool fixture_playing(void) { return (motor_regs[0x0c] & 1U) != 0; }
+bool fixture_playing(void) { return driver_enabled && (motor_regs[0x0c] & 1U) != 0; }
 
 static const struct i2c_emul_api api = {.transfer = transfer};
 /* The Bosch API is a bus client and does not supply its own Zephyr device. */

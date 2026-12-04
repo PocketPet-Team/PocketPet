@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - firmware/app/**
+      - firmware/boards/**
       - firmware/assets/black-cat/**
       - firmware/core/**
       - firmware/west.yml
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - firmware/app/**
+      - firmware/boards/**
       - firmware/assets/black-cat/**
       - firmware/core/**
       - firmware/west.yml
@@ -57,6 +59,27 @@ jobs:
           "-DEXTRA_DTC_OVERLAY_FILE=companion-motion.overlay;companion-display-dk.overlay;companion-warning.overlay"
           -DBMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
           -DCONFIG_POCKETPET_MOTION=y -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+      - name: Build the compact revA images
+        run: |
+          board=pocketpet_compact_reva/nrf52840
+          common=("-DBOARD_ROOT=$PWD/pocketpet/firmware" -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y)
+          motion=(-DCONFIG_POCKETPET_MOTION=y "-DBMA400_API_DIR=$(west list bma400-api -f '{abspath}')")
+          west build -b "$board" -d build/reva pocketpet/firmware/app -- "${common[@]}"
+          west build --no-sysbuild -b "$board" -d build/reva-companion pocketpet/firmware/app -- \
+            "${common[@]}" "${motion[@]}" -DEXTRA_CONF_FILE=companion.conf
+          west build --no-sysbuild -b "$board" -d build/reva-replay pocketpet/firmware/app -- \
+            "${common[@]}" "${motion[@]}" -DEXTRA_CONF_FILE=measurement.conf \
+            -DEXTRA_DTC_OVERLAY_FILE=reva-replay.overlay
+          grep -x 'CONFIG_POCKETPET_MOTOR=y' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_POCKETPET_MEMORY_LCD=y' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_POCKETPET_PANEL_REFRESH_S=3600' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_USE_SEGGER_RTT=y' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_LOG_BACKEND_RTT=y' build/reva/app/zephyr/.config
+          grep -x '# CONFIG_SERIAL is not set' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_POCKETPET_INKY=y' build/reva-companion/zephyr/.config
+          for option in SERIAL CONSOLE LOG; do
+            grep -x "# CONFIG_${option} is not set" build/reva-replay/zephyr/.config
+          done
       - name: Build the two RQ3 measurement images
         run: |
           for schedule in fixed switching; do

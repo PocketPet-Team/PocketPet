@@ -14,3 +14,11 @@ properties:
       Marker lines in channel order, starting with the line wired to PPK2
       logic channel D0. They must be SoC GPIOs, because the firmware drives
       them from interrupt context.
+
+  pixel-gpios:
+    type: phandle-array
+    description: |
+      Optional line that is high while the firmware writes pixels to the
+      display. It is outside the marker.h layout, so wire it to a spare PPK2
+      channel and add it to the manifest by hand. Serial VCOM commands sent
+      by the display driver do not raise it.

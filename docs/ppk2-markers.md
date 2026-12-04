@@ -27,7 +27,7 @@ Lines 0 and 1 form a binary code, line 0 least significant.
 
 All lines are low before the firmware configures them, so the time before that reads as `idle` with no event.
 
-PPK2 channels D5 to D7 are unused. Motion wakes (RQ1) and a display refresh that is separate from a button press (RQ4) have no line yet.
+The layout uses PPK2 channels D0 to D4. On the DK, motion wakes (RQ1) and a display refresh that is separate from a button press (RQ4) have no line. The [compact revA board](#wiring-on-the-compact-reva-board) wires D5 to D7 to signals outside the layout. The analysis does not read those channels yet.
 
 ## When the lines change
 
@@ -64,6 +64,23 @@ These pins are a provisional bench assignment from [`firmware/app/boards/nrf5284
 | 4 | P1.07 | D6 | D4 |
 
 The logic port also needs a reference voltage and ground. Follow Nordic's [Logic port](https://docs.nordicsemi.com/bundle/ug_ppk2/page/UG/ppk/logic_port.html) guide for those connections and for the supported voltage range.
+
+## Wiring on the compact revA board
+
+The [board definition](../firmware/boards/pocketpet/pocketpet_compact_reva/pocketpet_compact_reva_nrf52840.dts) takes these pins from the [revA pin table](https://github.com/PocketPet-Team/PocketPet/blob/2e41656824b67b541cb68aa044fc1090c0dababb/hardware/pcb/compact-revA/README.md#clock-and-gpio-assignments). J4.1 carries the reference voltage and J4.2 is ground. The firmware has not run on this board and no capture has been taken from it.
+
+| Signal | Tag pin | Probe point | PPK2 channel |
+| --- | --- | --- | --- |
+| Line 0 | P0.19 | J4.3 | D0 |
+| Line 1 | P0.20 | J4.4 | D1 |
+| Line 2 | P0.21 | J4.5 | D2 |
+| Line 3 | P0.22 | J4.6 | D3 |
+| Line 4 | P0.23 | J4.7 | D4 |
+| BMA400 interrupt (hardware) | P0.12 | TP8 | D5 |
+| Pixel write (firmware) | P0.06 | TP9 | D6 |
+| Battery warning (hardware) | P0.28 | TP10 | D7 |
+
+The pixel line is the optional `pixel-gpios` property of the marker node. It is high while the firmware sends a frame to the display, which spans two to three of the 16 ms COM polarity commands. A polarity command outside a frame does not raise it. The hourly rewrite of a held image raises it like any other frame. `CONFIG_POCKETPET_PPK2_MARKERS=n` disables it with the other lines.
 
 Another board supplies its own lines with a devicetree node:
 
