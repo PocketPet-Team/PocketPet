@@ -5,7 +5,7 @@
 
 /* U4 shares the unswitched MCU rail. Reflashing the MCU leaves the previous
  * profile's ODR, interrupt routing and latched IRQ intact until a sensor reset. */
-int motion_sleep(void)
+static int reset_and_check_sleep(void)
 {
     static const struct i2c_dt_spec sensor = I2C_DT_SPEC_GET(DT_ALIAS(pocketpet_motion));
     enum { CHIP_ID = 0x00, ACC_CONFIG0 = 0x19, INT_CONFIG0 = 0x1f, CMD = 0x7e };
@@ -21,4 +21,17 @@ int motion_sleep(void)
     err = i2c_burst_read_dt(&sensor, INT_CONFIG0, interrupts, sizeof(interrupts));
     if (err) { return err; }
     return ((mode & 3U) || interrupts[0] || interrupts[1]) ? -EIO : 0;
+}
+
+int motion_sleep(void)
+{
+    int err;
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        /* A reset command may have reached the sensor even if I2C reported
+         * an error. Let it finish before trying the whole sequence again. */
+        if (attempt) { k_msleep(5); }
+        err = reset_and_check_sleep();
+        if (!err) { break; }
+    }
+    return err;
 }

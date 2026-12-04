@@ -53,12 +53,14 @@ grep -q "PASS: 15 Inky clips on the switched panel" "$out/replay.log"
 grep -q "PASS: missed COM deadlines blank DISP" "$out/replay.log"
 
 out="$BENCH_BUILD_DIR/reva-boot"
-"${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \
-    "-DBMA400_API_DIR=$BMA400_API_DIR" "$strict" -DEXTRA_DTC_OVERLAY_FILE=gated.overlay \
-    -DCONF_FILE=boot.conf -DEXTRA_CONF_FILE=gated.conf
-run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 20
-grep -q "PASS - test_first_frame_and_warm_sensor" "$out/replay.log"
-grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/replay.log"
+for offline in OFF ON; do
+    "${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \
+        "-DBMA400_API_DIR=$BMA400_API_DIR" "$strict" -DEXTRA_DTC_OVERLAY_FILE=gated.overlay \
+        -DCONF_FILE=boot.conf -DEXTRA_CONF_FILE=gated.conf "-DTEST_SENSOR_OFFLINE=$offline"
+    run_qemu "$out/zephyr/zephyr.elf" "$out/boot-$offline.log" mps2-an385 20
+    grep -q "PASS - test_first_frame_and_warm_sensor" "$out/boot-$offline.log"
+    grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/boot-$offline.log"
+done
 
 out="$BENCH_BUILD_DIR/inky-poll"
 "${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \

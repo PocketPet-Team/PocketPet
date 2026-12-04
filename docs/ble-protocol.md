@@ -26,6 +26,17 @@ The tag can hold a routine update for a configured time so that later updates sh
 
 Writing `0x01` to Find starts the Find indication if the link is up. Any other length or value is rejected with an ATT error: Invalid Attribute Value Length for a length other than 1, Value Not Allowed for another byte, and Invalid Offset for a non-zero offset. A write with response returns Insufficient Resources when the action queue is full. A successful write acknowledgement means the tag queued Find. Physical motor onset requires a separate observation.
 
+## Sensor sleep preflight
+
+A motion-disabled revA tag publishes read-only Sensor Sleep in the PocketPet service
+at `d0f8000d-b8bf-4fa6-a92b-fad4ab69a07d`. Its two bytes are version 1 and the
+boot result. `01 01` confirms BMA400 sleep and disabled interrupts. `01 00` marks
+this boot invalid for power measurements. The bench recorder reads this characteristic
+at discovery, before the integration window. A separate read-only UUID distinguishes
+the reply from unsolicited State notifications. On a failed boot, State and both
+RQ2 parameter reads also return ATT application error `0x81`. The tag remains
+connectable. Repair the sensor connection and reboot before a new measurement.
+
 ## RQ2 connection parameters
 
 RQ2 builds expose two read-only characteristics. The original UUID `d0f80004-b8bf-4fa6-a92b-fad4ab69a07d` returns the 16-byte version 1 packet. The recorder prefers `d0f80005-b8bf-4fa6-a92b-fad4ab69a07d`, which returns a 17-byte version 2 packet with the LF clock source sampled from the hardware at read time. Multi-byte integers are little-endian.
@@ -49,14 +60,17 @@ The [shared vectors](../apps/TrialKitTests/Fixtures/wire.json) exercise the C en
 
 ## Security
 
-The original bench profile permits unpaired State and Find. The companion profile requires encryption for Find, Care (including its subscription), Feed and Profile. It stores Bluetooth bonds and has one bond slot. The original mood-only State remains readable for recorder compatibility. Forgetting a selection in the phone app stops monitoring and clears its local record. Removing a system bond or reprovisioning a tag is separate.
+The original bench profile permits unpaired State and Find. The companion profile requires encryption for Find, Care (including its subscription), Feed and Profile. It stores Bluetooth bonds and has one bond slot. State retains its original mood-only format on successful reads. Forgetting a selection in the phone app stops monitoring and clears its local record. Removing a system bond or reprovisioning a tag is separate.
 
 ## Haptic status
 
 The gated revA tag also exposes Haptic Status in the original PocketPet service,
 `d0f8000c-b8bf-4fa6-a92b-fad4ab69a07d` (Read, Notify). The two bytes are
 version 1 and the interlock state: 0 permits a fresh request subject to the
-battery warning, 1 requires a full shared-rail power cycle. Read after subscribing.
+battery warning, 1 requires a full shared-rail power cycle. The iPhone enables
+Find on a supporting tag after confirming notifications and receiving a ready
+value. Subscription failure or loss disables Find until the subscription and
+status are confirmed again.
 A Find write with response returns application ATT error `0x80` while inhibited.
 The battery warning in the Care packet continues to describe the measured warning
 input. A phone connected to older firmware uses the existing Find characteristic.

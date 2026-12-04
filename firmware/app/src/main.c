@@ -755,12 +755,12 @@ int main(void)
         LOG_ERR("Motion initialization failed");
         return 0;
     }
-    if (IS_ENABLED(CONFIG_POCKETPET_MOTION_SLEEP) && motion_sleep() != 0) {
-        LOG_ERR("Cannot establish BMA400 sleep state for this profile");
-        return 0;
+    int sleep_err = IS_ENABLED(CONFIG_POCKETPET_MOTION_SLEEP) ? motion_sleep() : 0;
+    if (sleep_err) {
+        LOG_ERR("BMA400 sleep unverified (%d); discard this power run", sleep_err);
     }
 
-    pet_service_init(&service_callbacks);
+    pet_service_init(&service_callbacks, sleep_err != 0);
     err = bt_enable(NULL);
     if (err != 0) {
         LOG_ERR("Bluetooth init failed (%d)", err);
