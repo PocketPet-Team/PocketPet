@@ -69,7 +69,7 @@ The feature needs a [motion-enabled companion image](../firmware/README.md#daily
 
 **Research → Companion measurements** accepts a foreground poll interval of 0–3600 whole seconds and a separation delay of 1–3600 s. Set polling to 0 for updates from the tag plus handshake, foreground, manual and receipt-recovery reads. A positive interval adds state reads while the phone is active and the care service is ready. A pending read suppresses overlapping polls. Changing the grace period applies to the next separation.
 
-Start **Record companion run** after pairing and discovery. Finish the recording to export JSONL. Each row carries monotonic elapsed phone milliseconds. The log includes phone settings, the firmware's reported timing and sensor profile when available, actual read requests by reason, received revisions, meal receipts, link changes and notification requests. The app freezes tuning during recording. It omits coordinates and peripheral identifiers. A scheduled alert is distinct from an observed presentation.
+Start **Record companion run** after pairing and discovery. Finish the recording to export JSONL. Each row carries monotonic elapsed phone milliseconds. The log includes phone settings, the firmware's reported timing and sensor profile when available, actual read requests by reason, received revisions, meal receipts, link changes and notification requests. Each accepted `careValue` read or notification records the tag's `power` code (0 unavailable, 1 normal, 2 low). Older logs lack this field. The app freezes tuning during recording. It omits coordinates and peripheral identifiers. A scheduled alert is distinct from an observed presentation.
 
 | Comparison | Change | Hold fixed and observe |
 | --- | --- | --- |

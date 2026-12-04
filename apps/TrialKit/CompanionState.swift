@@ -2,6 +2,7 @@ import Foundation
 
 enum MealResult: UInt8, Codable { case none, ate, full }
 enum KeychainPower: UInt8, Codable { case unavailable, normal, low }
+enum CareDelivery: String { case read, notification }
 
 enum PetPhase: UInt8, Codable, CaseIterable {
   case content, hungry, asleep, attentive, petted, eating, full, exploring, playing
@@ -21,6 +22,32 @@ enum PetPhase: UInt8, Codable, CaseIterable {
   }
 }
 
+/// The phone's link to its keychain. Views pick the indicator from the case
+/// and show `title` beside it.
+enum CompanionLink: Equatable {
+  case unpaired, searching, looking, connecting, reconnecting, connected, paused
+  case unavailable(String)
+
+  var title: String {
+    switch self {
+    case .unpaired: return "Choose your keychain"
+    case .searching: return "Searching nearby…"
+    case .looking: return "Looking for your keychain"
+    case .connecting: return "Connecting…"
+    case .reconnecting: return "Reconnecting…"
+    case .connected: return "Connected"
+    case .paused: return "Paused for live bench session"
+    case .unavailable(let reason): return reason
+    }
+  }
+}
+
+/// A line shown under the care actions. A problem needs the owner to act or retry.
+struct CompanionMessage: Equatable {
+  let text: String
+  var problem = false
+}
+
 struct CareReading: Equatable, Codable {
   let mood: UInt8
   let fullness: UInt8
@@ -31,6 +58,13 @@ struct CareReading: Equatable, Codable {
   let power: KeychainPower
 
   var nextMeal: UInt32 { sequence == .max ? 1 : sequence + 1 }
+
+  func traceFields(source: CareDelivery) -> [String: Any] {
+    [
+      "source": source.rawValue, "sequence": sequence, "fullness": fullness,
+      "mood": mood, "phase": phase.rawValue, "revision": revision, "power": power.rawValue,
+    ]
+  }
 
   init(bytes: [UInt8]) throws {
     guard bytes.count == 14 else { throw PacketError.length }
