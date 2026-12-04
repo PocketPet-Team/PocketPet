@@ -30,6 +30,7 @@ class GattClient(Protocol):
 
 @dataclass
 class SessionResult:
+    initial_state_valid: bool = False
     finds_requested: int = 0
     finds_acknowledged: int = 0
     finds_failed: int = 0
@@ -120,7 +121,7 @@ async def run_session(
     await client.start_notify(protocol.STATE_UUID, on_state)
     log.write("subscription", enabled=True)
     try:
-        record_state(await client.read_gatt_char(protocol.STATE_UUID))
+        result.initial_state_valid = record_state(await client.read_gatt_char(protocol.STATE_UUID))
     except Exception as error:
         log.write("stateReadFailed", error=_describe(error))
 

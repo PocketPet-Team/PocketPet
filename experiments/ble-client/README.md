@@ -61,7 +61,7 @@ Schedules come either from `--count`, `--interval-s`, `--start-s`, `--jitter-s` 
 
 Offsets are seconds from `windowStarted` and must be strictly increasing. The window must end after the last offset. The seed and the offsets are stored in the log, so a session can be repeated exactly.
 
-The command prints a summary and exits with 0 if every Find was sent in its slot and acknowledged, no notification was malformed, the link stayed up and the RQ2 parameters were stable. It exits with 1 if the session ran but one of those checks failed, and with 2 if it could not start.
+The command prints a summary and exits with 0 if the initial State read succeeded and decoded, every Find was sent in its slot and acknowledged, every notification decoded, the link stayed up and the RQ2 parameters were stable. A failed or malformed initial read sets `initial_state_valid` to false. The session still records subsequent traffic and exits with 1. Exit code 2 means the session could not start.
 
 ### Log format
 

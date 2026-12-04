@@ -180,7 +180,8 @@ async def _cmd_session(args: argparse.Namespace) -> int:
 
     _print(result.to_dict())
     clean = (
-        not result.disconnected
+        result.initial_state_valid
+        and not result.disconnected
         and result.finds_failed == 0
         and result.finds_missed == 0
         and result.invalid_notifications == 0

@@ -1,10 +1,12 @@
 import asyncio
 import io
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from pocketpet_ble import protocol
+from pocketpet_ble import cli, protocol
 from pocketpet_ble.log import SessionLog
 from pocketpet_ble.session import run_session
 
@@ -86,6 +88,41 @@ def test_rows_follow_the_app_log_format():
         assert type(row["phone_ms"]) is int and row["link_epoch"] == 1
     times = [row["phone_ms"] for row in rows]
     assert times == sorted(times)
+
+
+@pytest.mark.parametrize(
+    ("reply", "event", "exit_code"),
+    [
+        (b"\x01\x32", "stateReceived", 0),
+        (b"\x01\x7f", "invalidState", 1),
+        (OSError("read failed"), "stateReadFailed", 1),
+    ],
+)
+def test_initial_state_read_determines_session_exit(monkeypatch, tmp_path, reply, event, exit_code):
+    class Tag(FakeClient):
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def read_gatt_char(self, uuid):
+            assert uuid == protocol.STATE_UUID
+            if isinstance(reply, Exception):
+                raise reply
+            return bytearray(reply)
+
+    monkeypatch.setattr(
+        cli, "_select_device", AsyncMock(return_value=SimpleNamespace(address="tag"))
+    )
+    monkeypatch.setattr(cli, "BleakClient", lambda *args, **kwargs: Tag())
+    monkeypatch.setattr(cli, "_rq2_uuid", lambda client: None)
+    path = tmp_path / "session.jsonl"
+    assert cli.main(["session", "--log", str(path), "--duration-s", "0"]) == exit_code
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert event in events(rows)
+    assert rows[-1]["details"]["initial_state_valid"] == (exit_code == 0)
+    assert rows[-1]["details"]["invalid_notifications"] == 0
 
 
 def test_setup_and_closing_reads_stay_outside_the_window():
