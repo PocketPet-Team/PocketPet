@@ -83,6 +83,18 @@ struct CompanionTests {
     #expect(throws: PacketError.length) { try CareReading(bytes: [1, 80]) }
   }
 
+  @Test func careTracePreservesWarningAndRecoveryOnBothDeliveryPaths() throws {
+    for source in [CareDelivery.read, .notification] {
+      for power in [KeychainPower.unavailable, .low, .normal] {
+        let fields = try sample(power: power).traceFields(source: source)
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        let row = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(row["source"] as? String == source.rawValue)
+        #expect(row["power"] as? Int == Int(power.rawValue))
+      }
+    }
+  }
+
   @Test func delayedReadCannotOverwriteANewerNotification() throws {
     let old = try sample(4, .max, .content)
     let new = try sample(5, 0, .eating)

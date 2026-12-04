@@ -3,8 +3,6 @@ import CoreLocation
 import Foundation
 import UserNotifications
 
-enum CareDelivery: String { case read, notification }
-
 final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenterDelegate,
   CLLocationManagerDelegate
 {
@@ -313,12 +311,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
       return
     }
     if message?.text == Self.readFailureMessage { message = nil }
-    trace.note(
-      "careValue",
-      [
-        "source": source.rawValue, "sequence": value.sequence, "fullness": value.fullness,
-        "mood": value.mood, "phase": value.phase.rawValue, "revision": value.revision,
-      ])
+    trace.note("careValue", value.traceFields(source: source))
     switch tag?.reconcile(value) {
     case .confirmed:
       waitingForMeal = false

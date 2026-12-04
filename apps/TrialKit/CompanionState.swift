@@ -2,6 +2,7 @@ import Foundation
 
 enum MealResult: UInt8, Codable { case none, ate, full }
 enum KeychainPower: UInt8, Codable { case unavailable, normal, low }
+enum CareDelivery: String { case read, notification }
 
 enum PetPhase: UInt8, Codable, CaseIterable {
   case content, hungry, asleep, attentive, petted, eating, full, exploring, playing
@@ -57,6 +58,13 @@ struct CareReading: Equatable, Codable {
   let power: KeychainPower
 
   var nextMeal: UInt32 { sequence == .max ? 1 : sequence + 1 }
+
+  func traceFields(source: CareDelivery) -> [String: Any] {
+    [
+      "source": source.rawValue, "sequence": sequence, "fullness": fullness,
+      "mood": mood, "phase": phase.rawValue, "revision": revision, "power": power.rawValue,
+    ]
+  }
 
   init(bytes: [UInt8]) throws {
     guard bytes.count == 14 else { throw PacketError.length }
