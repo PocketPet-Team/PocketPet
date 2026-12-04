@@ -78,6 +78,7 @@ def attribute_charge(
     The period comes from the median timestamp step unless ``sample_period_s`` is given.
     """
     used_mask = markers.used_mask
+    invert = markers.active_low_mask
     current_sum = np.zeros(_KEY_COUNT)
     sample_count = np.zeros(_KEY_COUNT, dtype=np.int64)
     segment_count = np.zeros(_KEY_COUNT, dtype=np.int64)
@@ -136,6 +137,10 @@ def attribute_charge(
         if used_mask:
             marker_digest.update(chunk.marker_bytes(used_mask))
             key = chunk.high & used_mask
+            if invert:
+                # X contains both levels and counts as active for either polarity.
+                # An undriven input supplies no assertion, even when active low.
+                key = ((key ^ invert) | (chunk.mixed & invert)) & ~chunk.undriven
             mixed_samples += int(np.count_nonzero(chunk.mixed & used_mask))
             undriven_samples += int(np.count_nonzero(chunk.undriven & used_mask))
         else:
@@ -143,7 +148,7 @@ def attribute_charge(
         current_sum += np.bincount(key, weights=chunk.current_ua, minlength=_KEY_COUNT)
         sample_count += np.bincount(key, minlength=_KEY_COUNT)
 
-        # Count low-to-high transitions, including one that straddles two chunks.
+        # Count event assertions, including one that straddles two chunks.
         with_previous = np.concatenate(([previous_key], key))
         starts = key != with_previous[:-1]
         if previous_time is None:
@@ -180,6 +185,8 @@ def attribute_charge(
     result["event_counts"] = {markers.events[ch]: n for ch, n in sorted(event_starts.items())}
     if used_mask:
         result["capture"]["markers_sha256"] = marker_digest.hexdigest()
+    if invert:
+        result["capture"]["active_low_events"] = list(markers.active_low_events)
     if clock is not None:
         result["capture"]["sample_clock"] = clock
     return result

@@ -9,6 +9,7 @@ from fractions import Fraction
 from itertools import pairwise
 
 from pocketpet_analysis.capture_identity import check_new_capture, file_sha256
+from pocketpet_analysis.manifest import check_reva_events
 from pocketpet_analysis.ppk2 import SAMPLE_CLOCK_VERSION
 from pocketpet_analysis.stats import MIN_FORMAL_PAIRS, paired_difference_ci
 from pocketpet_analysis.trace import number
@@ -78,6 +79,11 @@ def _check_parameters(observation: dict) -> dict:
 
 
 def _check_capture(summary: dict, quiet: bool) -> None:
+    check_reva_events(
+        summary["metadata"]["board_rev"],
+        summary.get("event_counts", {}),
+        summary["capture"].get("active_low_events", []),
+    )
     if type(quiet) is not bool:
         raise ValueError("RQ2 quiet must be a boolean")
     if [row["state"] for row in summary["states"]] != ["connected"] or any(

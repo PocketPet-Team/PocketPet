@@ -4,7 +4,7 @@ Run the commands below from `experiments/analysis/`. Start with a [run manifest]
 
 ## Synchronize a trial
 
-Use the timestamp column of the PPK2 export as the clock for each run, in milliseconds. Align phone, rig and video timestamps to that clock before entering them. Keep the original observations, synchronization reference and trial order with the raw capture. Copy the [marker map](../firmware/app/ppk2-markers.json) for the flashed firmware into the manifest. Start recording before the first relevant edge and continue past the last outcome or deadline.
+Use the timestamp column of the PPK2 export as the clock for each run, in milliseconds. Align phone, rig and video timestamps to that clock before entering them. Keep the original observations, synchronization reference and trial order with the raw capture. Use the [DK map](../firmware/app/ppk2-markers.json) or [compact revA map](../experiments/analysis/pocketpet_analysis/compact-revA-markers.json) for the flashed board and probe wiring. Start recording before the first relevant edge and continue past the last outcome or deadline.
 
 The optional `observations` object accepts `rq2`, `rq3`, `rq4` and `responses` independently. For these sections, export continuous, uniformly sampled data with resolved levels on the lines the trial needs. An averaged transition marked `X`, an undriven line or a dropped sample makes edge timing ambiguous. RQ3 needs the state lines. RQ4 needs all mapped lines to identify concurrent events. Ordinary charge summaries still report capture-quality counts.
 

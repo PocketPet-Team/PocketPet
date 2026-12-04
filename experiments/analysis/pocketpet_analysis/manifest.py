@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -36,12 +38,18 @@ class MarkerMap:
     """How PPK2 logic channels encode firmware state and events for one run.
 
     ``state_channels`` form a binary state code, least significant channel first. Each
-    event channel is held high for as long as its event lasts.
+    event is active high unless listed in `active_low_events`. Keys passed to
+    the attribution and trial code already use logical (active-high) levels.
     """
 
     state_channels: tuple[int, ...] = ()
     state_names: dict[int, str] = field(default_factory=dict)
     events: dict[int, str] = field(default_factory=dict)
+    active_low_events: tuple[str, ...] = ()
+
+    @property
+    def active_low_mask(self) -> int:
+        return sum(1 << ch for ch, name in self.events.items() if name in self.active_low_events)
 
     @property
     def used_mask(self) -> int:
@@ -110,12 +118,17 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> RunManifest:
         raise ValueError("observations must be an object with rq2, rq3, rq4 or responses sections")
     if any(not isinstance(section, dict) for section in observations.values()):
         raise ValueError("each observations section must be an object")
+    metadata = parse_metadata(raw["metadata"])
+    bench = str(raw.get("rq", "")).strip().upper() in {"RQ2", "RQ4"} or bool(
+        {"rq2", "rq4"} & observations.keys()
+    )
+    markers = board_marker_map(raw.get("markers"), metadata["board_rev"], bench)
     return RunManifest(
         run_id=run_id,
         capture=base_dir / raw["capture"],
         source_recording=base_dir / raw["source_recording"] if "source_recording" in raw else None,
-        metadata=parse_metadata(raw["metadata"]),
-        markers=parse_markers(raw.get("markers", {})),
+        metadata=metadata,
+        markers=parse_markers(markers or {}),
         pairing=pairing,
         sample_period_s=period,
         notes=raw.get("notes"),
@@ -147,6 +160,7 @@ def parse_markers(markers: dict[str, Any]) -> MarkerMap:
     state_channels = tuple(markers.get("state_channels", ()))
     events = {int(channel): name for channel, name in markers.get("events", {}).items()}
     state_names = {int(code): name for code, name in markers.get("states", {}).items()}
+    active_low = markers.get("active_low_events", [])
 
     channels = [*state_channels, *events]
     if any(not isinstance(ch, int) or not 0 <= ch < CHANNEL_COUNT for ch in channels):
@@ -157,7 +171,34 @@ def parse_markers(markers: dict[str, Any]) -> MarkerMap:
         raise ValueError("a state code does not fit in the declared state_channels")
     if len(set(events.values())) != len(events):
         raise ValueError("event names must be unique")
-    return MarkerMap(state_channels, state_names, events)
+    if not isinstance(active_low, list) or any(name not in events.values() for name in active_low):
+        raise ValueError("active_low_events must list declared event names")
+    if len(set(active_low)) != len(active_low):
+        raise ValueError("duplicate active_low_events")
+    return MarkerMap(state_channels, state_names, events, tuple(active_low))
+
+
+def check_reva_events(
+    board_rev: str, events: Iterable[str], active_low_events: Iterable[str]
+) -> None:
+    if board_rev.casefold() != "compact-reva":
+        return
+    required = {"button", "haptic", "transfer", "motion_irq", "pixel_write", "battery_warning"}
+    if not required.issubset(events) or set(active_low_events) != {"battery_warning"}:
+        raise ValueError(
+            "compact-revA RQ2/RQ4 needs the full board marker map with active-low battery_warning. "
+            "Check the probe wiring and summarize the original capture again"
+        )
+
+
+def board_marker_map(markers: dict | None, board_rev: str, bench: bool) -> dict | None:
+    if bench and board_rev.casefold() == "compact-reva":
+        if markers is None:
+            resource = files(__package__).joinpath("compact-revA-markers.json")
+            markers = json.loads(resource.read_text(encoding="utf-8"))
+        layout = parse_markers(markers)
+        check_reva_events(board_rev, layout.events.values(), layout.active_low_events)
+    return markers
 
 
 def _is_number(value: Any) -> bool:

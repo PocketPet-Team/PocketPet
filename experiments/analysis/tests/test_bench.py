@@ -13,6 +13,34 @@ def save(path, data):
     return path
 
 
+def test_reva_transfer_inside_pixel_write_is_never_isolated(tmp_path):
+    raw = {
+        "capture": "panel.csv",
+        "run_id": "overlap",
+        "sample_period_s": 0.001,
+        "metadata": {
+            "board_rev": "compact-revA",
+            "firmware_sha": "abcdef0",
+            "phase": "pilot",
+            "phone_model": "fixture",
+            "os_version": "test",
+            "supply_v": 3.7,
+            "ambient_temp_c": 20,
+        },
+        "observations": {"rq4": {}},
+    }
+    levels = ["11000001", "11000011", "11001011", "11001010", "11000010", "11000001"]
+    (tmp_path / "panel.csv").write_text(
+        "Timestamp(ms),Current(uA),D0-D7\n"
+        + "".join(f"{i},100,{key}\n" for i, key in enumerate(levels))
+    )
+    summary = cli.summarize(save(tmp_path / "run.json", raw), chunk_rows=1)
+    assert summary["event_counts"]["battery_warning"] == 1
+    assert summary["event_counts"]["pixel_write"] == 1
+    assert summary["rq4"]["pulses"][0]["overlap"]
+    assert summary["rq4"]["mean_isolated_incremental_uc"] is None
+
+
 @pytest.fixture
 def bench(tmp_path):
     markers = Path(__file__).resolve().parents[3] / "firmware/app/ppk2-markers.json"

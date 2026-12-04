@@ -7,7 +7,7 @@ from typing import Any
 
 from pocketpet_analysis import rq2, rq3
 from pocketpet_analysis.capture_identity import SOURCE_CHECK_VERSION, check_new_capture
-from pocketpet_analysis.manifest import PAIRING_FIELDS, parse_metadata
+from pocketpet_analysis.manifest import PAIRING_FIELDS, check_reva_events, parse_metadata
 from pocketpet_analysis.stats import DEFAULT_RESAMPLES, MIN_FORMAL_PAIRS, paired_difference_ci
 from pocketpet_analysis.trace import decimal_ms, number
 from pocketpet_analysis.trials import FRESHNESS_EVIDENCE_VERSION
@@ -83,6 +83,12 @@ def matched_pairs(
             raise ValueError(f"duplicate run {run_id!r} in paired comparisons")
         run_ids.add(run_id)
         formal_rq3 = formal and _uses_question(summary["rq"], metric, "RQ3")
+        if _uses_question(summary["rq"], metric, "RQ4"):
+            check_reva_events(
+                summary["metadata"]["board_rev"],
+                summary.get("event_counts", {}),
+                summary["capture"].get("active_low_events", []),
+            )
         if formal_rq3:
             _require_rq3_controls(summary)
         if formal_rq3 or _uses_question(summary["rq"], metric, "RQ4"):

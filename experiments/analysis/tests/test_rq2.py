@@ -85,6 +85,26 @@ def test_complete_clock_comparison(tmp_path, capsys):
     assert cli.main(["clock-savings", *files]) == 1
 
 
+@pytest.mark.parametrize("level", ["11000101", "11000011", "11000000", "1100000X", "1100000-"])
+def test_reva_quiet_excludes_irq_pixels_and_active_low_warning(tmp_path, level):
+    run = rq2_run(tmp_path, "crystal", False, "a")
+    run["metadata"]["board_rev"] = "compact-revA"
+    old_map = run.pop("markers")
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(run))
+    csv = tmp_path / "sim.csv"
+    quiet = csv.read_text().replace("10000000", "11000001")
+    csv.write_text(quiet)
+    assert cli.summarize(path)["rq2"]["quiet"]
+    csv.write_text(quiet.replace("5,100,11000001", f"5,100,{level}"))
+    with pytest.raises(ValueError, match="event marker active|resolved markers"):
+        cli.summarize(path, chunk_rows=2)
+    run["markers"] = old_map
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="full board marker map"):
+        cli.summarize(path)
+
+
 @pytest.mark.parametrize("case", ["counter", "override", "lost", "markers", "calibration", "gap"])
 def test_invalid_window(tmp_path, case):
     run = rq2_run(tmp_path, "RC", False, "a")
