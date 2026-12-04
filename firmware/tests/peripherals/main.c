@@ -168,7 +168,7 @@ int main(void)
     }
     CHECK(check_routine_transfers() == 0);
     CHECK(fixture_check_panel());
-    CHECK(motor_init(NULL) == 0);
+    CHECK(motor_init(NULL, NULL) == 0);
     CHECK(motor_start(motor_warning_generation()) == 0 && fixture_playing());
     CHECK(motor_stop() == 0 && !fixture_playing());
     printk("PASS: active sensor, %u samples, display updates and motor start/stop\n", fixture_samples());

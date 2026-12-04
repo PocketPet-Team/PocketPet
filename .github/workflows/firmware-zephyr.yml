@@ -77,6 +77,10 @@ jobs:
           grep -x 'CONFIG_LOG_BACKEND_RTT=y' build/reva/app/zephyr/.config
           grep -x '# CONFIG_SERIAL is not set' build/reva/app/zephyr/.config
           grep -x 'CONFIG_POCKETPET_INKY=y' build/reva-companion/zephyr/.config
+          grep -x 'CONFIG_POCKETPET_MOTION_SLEEP=y' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_SOC_FLASH_NRF_PARTIAL_ERASE_MS=2' build/reva-companion/zephyr/.config
+          grep -x 'CONFIG_SPI_COMPLETION_TIMEOUT_TOLERANCE=2' build/reva-companion/zephyr/.config
+          grep -x 'CONFIG_NRFX_GPPI=y' build/reva-companion/zephyr/.config
           for option in SERIAL CONSOLE LOG; do
             grep -x "# CONFIG_${option} is not set" build/reva-replay/zephyr/.config
           done

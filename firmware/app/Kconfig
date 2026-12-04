@@ -119,6 +119,7 @@ config POCKETPET_PANEL
 config POCKETPET_MEMORY_LCD
 	def_bool POCKETPET_PANEL && DT_HAS_POCKETPET_SHARP_MEMORY_LCD_ENABLED
 	select SPI
+	select NRFX_GPPI if BOARD_POCKETPET_COMPACT_REVA
 	help
 	  Drive the panel through the application's serial link, which keeps
 	  COM inversion on a fixed schedule during pixel writes and can stop
@@ -150,6 +151,10 @@ config POCKETPET_DISPLAY_RETAIN
 
 config POCKETPET_MOTION
 	bool "Enable BMA400 acquisition through the pocketpet-motion alias"
+	select I2C
+
+config POCKETPET_MOTION_SLEEP
+	def_bool $(dt_alias_enabled,pocketpet-sensor-irq) && !POCKETPET_MOTION
 	select I2C
 
 if POCKETPET_MOTION

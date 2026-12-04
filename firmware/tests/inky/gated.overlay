@@ -5,12 +5,12 @@
  * display. Build with gated.conf.
  */
 &bench_gpio { ngpios = <12>; };
-&bench_motor { zephyr,deferred-init; };
+&bench_motor { zephyr,deferred-init; vib-rated-mv = <3000>; vib-overdrive-mv = <3000>; };
 /* The board drives BAT_WARN_N push-pull, so the input has no pull-up. */
 &warning { gpios = <&bench_gpio 2 GPIO_ACTIVE_LOW>; };
 /delete-node/ &lcd;
 / {
-    aliases { pocketpet-panel = &serial_lcd; };
+    aliases { pocketpet-panel = &serial_lcd; pocketpet-sensor-irq = &bench_wake; };
     panel-supply {
         compatible = "pocketpet,panel-supply";
         enable-gpios = <&bench_gpio 8 GPIO_ACTIVE_HIGH>;

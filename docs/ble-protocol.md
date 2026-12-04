@@ -51,6 +51,16 @@ The [shared vectors](../apps/TrialKitTests/Fixtures/wire.json) exercise the C en
 
 The original bench profile permits unpaired State and Find. The companion profile requires encryption for Find, Care (including its subscription), Feed and Profile. It stores Bluetooth bonds and has one bond slot. The original mood-only State remains readable for recorder compatibility. Forgetting a selection in the phone app stops monitoring and clears its local record. Removing a system bond or reprovisioning a tag is separate.
 
+## Haptic status
+
+The gated revA tag also exposes Haptic Status in the original PocketPet service,
+`d0f8000c-b8bf-4fa6-a92b-fad4ab69a07d` (Read, Notify). The two bytes are
+version 1 and the interlock state: 0 permits a fresh request subject to the
+battery warning, 1 requires a full shared-rail power cycle. Read after subscribing.
+A Find write with response returns application ATT error `0x80` while inhibited.
+The battery warning in the Care packet continues to describe the measured warning
+input. A phone connected to older firmware uses the existing Find characteristic.
+
 ## Companion service
 
 The original advertised UUID remains the discovery filter. Companion firmware also exposes service suffix `0006` on the same UUID base. All multi-byte fields are little-endian.

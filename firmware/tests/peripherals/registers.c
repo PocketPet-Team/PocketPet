@@ -120,6 +120,10 @@ static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int 
                     return -EIO;
                 }
                 regs[reg] = msgs[i].buf[j];
+                if (regs == sensor_regs && reg == 0x7e && regs[reg] == BMA400_SOFT_RESET_CMD) {
+                    memset(sensor_regs, 0, sizeof(sensor_regs));
+                    sensor_regs[BMA400_REG_CHIP_ID] = BMA400_CHIP_ID;
+                }
                 if (regs == motor_regs && reg == 0x0c && (msgs[i].buf[j] & 1)) {
                     ++go_commands;
                 }
@@ -145,6 +149,8 @@ bool fixture_sensor_active(void)
 {
     return (sensor_regs[BMA400_REG_ACCEL_CONFIG_0] & 3) == BMA400_MODE_NORMAL;
 }
+void fixture_leave_sensor_running(void) { sensor_regs[BMA400_REG_ACCEL_CONFIG_0] = BMA400_MODE_NORMAL; }
+uint8_t fixture_motor_clamp(void) { return motor_regs[0x17]; }
 bool fixture_playing(void) { return driver_enabled && (motor_regs[0x0c] & 1U) != 0; }
 
 static const struct i2c_emul_api api = {.transfer = transfer};

@@ -42,7 +42,7 @@ out="$BENCH_BUILD_DIR/inky-gated"
 "${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \
     "-DBMA400_API_DIR=$BMA400_API_DIR" -DEXTRA_DTC_OVERLAY_FILE=gated.overlay \
     -DEXTRA_CONF_FILE=gated.conf "$strict"
-run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 60
+run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 90
 grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/replay.log"
 grep -q "PASS: panel held dark through a boot under a battery warning" "$out/replay.log"
 grep -q "PASS: haptic gate start-up retry and veto" "$out/replay.log"
@@ -50,6 +50,15 @@ grep -q "PASS: a battery warning voids the Finds accepted before it" "$out/repla
 grep -q "PASS: [0-9]* COM polarity changes" "$out/replay.log"
 grep -q "PASS: panel supply before the first frame" "$out/replay.log"
 grep -q "PASS: 15 Inky clips on the switched panel" "$out/replay.log"
+grep -q "PASS: missed COM deadlines blank DISP" "$out/replay.log"
+
+out="$BENCH_BUILD_DIR/reva-boot"
+"${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \
+    "-DBMA400_API_DIR=$BMA400_API_DIR" "$strict" -DEXTRA_DTC_OVERLAY_FILE=gated.overlay \
+    -DCONF_FILE=boot.conf -DEXTRA_CONF_FILE=gated.conf
+run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 20
+grep -q "PASS - test_first_frame_and_warm_sensor" "$out/replay.log"
+grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/replay.log"
 
 out="$BENCH_BUILD_DIR/inky-poll"
 "${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \

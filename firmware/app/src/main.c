@@ -725,7 +725,7 @@ int main(void)
     }
     /* Configure the gate before the first frame. Reconfiguring the shared
      * warning input later would briefly disarm the panel's edge interrupt. */
-    if (IS_ENABLED(CONFIG_POCKETPET_MOTOR) && motor_init(find_cut_short) != 0) {
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTOR) && motor_init(find_cut_short, pet_service_haptic_fault) != 0) {
         LOG_ERR("Motor initialization failed");
         return 0;
     }
@@ -738,8 +738,7 @@ int main(void)
 #endif
     if (!IS_ENABLED(CONFIG_POCKETPET_COMPANION) && IS_ENABLED(CONFIG_POCKETPET_PANEL) &&
         panel_present(tag.pet.mood, false) != 0) {
-        LOG_ERR("Initial frame write failed");
-        return 0;
+        LOG_WRN("Initial frame deferred; continuing tag startup");
     }
     pet_service_set_mood(tag.pet.mood);
     err = init_gpio();
@@ -754,6 +753,10 @@ int main(void)
 #endif
     if (IS_ENABLED(CONFIG_POCKETPET_MOTION) && motion_init(on_activity) != 0) {
         LOG_ERR("Motion initialization failed");
+        return 0;
+    }
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTION_SLEEP) && motion_sleep() != 0) {
+        LOG_ERR("Cannot establish BMA400 sleep state for this profile");
         return 0;
     }
 

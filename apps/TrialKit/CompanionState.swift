@@ -3,6 +3,27 @@ import Foundation
 enum MealResult: UInt8, Codable { case none, ate, full }
 enum KeychainPower: UInt8, Codable { case unavailable, normal, low }
 
+enum HapticAvailability {
+  static let inhibitATTCode = 0x80
+  case legacy, checking, ready, unavailable, powerCycle
+
+  var permitsFind: Bool { self == .legacy || self == .ready }
+
+  mutating func discovered(supported: Bool) {
+    if self != .powerCycle { self = supported ? .checking : .legacy }
+  }
+
+  mutating func receive(_ bytes: [UInt8]) {
+    // On a single link, even a late read cannot clear a reported interlock.
+    guard self != .powerCycle else { return }
+    switch bytes {
+    case [1, 0]: self = .ready
+    case [1, 1]: self = .powerCycle
+    default: self = .unavailable
+    }
+  }
+}
+
 enum PetPhase: UInt8, Codable, CaseIterable {
   case content, hungry, asleep, attentive, petted, eating, full, exploring, playing
 

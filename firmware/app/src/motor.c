@@ -40,6 +40,9 @@ static struct gpio_callback warning_irq;
  * may drive the motor only while the count is still the same. */
 static atomic_t warning_generation;
 static motor_veto_handler on_cut;
+static void (*on_inhibited)(void);
+static void report_cut(struct k_work *work);
+static K_WORK_DEFINE(cut_work, report_cut);
 /* Owned by the system workqueue, which also runs motor_start() and motor_stop(). */
 static bool playing;
 static uint32_t playing_generation;
@@ -53,7 +56,9 @@ static atomic_t __noinit go_state;
 
 static void inhibit_rearm(void)
 {
-    atomic_set(&go_state, GO_INHIBITED);
+    if (atomic_set(&go_state, GO_INHIBITED) != GO_INHIBITED) {
+        k_work_submit(&cut_work);
+    }
     LOG_ERR("Haptic GO uncertain; power-cycle the tag before the next Find");
 }
 
@@ -64,13 +69,19 @@ enum {
 };
 #define MODE_RESET 0x80
 #define DEVICE_ID_DRV2605L 0xe0
-/* Both voltage registers scale to 5.6 V, as in Zephyr's driver. */
-#define VOLTAGE_CODE(mv) ((mv) * 255 / 5600)
+/* TI equations 4 and 6. Open-loop ERM uses OD_CLAMP for full scale.
+ * Round the clamp down so the programmed level stays within the board limit. */
+#define ERM_RATED_CODE(mv) DIV_ROUND_CLOSEST((mv) * 1000U, 21180U)
+#define ERM_CLAMP_CODE(mv) (((mv) * 1000U) / 21590U)
+BUILD_ASSERT(ERM_RATED_CODE(DT_PROP(MOTOR, vib_rated_mv)) <= UINT8_MAX);
+BUILD_ASSERT(ERM_CLAMP_CODE(DT_PROP(MOTOR, vib_overdrive_mv)) <= UINT8_MAX);
 
 uint32_t motor_warning_generation(void)
 {
     return (uint32_t)atomic_get(&warning_generation);
 }
+
+bool motor_needs_power_cycle(void) { return atomic_get(&go_state) == GO_INHIBITED; }
 
 /* A failed read of the warning input counts as a veto. */
 bool motor_can_start(uint32_t generation)
@@ -92,8 +103,10 @@ static void report_cut(struct k_work *work)
     if (playing && !motor_can_start(playing_generation) && on_cut) {
         on_cut();
     }
+    if (motor_needs_power_cycle() && on_inhibited) {
+        on_inhibited();
+    }
 }
-static K_WORK_DEFINE(cut_work, report_cut);
 
 static void warning_changed(const struct device *port, struct gpio_callback *cb, gpio_port_pins_t pins)
 {
@@ -108,13 +121,14 @@ static void warning_changed(const struct device *port, struct gpio_callback *cb,
     k_work_submit(&cut_work);
 }
 
-int motor_init(motor_veto_handler handler)
+int motor_init(motor_veto_handler handler, void (*inhibited)(void))
 {
     if (!gpio_is_ready_dt(&enable) || !gpio_is_ready_dt(&arm) ||
         !gpio_is_ready_dt(&warning) || !i2c_is_ready_dt(&bus)) {
         return -ENODEV;
     }
     on_cut = handler;
+    on_inhibited = inhibited;
 #ifdef CONFIG_SOC_NRF52840
     /* RESETREAS is sticky across warm resets. Recovery requires a full
      * shared-rail power cycle. Leave the reset evidence available to the rig. */
@@ -186,8 +200,8 @@ static int prepare_effect(uint32_t generation)
 {
     const uint8_t config[][2] = {
         {REG_MODE, 0}, /* Leave standby and select the internal trigger. */
-        {REG_RATED, VOLTAGE_CODE(DT_PROP(MOTOR, vib_rated_mv))},
-        {REG_CLAMP, VOLTAGE_CODE(DT_PROP(MOTOR, vib_overdrive_mv))},
+        {REG_RATED, ERM_RATED_CODE(DT_PROP(MOTOR, vib_rated_mv))},
+        {REG_CLAMP, ERM_CLAMP_CODE(DT_PROP(MOTOR, vib_overdrive_mv))},
         /* ERM, the node's brake factor and loop gain, the reset back-EMF gain. */
         {REG_FEEDBACK, (DT_ENUM_IDX(MOTOR, feedback_brake_factor) << 4) |
                        (DT_ENUM_IDX(MOTOR, loop_gain) << 2) | 2},
@@ -290,9 +304,12 @@ bool motor_can_start(uint32_t generation)
     return true;
 }
 
-int motor_init(motor_veto_handler handler)
+bool motor_needs_power_cycle(void) { return false; }
+
+int motor_init(motor_veto_handler handler, void (*inhibited)(void))
 {
     ARG_UNUSED(handler);
+    ARG_UNUSED(inhibited);
     if (!device_is_ready(motor)) {
         return -ENODEV;
     }

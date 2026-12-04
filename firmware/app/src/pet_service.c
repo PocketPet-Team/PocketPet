@@ -3,11 +3,26 @@
 #include <errno.h>
 
 #include <zephyr/bluetooth/att.h>
+#include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/sys/atomic.h>
 
 #include "wire.h"
+#include "bench_peripherals.h"
+#include <zephyr/devicetree.h>
+
+#define GATED_MOTOR (DT_HAS_COMPAT_STATUS_OKAY(pocketpet_haptic_gate) && IS_ENABLED(CONFIG_POCKETPET_MOTOR))
+#if GATED_MOTOR
+static const struct bt_uuid_128 haptic_status_uuid = BT_UUID_INIT_128(PET_UUID_ENCODE(12));
+#define ATT_HAPTIC_INHIBITED 0x80
+static ssize_t read_haptic_status(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+                                  void *buf, uint16_t len, uint16_t offset)
+{
+    const uint8_t status[] = {1, motor_needs_power_cycle()};
+    return bt_gatt_attr_read(conn, attr, buf, len, offset, status, sizeof(status));
+}
+#endif
 
 static const struct bt_uuid_128 service_uuid = BT_UUID_INIT_128(PET_SERVICE_UUID_VAL);
 static const struct bt_uuid_128 state_uuid = BT_UUID_INIT_128(PET_STATE_UUID_VAL);
@@ -88,6 +103,9 @@ static ssize_t write_find(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 
     if (service_callbacks == NULL || service_callbacks->find_requested == NULL ||
         !service_callbacks->find_requested()) {
+#if GATED_MOTOR
+        if (motor_needs_power_cycle()) { return BT_GATT_ERR(ATT_HAPTIC_INHIBITED); }
+#endif
         return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_RESOURCES);
     }
     return len;
@@ -121,10 +139,40 @@ BT_GATT_SERVICE_DEFINE(pet_service,
                                 read_rq2, NULL, NULL),
          BT_GATT_CHARACTERISTIC(&rq2_clock_uuid.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ,
                                 read_rq2, NULL, NULL),))
+#if GATED_MOTOR
+    BT_GATT_CHARACTERISTIC(&haptic_status_uuid.uuid, BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY,
+                           BT_GATT_PERM_READ, read_haptic_status, NULL, NULL),
+    BT_GATT_CCC(NULL, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
+#endif
 );
 
 /* Index of the state value attribute in pet_service.attrs. */
 #define STATE_VALUE_ATTR 2
+
+#if GATED_MOTOR
+static void notify_inhibit(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(haptic_notice, notify_inhibit);
+static void notify_inhibit(struct k_work *work)
+{
+    ARG_UNUSED(work);
+    if (bt_is_ready()) {
+        const uint8_t status[] = {1, 1};
+        int err = bt_gatt_notify_uuid(NULL, &haptic_status_uuid.uuid, pet_service.attrs,
+                                      status, sizeof(status));
+        if (err == -ENOMEM || err == -EAGAIN || err == -ENOBUFS) {
+            k_work_reschedule(&haptic_notice, K_MSEC(250));
+        }
+    }
+}
+#endif
+
+void pet_service_haptic_fault(void)
+{
+#if GATED_MOTOR
+    /* A later subscriber also reads the sticky interlock on discovery. */
+    k_work_reschedule(&haptic_notice, K_NO_WAIT);
+#endif
+}
 
 void pet_service_init(const struct pet_service_callbacks *callbacks)
 {

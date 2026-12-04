@@ -22,7 +22,9 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   @Published private(set) var active = false
   @Published private(set) var status = "Ready"
   @Published private(set) var lastEvent = ""
-  @Published private(set) var canFind = false
+  @Published private var findWritable = false
+  @Published private var haptics = HapticAvailability.legacy
+  var canFind: Bool { findWritable && haptics.permitsFind }
   @Published private(set) var canReadParameters = false
   @Published private(set) var file: URL?
   @Published private(set) var logError: String?
@@ -31,6 +33,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   private var central: CBCentralManager?
   private var peer: CBPeripheral?
   private var find: CBCharacteristic?
+  private var hapticStatus: CBCharacteristic?
   private var rq2: CBCharacteristic?
   private var epoch = 0
   private var reconnect = BenchReconnect()
@@ -127,7 +130,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
 
   func sendFind(distance: Int, placement: String, scene: String) {
     guard canFind, let find, let peer, peer.state == .connected else { return }
-    canFind = false
+    findWritable = false
     var details: [String: Any] = ["distance_m": distance, "placement": placement, "scene": scene]
     if let lastLinkLossMs { details["since_link_loss_ms"] = elapsedMs - lastLinkLossMs }
     note("findRequested", details: details)
@@ -144,7 +147,9 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   private func resetCharacteristics() {
     find = nil
     rq2 = nil
-    canFind = false
+    findWritable = false
+    haptics = .legacy
+    hapticStatus = nil
     canReadParameters = false
   }
 
@@ -252,7 +257,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       return
     }
     peripheral.discoverCharacteristics(
-      [Self.state, Self.find, Self.rq2Clock, Self.rq2], for: service)
+      [Self.state, Self.find, PetUUID.hapticStatus, Self.rq2Clock, Self.rq2], for: service)
   }
 
   func peripheral(
@@ -270,7 +275,10 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     rq2 =
       chars.first { $0.uuid == Self.rq2Clock && $0.properties.contains(.read) }
       ?? chars.first { $0.uuid == Self.rq2 && $0.properties.contains(.read) }
-    canFind = find != nil
+    hapticStatus = chars.first { $0.uuid == PetUUID.hapticStatus }
+    haptics.discovered(supported: hapticStatus != nil)
+    if let hapticStatus { peripheral.setNotifyValue(true, for: hapticStatus) }
+    findWritable = find != nil
     canReadParameters = rq2 != nil
     status = "Connected"
     if let state = chars.first(where: { $0.uuid == Self.state && $0.properties.contains(.notify) })
@@ -287,6 +295,11 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     error: Error?
   ) {
     guard active, peripheral === peer else { return }
+    if characteristic === hapticStatus {
+      note("hapticStatusRequested")
+      peripheral.readValue(for: characteristic)
+      return
+    }
     note("subscription", details: ["enabled": characteristic.isNotifying && error == nil])
   }
 
@@ -295,8 +308,12 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     error: Error?
   ) {
     guard active, peripheral === peer, characteristic === find else { return }
-    canFind = true
+    findWritable = true
     if let error = error as NSError? {
+      if error.domain == CBATTErrorDomain && error.code == HapticAvailability.inhibitATTCode {
+        haptics = .powerCycle
+        status = "Power-cycle the keychain to restore vibration"
+      }
       note("findWriteFailed", details: ["domain": error.domain, "code": error.code])
     } else {
       note("findWriteAcknowledged")
@@ -308,6 +325,17 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     error: Error?
   ) {
     guard active, peripheral === peer else { return }
+    if characteristic === hapticStatus {
+      haptics.receive(error == nil ? Array(characteristic.value ?? Data()) : [])
+      note("hapticStatus", details: ["powerCycleRequired": haptics == .powerCycle])
+      switch haptics {
+      case .powerCycle: status = "Power-cycle the keychain to restore vibration"
+      case .unavailable: status = "Reconnect to check vibration availability"
+      case .ready: status = "Connected"
+      default: break
+      }
+      return
+    }
     if characteristic === rq2 { canReadParameters = true }
     guard error == nil, let bytes = characteristic.value.map(Array.init) else {
       note(characteristic === rq2 ? "parametersReadFailed" : "stateReadFailed")

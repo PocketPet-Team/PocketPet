@@ -1,8 +1,25 @@
 import FirmwareCare
 import Foundation
 import Testing
-
 @testable import TrialKit
+
+@Test func hapticInhibitSurvivesLateReadsUntilANewLink() {
+  var status = HapticAvailability.legacy
+  #expect(status.permitsFind)
+  status.discovered(supported: true)
+  #expect(status == .checking)
+  #expect(!status.permitsFind)
+  status.receive([2, 0])
+  #expect(status == .unavailable)
+  #expect(!status.permitsFind)
+  status.receive([1, 0])
+  #expect(status.permitsFind)
+  status.receive([1, 1])
+  status.discovered(supported: true)
+  status.receive([1, 0])
+  #expect(status == .powerCycle)
+  #expect(!status.permitsFind)
+}
 
 struct CompanionTests {
   @Test func bagAlertRequiresAnExplicitLiveWatchAndIsClaimedOnceAcrossRestoration() throws {

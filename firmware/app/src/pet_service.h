@@ -33,6 +33,7 @@ struct pet_service_callbacks {
 };
 
 void pet_service_init(const struct pet_service_callbacks *callbacks);
+void pet_service_haptic_fault(void);
 
 /* Store the mood a peer reads from the state characteristic. */
 void pet_service_set_mood(uint8_t mood);

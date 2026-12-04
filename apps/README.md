@@ -4,6 +4,8 @@ For an in-range motion alert, open **My pet → Bag watch** on a connected motio
 
 The iPhone app opens on **My pet** for feeding, nearby Find and separation alerts. Open **Keychain settings** to manage alerts and the last iPhone location. In **Research**, choose **Companion measurements** to tune polling, set the separation delay or export a recorded trace. **Live bench session** and **Simulated BLE trial** open the respective experiment tools. Starting a live bench session pauses everyday monitoring until the session ends. Live radio and locked-phone behavior await verification on a tag and phone. [Companion behavior and verification](../docs/companion.md)
 
+On gated revA firmware both Find controls subscribe to Haptic Status, then read its initial value. An interrupted motor start can require a full tag power cycle even after the battery warning clears. The app disables Find and displays the recovery action. Tags without Haptic Status retain their existing Find control.
+
 ## Run a trial on Mac
 
 Use Swift 6 or newer. From the repository root:

@@ -6,6 +6,7 @@
 
 #include "markers.h"
 #include "memory_lcd.h"
+#include "panel_guard.h"
 #include "panel.h"
 #include "pet_care.h"
 
@@ -110,7 +111,10 @@ static bool power_revoked(void)
 static int raise_if_healthy(const struct gpio_dt_spec *pin)
 {
     unsigned int key = irq_lock();
-    int err = power_revoked() ? -ECANCELED : gpio_pin_set_dt(pin, 1);
+    int err = -ECANCELED;
+    if (!power_revoked()) {
+        err = pin == &supply_show ? panel_guard_show() : gpio_pin_set_dt(pin, 1);
+    }
     irq_unlock(key);
     return err;
 }
@@ -126,7 +130,8 @@ static void shut_down(void)
         return;
     }
     (void)memory_lcd_stop();
-    (void)gpio_pin_set_dt(&supply_show, 0);
+    panel_guard_blank();
+    panel_guard_end();
     k_busy_wait(DT_PROP(SUPPLY, blank_us));
     (void)gpio_pin_set_dt(&supply_enable, 0);
     started = false;
@@ -186,7 +191,7 @@ static int prepare_supply(void)
     if (!gpio_is_ready_dt(&supply_enable) || !gpio_is_ready_dt(&supply_show)) {
         return -ENODEV;
     }
-    int err = gpio_pin_configure_dt(&supply_show, GPIO_OUTPUT_INACTIVE);
+    int err = panel_guard_init();
     err = err ? err : gpio_pin_configure_dt(&supply_enable, GPIO_OUTPUT_INACTIVE);
     err = err ? err : watch_warning();
     prepared = !err;
@@ -423,6 +428,10 @@ int panel_present(uint8_t mood, bool button)
 {
     k_mutex_lock(&lock, K_FOREVER);
     int err = present(mood, button, 0, 0);
+    if (err && have_frame) {
+        deferred = true;
+        (void)k_work_reschedule(&redraw_work, K_MSEC(REDRAW_RETRY_MS));
+    }
     k_mutex_unlock(&lock);
     return err;
 }

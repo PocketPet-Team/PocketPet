@@ -115,6 +115,21 @@
 
 &gpio0 {
 	status = "okay";
+	/* Use latched PORT/SENSE for the button, INT1, replay and BAT_WARN_N.
+	 * A completed warning pulse must still invalidate pending Finds. */
+	sense-edge-mask = <0x10021800>;
+	latch-detect;
+};
+
+/* RTC0 belongs to the radio and RTC1 to Zephyr. RTC2 blanks DISP through
+ * PPI when the LCD link misses its next polarity deadline. */
+&rtc2 {
+	status = "reserved";
+};
+
+/* Trigger 0 requests SHOW through a PPI group that the deadline can revoke. */
+&egu4 {
+	status = "reserved";
 };
 
 &i2c0 {

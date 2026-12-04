@@ -23,6 +23,7 @@ extern void fixture_motion_event(void);
 extern unsigned fixture_samples(void);
 extern bool fixture_playing(void);
 extern unsigned fixture_go_commands(void);
+extern uint8_t fixture_motor_clamp(void);
 extern void fixture_reject_motor_stop(bool reject);
 extern void fixture_reject_motor(bool reject);
 extern void fixture_reject_motion_status(bool reject);
@@ -123,6 +124,8 @@ static unsigned attempts, fail_writes;
 extern unsigned fixture_stale_rearms(void);
 static unsigned fail_com, marker_rises;
 static bool warn_in_first_frame;
+static bool slow_com;
+static int64_t blanked_after_us;
 /*
  * Model of the Memory LCD on the emulated SPI bus. It decodes what the
  * application's serial link sends into the same screen the other replays
@@ -165,6 +168,13 @@ static int lcd_transfer(const struct emul *target, const struct spi_config *conf
     if (fail_com && !(mode & (LCD_MODE_WRITE | LCD_MODE_CLEAR))) {
         --fail_com;
         return -EIO;
+    }
+    if (slow_com && !(mode & (LCD_MODE_WRITE | LCD_MODE_CLEAR))) {
+        slow_com = false;
+        k_msleep(20);
+        zassert_equal(gpio_emul_output_get_dt(&supply_show), 0, "SPI is still blocked; DISP must be low");
+        k_msleep(180);
+        return -ETIMEDOUT;
     }
 
     const int64_t now = k_uptime_ticks();
@@ -249,6 +259,7 @@ static void supply_edge(const struct device *port, struct gpio_callback *cb, gpi
         ++marker_rises;
     }
     if (shown && !show) {
+        blanked_after_us = k_ticks_to_us_ceil64(k_uptime_ticks() - lcd.changed_at);
         lcd.blanked = true;
         lcd.blanked_at = k_cycle_get_32();
     }
@@ -495,6 +506,7 @@ static void gated_find(void)
     zassert_equal(gpio_emul_output_get_dt(&gate_arm), 0, "the arm line is a pulse");
     zassert_equal(gpio_emul_output_get_dt(&haptic_marker), 1);
     zassert_equal(marker_rises, edges + 1);
+    zassert_equal(fixture_motor_clamp(), 138, "3 V open-loop clamp per TI equation 6");
     zassert_equal(find(1), 1, "a second Find can replace a running effect");
     k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS + 100);
     zassert_false(fixture_playing());
@@ -515,7 +527,16 @@ static void cut_running_find(void)
     input(&warning, false);
     k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS);
     zassert_false(fixture_playing(), "a vetoed effect must not resume");
-    zassert_true(find(1) < 0, "retained GO must inhibit a new ARM until power is cycled");
+    zassert_equal(find(1), BT_GATT_ERR(0x80), "report the retained interlock separately from queue pressure");
+    const struct bt_gatt_attr *health = attribute(&pet_service, 12);
+    uint8_t status[2];
+    zassert_not_null(health);
+    zassert_equal(health->read(link, health, status, sizeof(status), 0), sizeof(status));
+    zassert_mem_equal(status, ((uint8_t[]){1, 1}), sizeof(status));
+    const struct bt_gatt_attr *care = attribute(&care_service, 7);
+    uint8_t reading[CARE_BYTES];
+    zassert_equal(care->read(link, care, reading, sizeof(reading), 0), sizeof(reading));
+    zassert_equal(reading[13], CARE_POWER_NORMAL, "battery recovery is independent of the motor inhibit");
     zassert_equal(fixture_stale_rearms(), 0);
     printk("PASS: haptic gate start-up retry and veto\n");
 }
@@ -887,6 +908,29 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     k_msleep(100);
     zassert_equal(fail_com, 0);
     check_com_cadence();
+    /* A flash-resident thread cannot execute through a full-page erase.
+     * The fixture models the hardware clear independently of thread scheduling. */
+    k_sched_lock();
+    k_busy_wait(85000);
+    zassert_equal(gpio_emul_output_get_dt(&supply_show), 0);
+    k_sched_unlock();
+    k_msleep(100);
+    expect_dark("after a simulated flash stall");
+    int flash_blank_us = (int)blanked_after_us;
+    zassert_true(flash_blank_us > 0 && flash_blank_us <= USEC_PER_SEC / 57,
+                 "late flash blank: %d us", flash_blank_us);
+    k_msleep(30500);
+    zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
+    slow_com = true;
+    k_msleep(350);
+    expect_dark("after a delayed SPI timeout");
+    int spi_blank_us = (int)blanked_after_us;
+    zassert_true(spi_blank_us > 0 && spi_blank_us <= USEC_PER_SEC / 57,
+                 "late SPI blank: %d us", spi_blank_us);
+    k_msleep(30500);
+    zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
+    printk("PASS: missed COM deadlines blank DISP after %d us (flash) and %d us (SPI)\n",
+           flash_blank_us, spi_blank_us);
     fail_com = 2;
     k_msleep(150);
     expect_dark("after repeated COM failures");

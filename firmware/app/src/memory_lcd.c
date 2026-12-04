@@ -3,6 +3,7 @@
 #include <zephyr/kernel.h>
 
 #include "memory_lcd.h"
+#include "panel_guard.h"
 
 #define LCD DT_ALIAS(pocketpet_panel)
 #define ROW_BYTES (DT_PROP(LCD, width) / 8)
@@ -108,11 +109,16 @@ static void serve(void *a, void *b, void *c)
                     continue;
                 }
                 int err = spi_is_ready_dt(&bus) ? 0 : -ENODEV;
+                panel_guard_begin();
+                uint32_t issued = panel_guard_now();
                 polarity = false;
                 err = err ? err : command(MODE_CLEAR);
+                if (!err && !panel_guard_renew(issued)) { err = -ETIMEDOUT; }
                 if (!err) {
                     inverting = true;
                     next_change = k_uptime_ticks() + interval;
+                } else {
+                    panel_guard_end();
                 }
                 finish(err);
             } else if (job.kind == JOB_STOP && atomic_get(&faulted)) {
@@ -132,12 +138,17 @@ static void serve(void *a, void *b, void *c)
             /* M1 sets an absolute level. A retry with the same bit is safe
              * even if the first command reached the glass before SPI failed. */
             uint8_t mode = polarity ? 0U : MODE_COM;
-            int err = command(mode);
-            if (err) {
+            uint32_t issued = panel_guard_now();
+            int err = panel_guard_expired() ? -ETIMEDOUT : command(mode);
+            if (err && err != -ETIMEDOUT && !panel_guard_expired()) {
                 now = k_uptime_ticks();
+                issued = panel_guard_now();
                 err = command(mode);
             }
-            if (err) {
+            if (err || !panel_guard_renew(issued)) {
+                if (!err || err == -ETIMEDOUT || panel_guard_expired()) {
+                    panel_guard_blank();
+                }
                 inverting = false;
                 atomic_set(&faulted, 1);
                 k_work_submit(report_fault);
