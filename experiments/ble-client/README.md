@@ -51,15 +51,17 @@ A session keeps one link for its whole length:
 
 If the link drops, the session logs it and stops without reconnecting, because a reconnect starts a new trial.
 
+A Find is sent in its own slot or not at all. The session logs `findMissed` and skips the request when the link is down, when the write before it was still waiting for its acknowledgement at the Find's offset, or when the next Find's offset or the end of the window has already passed. A write still unacknowledged at the end of the window is cancelled and logged as `findWriteFailed`. The host's Bluetooth stack may still deliver a cancelled write, so discard the capture that goes with such a session. This keeps a slow link from shifting requests to later times or past the window, where the two runs of a matched pair would carry different loads.
+
 Schedules come either from `--count`, `--interval-s`, `--start-s`, `--jitter-s` and `--seed` (evenly spaced requests, each delayed by a seeded uniform jitter below the spacing) or from a file:
 
 ```json
 {"find_s": [1.0, 4.5, 12.0]}
 ```
 
-Offsets are seconds from `windowStarted` and must be strictly increasing. The seed and the offsets are stored in the log, so a session can be repeated exactly.
+Offsets are seconds from `windowStarted` and must be strictly increasing. The window must end after the last offset. The seed and the offsets are stored in the log, so a session can be repeated exactly.
 
-The command prints a summary and exits with 0 if every Find was acknowledged, no notification was malformed, the link stayed up and the RQ2 parameters were stable. It exits with 1 if the session ran but one of those checks failed, and with 2 if it could not start.
+The command prints a summary and exits with 0 if every Find was sent in its slot and acknowledged, no notification was malformed, the link stayed up and the RQ2 parameters were stable. It exits with 1 if the session ran but one of those checks failed, and with 2 if it could not start.
 
 ### Log format
 
@@ -76,6 +78,7 @@ Each session writes a new JSON Lines file and never overwrites one. Store logs u
 | `windowStarted`, `windowEnded` | Desktop only: duration; whether the link dropped |
 | `findRequested` | `index`, `offset_s`, `late_ms` |
 | `findWriteAcknowledged`, `findWriteFailed` | `index`, and `elapsed_ms` or the error |
+| `findMissed` | Desktop only: `index`, `offset_s` and `reason` (`disconnected`, `previousWritePending`, `slotExpired` or `windowEnded`) |
 | `disconnected` | An unrequested link loss |
 | `sessionEnded` | The summary counts |
 

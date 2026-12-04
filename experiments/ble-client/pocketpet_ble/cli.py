@@ -21,7 +21,7 @@ from bleak.backends.scanner import AdvertisementData
 from pocketpet_ble import __version__, protocol
 from pocketpet_ble import schedule as schedules
 from pocketpet_ble.log import SessionLog
-from pocketpet_ble.session import run_session
+from pocketpet_ble.session import run_session, validate_window
 
 # Time after the last scheduled Find that a session keeps listening by default,
 # long enough to see a Find-triggered early routine update.
@@ -126,8 +126,10 @@ async def _cmd_session(args: argparse.Namespace) -> int:
     duration_s = args.duration_s
     if duration_s is None:
         duration_s = (offsets[-1] if offsets else 0.0) + DEFAULT_TAIL_S
-    if offsets and duration_s < offsets[-1]:
-        raise ValueError("--duration-s must cover the last scheduled Find")
+    try:
+        validate_window(duration_s, offsets)
+    except ValueError as error:
+        raise ValueError(str(error).replace("duration_s", "--duration-s")) from error
 
     device = await _select_device(args.address, args.scan_timeout)
     log = SessionLog.create(args.log)
@@ -180,6 +182,7 @@ async def _cmd_session(args: argparse.Namespace) -> int:
     clean = (
         not result.disconnected
         and result.finds_failed == 0
+        and result.finds_missed == 0
         and result.invalid_notifications == 0
         and result.rq2_stable is not False
     )

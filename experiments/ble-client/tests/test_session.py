@@ -117,7 +117,8 @@ def test_setup_and_closing_reads_stay_outside_the_window():
 
 
 def test_find_requests_wait_for_their_offsets():
-    _, rows = run(FakeClient(), [0.0, 0.03], duration_s=0.04)
+    # The second slot is wide enough for a coarse event-loop timer to land in it.
+    _, rows = run(FakeClient(), [0.0, 0.03], duration_s=0.2)
 
     start = next(r["phone_ms"] for r in rows if r["event"] == "windowStarted")
     second = [r for r in rows if r["event"] == "findRequested"][1]
@@ -185,3 +186,30 @@ def test_malformed_notification_is_counted():
 def test_duration_must_cover_the_schedule():
     with pytest.raises(ValueError, match="duration_s"):
         run(FakeClient(), [1.0], duration_s=0.5)
+
+
+def test_slow_att_write_does_not_replay_missed_slots():
+    class SlowTag(FakeClient):
+        async def write_gatt_char(self, *args, **kwargs):
+            self.finds += 1
+            await asyncio.Event().wait()
+
+    client = SlowTag()
+    result, rows = run(client, [0.0, 0.01, 0.02], duration_s=0.05, rq2=False)
+    assert client.finds == result.finds_requested == result.finds_failed == 1
+    assert result.finds_acknowledged == 0
+    assert result.finds_missed == 2
+    assert [r["details"]["index"] for r in rows if r["event"] == "findMissed"] == [1, 2]
+
+
+def test_no_catch_up_after_a_late_ack_inside_the_window():
+    class SlowFirstAck(FakeClient):
+        async def write_gatt_char(self, *args, **kwargs):
+            if not self.finds:
+                await asyncio.sleep(0.04)
+            await super().write_gatt_char(*args, **kwargs)
+
+    result, rows = run(SlowFirstAck(), [0, 0.01, 0.10], duration_s=0.18, rq2=False)
+    assert result.finds_acknowledged == 2
+    assert result.finds_missed == 1
+    assert [r["details"]["index"] for r in rows if r["event"] == "findRequested"] == [0, 2]

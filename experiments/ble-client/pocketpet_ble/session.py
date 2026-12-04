@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Protocol
@@ -32,6 +33,7 @@ class SessionResult:
     finds_requested: int = 0
     finds_acknowledged: int = 0
     finds_failed: int = 0
+    finds_missed: int = 0
     notifications: int = 0
     invalid_notifications: int = 0
     disconnected: bool = False
@@ -90,9 +92,12 @@ async def run_session(
     happens before ``windowStarted`` and the closing RQ2 read after
     ``windowEnded``. The session ends early if the link drops; it does not
     reconnect, because a reconnect starts a new trial.
+
+    A Find goes out in its own slot or is counted as missed. It is never sent
+    late to catch up, and a write is abandoned at the end of the window, so a
+    slow link cannot move load to a different time or outside the window.
     """
-    if find_offsets_s and duration_s < find_offsets_s[-1]:
-        raise ValueError("duration_s must cover the last scheduled Find")
+    validate_window(duration_s, find_offsets_s)
     result = SessionResult()
     loop = asyncio.get_running_loop()
 
@@ -123,13 +128,31 @@ async def run_session(
 
     # Scheduling uses the event loop's float clock; the log keeps whole milliseconds.
     window_start = loop.time()
+    deadline = window_start + duration_s
     log.write("windowStarted", duration_s=duration_s)
 
+    previous_write_end = None
     for index, offset_s in enumerate(find_offsets_s):
         due = window_start + offset_s
-        if await _wait_or_disconnect(disconnected, due - loop.time()):
-            break
+        link_lost = await _wait_or_disconnect(disconnected, due - loop.time())
         requested = loop.time()
+        # A slot lasts until the next Find is due, or until the window ends.
+        last = index + 1 == len(find_offsets_s)
+        next_slot = deadline if last else window_start + find_offsets_s[index + 1]
+        if link_lost:
+            reason = "disconnected"
+        elif requested >= deadline:
+            reason = "windowEnded"
+        elif previous_write_end is not None and previous_write_end > due:
+            reason = "previousWritePending"
+        elif requested >= next_slot:
+            reason = "slotExpired"
+        else:
+            reason = None
+        if reason is not None:
+            result.finds_missed += 1
+            log.write("findMissed", index=index, offset_s=offset_s, reason=reason)
+            continue
         result.finds_requested += 1
         # Logged before the write so a hung write still leaves a record.
         log.write(
@@ -139,12 +162,17 @@ async def run_session(
             late_ms=round((requested - due) * 1000, 3),
         )
         try:
-            await client.write_gatt_char(protocol.FIND_UUID, protocol.FIND_REQUEST, response=True)
+            async with asyncio.timeout_at(deadline):
+                await client.write_gatt_char(
+                    protocol.FIND_UUID, protocol.FIND_REQUEST, response=True
+                )
         except Exception as error:
             # An ATT error or a stack timeout alike counts as a failed request.
             result.finds_failed += 1
             log.write("findWriteFailed", index=index, error=_describe(error))
             continue
+        finally:
+            previous_write_end = loop.time()
         result.finds_acknowledged += 1
         # The tag queued the Find. Motor onset needs a separate observation.
         log.write(
@@ -169,3 +197,11 @@ async def run_session(
     await client.stop_notify(protocol.STATE_UUID)
     log.write("subscription", enabled=False)
     return result
+
+
+def validate_window(duration_s: float, offsets: Sequence[float]) -> None:
+    """Reject a window that cannot hold every scheduled Find and its write."""
+    if not math.isfinite(duration_s) or duration_s < 0:
+        raise ValueError("duration_s must be finite and non-negative")
+    if offsets and max(offsets) >= duration_s:
+        raise ValueError("duration_s must cover the last scheduled Find with time for its write")
