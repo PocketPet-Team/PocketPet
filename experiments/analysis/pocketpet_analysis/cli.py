@@ -8,6 +8,7 @@ import glob
 import json
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,7 @@ from pocketpet_analysis.rq2 import check_window, clock_savings, phone_window
 from pocketpet_analysis.runplan import load_definition, write_run_files
 from pocketpet_analysis.stats import DEFAULT_RESAMPLES, success_rate_ci
 from pocketpet_analysis.synthetic import write_synthetic_pairs, write_synthetic_sweep
-from pocketpet_analysis.trace import MarkerTrace, number
+from pocketpet_analysis.trace import HapticGateTrace, MarkerTrace, number
 
 SUMMARY_SCHEMA = 1
 HOURS_PER_DAY = 24.0
@@ -48,16 +49,32 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
         if p is not None
     }
     obs = manifest.observations
-    trace = MarkerTrace(manifest.markers, obs) if obs.keys() & {"rq3", "rq4", "responses"} else None
+    layout = manifest.markers
+    haptic_gate = None
+    if "haptic_gate" in obs.get("rq4", {}):
+        if manifest.metadata["board_rev"].casefold() != "compact-reva":
+            raise ValueError("haptic_gate describes the compact-revA latch")
+        haptic_gate = HapticGateTrace.parse(obs["rq4"]["haptic_gate"])
+        layout = replace(layout, events={**layout.events, 8: "haptic_gate"})
+    trace = MarkerTrace(layout, obs) if obs.keys() & {"rq3", "rq4", "responses"} else None
     result = attribute_charge(
         read_capture(manifest.capture, chunk_rows),
-        manifest.markers,
+        layout,
         manifest.sample_period_s,
         trace=trace,
         record_clock="rq2" in obs,
+        haptic_gate=haptic_gate,
     )
     # Only the file name is kept so a committed summary never carries a local path.
     capture = result["capture"]
+    if manifest.metadata["board_rev"].casefold() == "compact-reva":
+        layout = manifest.markers
+        capture["marker_map"] = {
+            "state_channels": list(layout.state_channels),
+            "states": {str(code): name for code, name in layout.state_names.items()},
+            "events": {str(channel): name for channel, name in layout.events.items()},
+            "active_low_events": list(layout.active_low_events),
+        }
     capture.update(file=manifest.capture.name, sha256=file_sha256(manifest.capture))
     if manifest.source_recording is not None:
         capture.update(

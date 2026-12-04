@@ -7,7 +7,7 @@ from typing import Any
 
 from pocketpet_analysis import rq2, rq3
 from pocketpet_analysis.capture_identity import SOURCE_CHECK_VERSION, check_new_capture
-from pocketpet_analysis.manifest import PAIRING_FIELDS, check_reva_events, parse_metadata
+from pocketpet_analysis.manifest import PAIRING_FIELDS, check_reva_capture, parse_metadata
 from pocketpet_analysis.stats import DEFAULT_RESAMPLES, MIN_FORMAL_PAIRS, paired_difference_ci
 from pocketpet_analysis.trace import decimal_ms, number
 from pocketpet_analysis.trials import FRESHNESS_EVIDENCE_VERSION
@@ -84,11 +84,7 @@ def matched_pairs(
         run_ids.add(run_id)
         formal_rq3 = formal and _uses_question(summary["rq"], metric, "RQ3")
         if _uses_question(summary["rq"], metric, "RQ4"):
-            check_reva_events(
-                summary["metadata"]["board_rev"],
-                summary.get("event_counts", {}),
-                summary["capture"].get("active_low_events", []),
-            )
+            check_reva_capture(summary)
         if formal_rq3:
             _require_rq3_controls(summary)
         if formal_rq3 or _uses_question(summary["rq"], metric, "RQ4"):
@@ -271,6 +267,12 @@ def single_value(runs: list[dict[str, Any]], name: str, context: str) -> str:
 
 
 def _metric(summary: dict[str, Any], dotted_path: str) -> float:
+    if (
+        dotted_path == "rq4.mean_isolated_incremental_uc"
+        and summary["metadata"]["board_rev"].casefold() == "compact-reva"
+        and summary["rq4"].get("haptic_gate_observed") is not True
+    ):
+        raise ValueError("isolated revA transfer charge needs synchronized HAPTIC_EN evidence")
     if dotted_path in {
         "rq4.freshness_failures",
         "rq4.max_delivered_age_ms",

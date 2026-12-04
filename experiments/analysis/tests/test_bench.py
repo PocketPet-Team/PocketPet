@@ -40,6 +40,34 @@ def test_reva_transfer_inside_pixel_write_is_never_isolated(tmp_path):
     assert summary["rq4"]["pulses"][0]["overlap"]
     assert summary["rq4"]["mean_isolated_incremental_uc"] is None
 
+    # D3 never rises in this trace. The first D4 pulse intersects a failed
+    # driver's preparation, the second runs with the latch closed.
+    levels = ["11000001", "11000001", "11001001", "11000001", "11001001", "11000001"]
+    currents = [10, 90, 100, 10, 30, 10]
+    (tmp_path / "panel.csv").write_text(
+        "Timestamp(ms),Current(uA),D0-D7\n"
+        + "".join(f"{i},{currents[i]},{key}\n" for i, key in enumerate(levels))
+    )
+    unknown = cli.summarize(save(tmp_path / "run.json", raw))["rq4"]
+    assert unknown["transfer_count"] == 2 and unknown["mean_isolated_incremental_uc"] is None
+    assert all(p["overlap"] is None for p in unknown["pulses"])
+    gate = {"start_ms": 0, "end_ms": 6, "high_ms": [[1, 2.5]]}
+    raw["observations"]["rq4"]["haptic_gate"] = gate
+    summary = cli.summarize(save(tmp_path / "run.json", raw), chunk_rows=1)
+    assert [p["overlap"] for p in summary["rq4"]["pulses"]] == [True, False]
+    assert summary["states"][0]["background_ua"] == pytest.approx(10)
+    assert summary["rq4"]["mean_isolated_incremental_uc"] == pytest.approx(0.020)
+    assert summary["event_counts"]["haptic_gate"] == 1
+    gate["high_ms"] = [[0, 6]]
+    busy = cli.summarize(save(tmp_path / "run.json", raw))["rq4"]
+    assert busy["transfer_count"] == 2
+    assert busy["mean_isolated_incremental_uc"] is None
+    assert busy["window_incremental_charge_uc"] is None
+    gate["high_ms"] = []
+    gate["end_ms"] = 5
+    with pytest.raises(ValueError, match="entire PPK2"):
+        cli.summarize(save(tmp_path / "run.json", raw))
+
 
 @pytest.fixture
 def bench(tmp_path):

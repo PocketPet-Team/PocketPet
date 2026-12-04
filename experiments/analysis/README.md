@@ -128,7 +128,7 @@ The firmware drives PPK2 logic inputs so the analysis can tell what the tag was 
 - `state_channels` lists the channels that carry a binary state code, least significant first. `states` names each code. With channels `[0, 1]`, code 2 means D1 high and D0 low.
 - `events` maps a channel to an event name. The firmware holds the channel high for as long as the event lasts.
 
-For compact-revA RQ2/RQ4, `prepare` and `summarize` default to the packaged [eight-channel map](pocketpet_analysis/compact-revA-markers.json). Wire D5 to the motion IRQ, D6 to the pixel marker and D7 to BAT_WARN_N. A low D7 asserts `battery_warning`. Quiet windows exclude all three events, and a transfer that overlaps any of them is excluded from the isolated transfer mean. Regenerate earlier revA summaries from the original eight-channel acquisition. For other runs, an omitted `markers` block treats the capture as one state called `run`. Supply the board map explicitly to attribute other revA workloads by event.
+For compact-revA RQ2/RQ4, `prepare` and `summarize` default to the packaged [eight-channel map](pocketpet_analysis/compact-revA-markers.json). Remapped leads must retain both ordered state bits, all four state codes, the six events and active-low battery warning. Summaries include the physical map; regenerate older revA summaries from the original acquisition. RQ4 isolated transfer charge also needs [synchronized HAPTIC_EN intervals](../../docs/bench-analysis.md#rq4-transfers-and-state-freshness) to identify motor preparation and failed starts. For other runs an omitted `markers` block treats the capture as one state called `run`.
 
 ## What `summarize` computes
 

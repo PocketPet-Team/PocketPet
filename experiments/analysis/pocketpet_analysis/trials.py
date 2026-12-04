@@ -112,10 +112,13 @@ def _transfer_windows(trace: MarkerTrace, summary: dict) -> list[dict]:
             windows.append(active)
         state = trace.markers.state_of(key)
         if background[state] is None:
-            raise ValueError(f"transfer in {state!r} has no event-free background")
-        dt = (trace.times[i + 1] - trace.times[i]) / 1000
-        charge = trace.charge_uc[i + 1] - trace.charge_uc[i]
-        active["incremental_charge_uc"] += charge - dt * background[state]
+            if "haptic_gate" not in trace.markers.events.values():
+                raise ValueError(f"transfer in {state!r} has no event-free background")
+            active["incremental_charge_uc"] = None
+        elif active["incremental_charge_uc"] is not None:
+            dt = (trace.times[i + 1] - trace.times[i]) / 1000
+            charge = trace.charge_uc[i + 1] - trace.charge_uc[i]
+            active["incremental_charge_uc"] += charge - dt * background[state]
         active["end_ms"] = trace.times[i + 1]
         active["overlap"] |= len(events) > 1
     return windows
@@ -123,13 +126,26 @@ def _transfer_windows(trace: MarkerTrace, summary: dict) -> list[dict]:
 
 def transfers(trace: MarkerTrace, section: dict, summary: dict) -> dict:
     windows = _transfer_windows(trace, summary)
-    clean = [p["incremental_charge_uc"] for p in windows if not p["overlap"]]
+    reva = summary["metadata"]["board_rev"].casefold() == "compact-reva"
+    gate_observed = "haptic_gate" in trace.markers.events.values()
+    if reva and not gate_observed:
+        for pulse in windows:
+            if not pulse["overlap"]:
+                pulse["overlap"] = None  # Preparation, including a failed GO, is invisible on D3.
+    charges = [p["incremental_charge_uc"] for p in windows]
+    clean = [p["incremental_charge_uc"] for p in windows if p["overlap"] is False]
     result = {
         "transfer_count": len(windows),
         "pulses": windows,
-        "window_incremental_charge_uc": sum(w["incremental_charge_uc"] for w in windows),
-        "mean_isolated_incremental_uc": sum(clean) / len(clean) if clean else None,
+        "window_incremental_charge_uc": sum(charges) if None not in charges else None,
+        "mean_isolated_incremental_uc": sum(clean) / len(clean)
+        if clean and None not in clean
+        else None,
     }
+    if reva:
+        result["haptic_gate_observed"] = gate_observed
+        if gate_observed:
+            result["haptic_gate"] = section["haptic_gate"]
     if "updates" not in section and "freshness_limit_ms" not in section:
         return result
     limit = _deadline(section, "freshness_limit_ms")

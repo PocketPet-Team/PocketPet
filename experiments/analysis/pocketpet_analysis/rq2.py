@@ -9,7 +9,7 @@ from fractions import Fraction
 from itertools import pairwise
 
 from pocketpet_analysis.capture_identity import check_new_capture, file_sha256
-from pocketpet_analysis.manifest import check_reva_events
+from pocketpet_analysis.manifest import check_reva_capture
 from pocketpet_analysis.ppk2 import SAMPLE_CLOCK_VERSION
 from pocketpet_analysis.stats import MIN_FORMAL_PAIRS, paired_difference_ci
 from pocketpet_analysis.trace import number
@@ -27,6 +27,8 @@ FIELDS = {
 
 QUIET_MARKERS = {"button", "haptic", "transfer"}
 PHONE_TRAFFIC = {
+    "hapticStatusRequested",
+    "hapticStatus",
     "findRequested",
     "findWriteAcknowledged",
     "findWriteFailed",
@@ -79,11 +81,7 @@ def _check_parameters(observation: dict) -> dict:
 
 
 def _check_capture(summary: dict, quiet: bool) -> None:
-    check_reva_events(
-        summary["metadata"]["board_rev"],
-        summary.get("event_counts", {}),
-        summary["capture"].get("active_low_events", []),
-    )
+    check_reva_capture(summary)
     if type(quiet) is not bool:
         raise ValueError("RQ2 quiet must be a boolean")
     if [row["state"] for row in summary["states"]] != ["connected"] or any(
@@ -449,6 +447,10 @@ def phone_window(
                 pending.add("subscription")
             elif event == "subscription":
                 pending.discard("subscription")
+            elif event == "hapticStatusRequested":
+                pending.add("hapticStatus")
+            elif event == "hapticStatus":
+                pending.discard("hapticStatus")
             elif event in ("disconnected", "bluetoothState", "serviceInvalidated"):
                 pending.clear()
         if pending:

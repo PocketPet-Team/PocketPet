@@ -20,12 +20,11 @@ import numpy as np
 
 from pocketpet_analysis.manifest import MarkerMap
 from pocketpet_analysis.ppk2 import SAMPLE_CLOCK_VERSION, CaptureReader, Chunk, median_period_s
-from pocketpet_analysis.trace import MarkerTrace, decimal_ms
+from pocketpet_analysis.trace import HapticGateTrace, MarkerTrace, decimal_ms
 
 UC_PER_MAH = 3.6e6
 # A timestamp step longer than this many sample periods means the export dropped samples.
 GAP_FACTOR = 1.5
-_KEY_COUNT = 256
 
 
 def _step_quality(counts: Counter[Decimal], period_s: Decimal) -> tuple[int, int, float]:
@@ -70,6 +69,7 @@ def attribute_charge(
     *,
     trace: MarkerTrace | None = None,
     record_clock: bool = False,
+    haptic_gate: HapticGateTrace | None = None,
 ) -> dict[str, Any]:
     """Return totals, per-state background, and per-event incremental charge.
 
@@ -77,11 +77,14 @@ def attribute_charge(
     averages when it records below 100 kHz. Dropped samples therefore add no charge.
     The period comes from the median timestamp step unless ``sample_period_s`` is given.
     """
-    used_mask = markers.used_mask
+    # Bit 8 is a synchronized external observation; the PPK2 digest still
+    # covers only its eight physical logic channels.
+    used_mask = markers.used_mask & 0xFF
+    key_count = 512 if haptic_gate is not None else 256
     invert = markers.active_low_mask
-    current_sum = np.zeros(_KEY_COUNT)
-    sample_count = np.zeros(_KEY_COUNT, dtype=np.int64)
-    segment_count = np.zeros(_KEY_COUNT, dtype=np.int64)
+    current_sum = np.zeros(key_count)
+    sample_count = np.zeros(key_count, dtype=np.int64)
+    segment_count = np.zeros(key_count, dtype=np.int64)
     event_starts = dict.fromkeys(markers.events, 0)
     clock = None
     irregular_steps, gap_count, gap_ms = 0, 0, 0.0
@@ -145,15 +148,18 @@ def attribute_charge(
             undriven_samples += int(np.count_nonzero(chunk.undriven & used_mask))
         else:
             key = np.zeros(chunk.current_ua.size, dtype=np.uint8)
-        current_sum += np.bincount(key, weights=chunk.current_ua, minlength=_KEY_COUNT)
-        sample_count += np.bincount(key, minlength=_KEY_COUNT)
+        if haptic_gate is not None:
+            active = haptic_gate.active_samples(chunk.time_ms, period_ms)
+            key = key.astype(np.uint16) | (active.astype(np.uint16) << 8)
+        current_sum += np.bincount(key, weights=chunk.current_ua, minlength=key_count)
+        sample_count += np.bincount(key, minlength=key_count)
 
         # Count event assertions, including one that straddles two chunks.
         with_previous = np.concatenate(([previous_key], key))
         starts = key != with_previous[:-1]
         if previous_time is None:
             starts[0] = True
-        segment_count += np.bincount(key[starts], minlength=_KEY_COUNT)
+        segment_count += np.bincount(key[starts], minlength=key_count)
         if trace is not None:
             trace.observe(chunk, key, starts, period_ms, clock_checked=clock is not None)
         for channel in event_starts:

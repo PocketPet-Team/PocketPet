@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from importlib.resources import files
@@ -157,13 +156,21 @@ def parse_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
 
 def parse_markers(markers: dict[str, Any]) -> MarkerMap:
     """Check a manifest's ``markers`` block and return its channel map."""
+    if not isinstance(markers, dict) or any(
+        not isinstance(markers.get(key, {}), dict) for key in ("states", "events")
+    ):
+        raise ValueError("marker maps need states and events objects")
     state_channels = tuple(markers.get("state_channels", ()))
     events = {int(channel): name for channel, name in markers.get("events", {}).items()}
     state_names = {int(code): name for code, name in markers.get("states", {}).items()}
+    if len(events) != len(markers.get("events", {})) or len(state_names) != len(
+        markers.get("states", {})
+    ):
+        raise ValueError("duplicate numeric channel or state code in marker map")
     active_low = markers.get("active_low_events", [])
 
     channels = [*state_channels, *events]
-    if any(not isinstance(ch, int) or not 0 <= ch < CHANNEL_COUNT for ch in channels):
+    if any(type(ch) is not int or not 0 <= ch < CHANNEL_COUNT for ch in channels):
         raise ValueError(f"marker channels must be integers from 0 to {CHANNEL_COUNT - 1}")
     if len(set(channels)) != len(channels):
         raise ValueError("a logic channel can mark one state bit or one event, not both")
@@ -178,17 +185,31 @@ def parse_markers(markers: dict[str, Any]) -> MarkerMap:
     return MarkerMap(state_channels, state_names, events, tuple(active_low))
 
 
-def check_reva_events(
-    board_rev: str, events: Iterable[str], active_low_events: Iterable[str]
-) -> None:
-    if board_rev.casefold() != "compact-reva":
-        return
-    required = {"button", "haptic", "transfer", "motion_irq", "pixel_write", "battery_warning"}
-    if not required.issubset(events) or set(active_low_events) != {"battery_warning"}:
+def _check_reva_wiring(layout: MarkerMap) -> None:
+    reference = files(__package__).joinpath("compact-revA-markers.json")
+    board = parse_markers(json.loads(reference.read_text(encoding="utf-8")))
+    if (
+        len(layout.state_channels) != len(board.state_channels)
+        or layout.state_names != board.state_names
+        or set(layout.events.values()) != set(board.events.values())
+        or layout.active_low_events != board.active_low_events
+    ):
         raise ValueError(
             "compact-revA RQ2/RQ4 needs the full board marker map with active-low battery_warning. "
             "Check the probe wiring and summarize the original capture again"
         )
+
+
+def check_reva_capture(summary: dict) -> None:
+    if summary["metadata"]["board_rev"].casefold() != "compact-reva":
+        return
+    capture = summary["capture"]
+    layout = parse_markers(capture.get("marker_map", {}))
+    _check_reva_wiring(layout)
+    if not set(layout.events.values()).issubset(summary.get("event_counts", {})) or (
+        list(layout.active_low_events) != capture.get("active_low_events")
+    ):
+        raise ValueError("summarize the original capture again to verify the full board marker map")
 
 
 def board_marker_map(markers: dict | None, board_rev: str, bench: bool) -> dict | None:
@@ -197,7 +218,7 @@ def board_marker_map(markers: dict | None, board_rev: str, bench: bool) -> dict 
             resource = files(__package__).joinpath("compact-revA-markers.json")
             markers = json.loads(resource.read_text(encoding="utf-8"))
         layout = parse_markers(markers)
-        check_reva_events(board_rev, layout.events.values(), layout.active_low_events)
+        _check_reva_wiring(layout)
     return markers
 
 

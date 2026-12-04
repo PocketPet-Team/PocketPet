@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
@@ -30,6 +31,43 @@ def records(section: dict, name: str) -> list[dict]:
     if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
         raise ValueError(f"{name} needs a non-empty list of records")
     return rows
+
+
+@dataclass
+class HapticGateTrace:
+    """An independent HAPTIC_EN observation aligned to the PPK2 sample clock."""
+
+    start_ms: float
+    end_ms: float
+    rises: np.ndarray
+    falls: np.ndarray
+
+    @classmethod
+    def parse(cls, raw: dict) -> HapticGateTrace:
+        if not isinstance(raw, dict) or not isinstance(raw.get("high_ms"), list):
+            raise ValueError("haptic_gate needs observation bounds and a high_ms interval list")
+        start = number(raw.get("start_ms"), "haptic_gate.start_ms")
+        end = number(raw.get("end_ms"), "haptic_gate.end_ms")
+        if end <= start:
+            raise ValueError("haptic_gate needs a positive observation duration")
+        rises, falls = [], []
+        for pair in raw["high_ms"]:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError("each haptic_gate interval needs a rise and a fall")
+            rise, fall = (number(value, "haptic_gate edge") for value in pair)
+            if not (start <= rise < fall <= end) or (falls and rise < falls[-1]):
+                raise ValueError("haptic_gate intervals must be in bounds, ordered and disjoint")
+            rises.append(rise)
+            falls.append(fall)
+        return cls(start, end, np.asarray(rises), np.asarray(falls))
+
+    def active_samples(self, times: np.ndarray, period_ms: float) -> np.ndarray:
+        if times[0] < self.start_ms or times[-1] + period_ms > self.end_ms + 1e-9:
+            raise ValueError("HAPTIC_EN observation must cover the entire PPK2 capture")
+        # Any gate-high part of a sample excludes it from quiet background.
+        return np.searchsorted(self.rises, times + period_ms) > np.searchsorted(
+            self.falls, times, side="right"
+        )
 
 
 class MarkerTrace:
@@ -77,7 +115,7 @@ class MarkerTrace:
                 raise ValueError("trial analysis needs a continuous, uniformly sampled capture")
             if not np.allclose(np.diff(times), period_ms, rtol=1e-6, atol=1e-6):
                 raise ValueError("trial analysis needs a continuous, uniformly sampled capture")
-        if chunk.high is not None and np.any((chunk.mixed | chunk.undriven) & self.mask):
+        if chunk.high is not None and np.any((chunk.mixed | chunk.undriven) & (self.mask & 0xFF)):
             raise ValueError(
                 "trial analysis needs resolved levels on the channels used by the trial"
             )

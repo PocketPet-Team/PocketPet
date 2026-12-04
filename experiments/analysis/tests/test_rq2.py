@@ -105,6 +105,49 @@ def test_reva_quiet_excludes_irq_pixels_and_active_low_warning(tmp_path, level):
         cli.summarize(path)
 
 
+@pytest.mark.parametrize(
+    "state_channels,states",
+    [
+        ([0], {"1": "connected"}),
+        ([0, 1], {"1": "connected"}),
+        ([0, 1], {"0": "idle", "1": "connected", "2": "adv_slow", "3": "adv_fast"}),
+    ],
+)
+def test_reva_rejects_incomplete_or_relabelled_state_bits(tmp_path, state_channels, states):
+    from pocketpet_analysis.manifest import board_marker_map
+
+    raw = rq2_run(tmp_path, "crystal", False, "a")
+    raw["metadata"]["board_rev"] = "compact-revA"
+    raw["markers"] = board_marker_map(None, "compact-revA", True) | {
+        "state_channels": state_channels,
+        "states": states,
+    }
+    run = tmp_path / "run.json"
+    run.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="full board marker map"):
+        cli.summarize(run)
+
+
+def test_remapped_state_bits_survive_summary_round_trip(tmp_path):
+    from pocketpet_analysis.manifest import board_marker_map
+
+    raw = rq2_run(tmp_path, "crystal", False, "a")
+    raw["metadata"]["board_rev"] = "compact-revA"
+    wiring = board_marker_map(None, "compact-revA", True)
+    wiring["state_channels"] = [0, 6]
+    wiring["events"]["1"] = wiring["events"].pop("6")
+    raw["markers"] = wiring
+    capture = tmp_path / "sim.csv"
+    capture.write_text(capture.read_text().replace("10000000", "10000011"))
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(raw))
+    result = json.loads(json.dumps(cli.summarize(path)))
+    check_comparison_windows([result])
+    del result["capture"]["marker_map"]
+    with pytest.raises(ValueError, match="full board marker map"):
+        check_comparison_windows([result])
+
+
 @pytest.mark.parametrize("case", ["counter", "override", "lost", "markers", "calibration", "gap"])
 def test_invalid_window(tmp_path, case):
     run = rq2_run(tmp_path, "RC", False, "a")

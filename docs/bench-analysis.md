@@ -106,6 +106,19 @@ Use the manifest filenames from your own run plan. Compare at least ten randomiz
 
 ### RQ4 transfers and state freshness
 
+On compact revA, D3 rises at a successful GO. To measure isolated transfer
+charge, also capture the MCU's HAPTIC_EN (U9.1) with a synchronized logic probe.
+In `observations.rq4.haptic_gate`, give the observed time span and every high
+interval on the PPK2 millisecond clock. For example,
+`{"start_ms":0,"end_ms":500,"high_ms":[[80.2,92.1]]}` covers a 500 ms capture.
+Use an empty interval list only when the gate was observed low throughout.
+Include failed starts. Clip intervals already high at the first sample or
+still high at the end to the observed boundaries. Any overlap with a sample
+excludes it from quiet background. D4 pulses touching a gate-high sample
+are excluded from the isolated mean. Without the observation, uncorroborated
+pulses have `overlap: null` and the isolated mean is unavailable. Transfer
+counts, delivery and freshness can still be evaluated.
+
 ```json
 {"observations": {"rq4": {"freshness_limit_ms": 500, "updates": [
   {"due_ms": 1100, "transfer_index": 1, "received_ms": 1430},
