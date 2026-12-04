@@ -10,6 +10,7 @@ import sys
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ from pocketpet_analysis.capture_identity import (
     source_evidence,
 )
 from pocketpet_analysis.compare import compare_runs
-from pocketpet_analysis.manifest import RunManifest, load_manifest
+from pocketpet_analysis.manifest import RunManifest, is_power_bench, load_manifest
 from pocketpet_analysis.motion import check_replay, score_motion
 from pocketpet_analysis.output import write_new_files
 from pocketpet_analysis.power import check_load, discharge, mixed_day, positive
@@ -35,30 +36,34 @@ from pocketpet_analysis.rq2 import check_window, clock_savings, phone_window
 from pocketpet_analysis.runplan import load_definition, write_run_files
 from pocketpet_analysis.stats import DEFAULT_RESAMPLES, success_rate_ci
 from pocketpet_analysis.synthetic import write_synthetic_pairs, write_synthetic_sweep
-from pocketpet_analysis.trace import HapticGateTrace, MarkerTrace, number
+from pocketpet_analysis.trace import LogicProbe, MarkerTrace, number
 
 SUMMARY_SCHEMA = 1
 HOURS_PER_DAY = 24.0
 
 
 def _attribute_capture(
-    manifest: RunManifest, chunk_rows: int, gate: HapticGateTrace | None
+    manifest: RunManifest, chunk_rows: int, probes: dict[str, LogicProbe]
 ) -> tuple[dict, MarkerTrace | None]:
     obs = manifest.observations
     layout = manifest.markers
-    if gate is not None:
-        layout = replace(layout, events={**layout.events, 8: "haptic_gate"})
+    external = {
+        bit: probes[name] for bit, name in ((8, "haptic_gate"), (9, "lcd_scs")) if name in probes
+    }
+    layout = replace(
+        layout, events=layout.events | {bit: probe.name for bit, probe in external.items()}
+    )
     trace = MarkerTrace(layout, obs) if obs.keys() & {"rq3", "rq4", "responses"} else None
     with closing(
-        read_capture(manifest.capture, chunk_rows, retain_timestamps=gate is not None)
+        read_capture(manifest.capture, chunk_rows, retain_timestamps=bool(external))
     ) as chunks:
         result = attribute_charge(
             chunks,
             layout,
             manifest.sample_period_s,
             trace=trace,
-            record_clock="rq2" in obs,
-            haptic_gate=gate,
+            record_clock="rq2" in obs or "panel_disp" in probes,
+            probes=external,
         )
     return result, trace
 
@@ -72,21 +77,37 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
         if p is not None
     }
     obs = manifest.observations
-    gate = None
-    if "haptic_gate" in obs.get("rq4", {}):
-        if manifest.metadata["board_rev"].casefold() != "compact-reva":
-            raise ValueError("haptic_gate describes the compact-revA latch")
-        gate = HapticGateTrace.parse(obs["rq4"]["haptic_gate"])
-    result, trace = _attribute_capture(manifest, chunk_rows, gate)
-    if gate is not None and not trials.haptic_starts_gated(trace):
-        # Recompute background as well as pulses from the physical markers.
-        result, trace = _attribute_capture(manifest, chunk_rows, None)
+    probes = {name: LogicProbe.parse(name, raw) for name, raw in obs.get("reva", {}).items()}
+    reva_bench = manifest.metadata["board_rev"].casefold() == "compact-reva" and is_power_bench(
+        manifest.pairing.get("rq", ""), obs
+    )
+    if reva_bench and "panel_disp" not in probes:
+        raise ValueError(
+            "compact-revA RQ2/RQ4 needs synchronized panel_disp for the entire capture"
+        )
+    result, trace = _attribute_capture(manifest, chunk_rows, probes)
+    if "rq4" in obs and "haptic_gate" in probes and not trials.haptic_starts_gated(trace):
+        # Recompute background and pulses using the remaining corroborated signals.
+        del probes["haptic_gate"]
+        result, trace = _attribute_capture(manifest, chunk_rows, probes)
         result["warnings"].append(
             "HAPTIC_EN did not corroborate a haptic marker onset; ignoring the external probe. "
             "Check its wiring and synchronization before measuring isolated transfer charge."
         )
     # Only the file name is kept so a committed summary never carries a local path.
     capture = result["capture"]
+    if reva_bench:
+        clock = capture["sample_clock"]
+        start = Fraction(clock["first_ms"])
+        end = Fraction(clock["last_ms"]) + Fraction(clock["period_s"]) * 1000
+        if probes["panel_disp"].longest_low_ms(start, end):
+            raise ValueError("panel DISP went low during the compact-revA power window")
+        capture["panel_disp_verified"] = True
+        # A shown revA panel sends M1 within 1/57 s even with a static image.
+        if "lcd_scs" in probes and probes["lcd_scs"].longest_low_ms(start, end) > Fraction(
+            1000, 57
+        ):
+            raise ValueError("LCD_SCS is missing serial maintenance during the shown window")
     if manifest.metadata["board_rev"].casefold() == "compact-reva":
         layout = manifest.markers
         capture["marker_map"] = {
@@ -123,7 +144,9 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
         if "rq3" in obs:
             summary["rq3"] = trials.reconnect(trace, obs["rq3"])
         if "rq4" in obs:
-            summary["rq4"] = trials.transfers(trace, obs["rq4"], summary)
+            summary["rq4"] = trials.transfers(
+                trace, obs["rq4"], summary, obs.get("reva", {}).get("haptic_gate")
+            )
         if "responses" in obs:
             summary["responses"] = trials.responses(trace, obs["responses"])
     return summary

@@ -6,7 +6,34 @@ Run the commands below from `experiments/analysis/`. Start with a [run manifest]
 
 Use the timestamp column of the PPK2 export as the clock for each run, in milliseconds. Align phone, rig and video timestamps to that clock before entering them. Keep the original observations, synchronization reference and trial order with the raw capture. Use the [DK map](../firmware/app/ppk2-markers.json) or [compact revA map](../experiments/analysis/pocketpet_analysis/compact-revA-markers.json) for the flashed board and probe wiring. Start recording before the first relevant edge and continue past the last outcome or deadline.
 
-The optional `observations` object accepts `rq2`, `rq3`, `rq4` and `responses` independently. For these sections, export continuous, uniformly sampled data with resolved levels on the lines the trial needs. An averaged transition marked `X`, an undriven line or a dropped sample makes edge timing ambiguous. RQ3 needs the state lines. RQ4 needs all mapped lines to identify concurrent events. Ordinary charge summaries still report capture-quality counts.
+The optional `observations` object accepts `rq2`, `rq3`, `rq4` and `responses` independently, plus synchronized `reva` probes for compact-board RQ2 and RQ4. For these sections, export continuous, uniformly sampled data with resolved levels on the lines the trial needs. An averaged transition marked `X`, an undriven line or a dropped sample makes edge timing ambiguous. RQ3 needs the state lines. RQ4 needs all mapped lines to identify concurrent events. Ordinary charge summaries still report capture-quality counts.
+
+### Compact revA logic probes
+
+For revA RQ2 and RQ4, record DISP at TP11 (or FPC 5 after verifying carrier continuity) on a
+logic analyzer synchronized to the PPK2. Use the same probe wiring in both arms. Keep the
+raw logic trace and clock-alignment reference with the run. Place the measured intervals in
+`observations.reva` alongside `observations.rq2` or `observations.rq4`. For example, this
+fragment describes ten milliseconds with a shown panel, one SPI command and an idle motor.
+
+```json
+{"reva": {
+  "panel_disp": {"start_ms": 100, "end_ms": 110, "high_ms": [[100, 110]]},
+  "haptic_gate": {"start_ms": 100, "end_ms": 110, "high_ms": []},
+  "lcd_scs": {"start_ms": 100, "end_ms": 110, "high_ms": [[103.200, 103.228]]}
+}}
+```
+
+Use decimal timestamps on the PPK2 millisecond clock. The observation must cover the
+first sample through the end of the last sample. List every high interval, including
+ones clipped at either observation boundary. `[]` means the probe was observed low
+throughout. Intervals include their start and exclude their end. A DISP dropout, even
+between sample timestamps, invalidates the power window. A successful BLE read at each
+end cannot establish uninterrupted display operation.
+
+A quiet RQ2 window also needs HAPTIC_EN (U9.1) low throughout. A queued Find can still
+raise EN and configure U5 after the phone receives its write acknowledgement. A failed
+start can leave D3 low throughout. Normal serial COM maintenance continues in quiet RQ2.
 
 ### RQ2 clock and connection interval
 
@@ -106,29 +133,22 @@ Use the manifest filenames from your own run plan. Compare at least ten randomiz
 
 ### RQ4 transfers and state freshness
 
-On compact revA, D3 rises at a successful GO. To measure isolated transfer
-charge, also capture the MCU's HAPTIC_EN (U9.1) with a synchronized logic probe.
-In `observations.rq4.haptic_gate`, give the observed time span and every high
-interval on the PPK2 millisecond clock. For example,
-`{"start_ms":0,"end_ms":500,"high_ms":[[80.2,92.1]]}` covers a 500 ms capture.
-Use an empty interval list only when the gate was observed low throughout.
-Include failed starts. Clip intervals already high at the first sample or
-still high at the end to the observed boundaries. Any overlap with a sample
-excludes it from quiet background. The analyzer compares the decimal probe
-and CSV times as half-open intervals. Summaries keep an edge as a decimal
-string when a JSON float would lose its precision. A gate rise exactly at the end of a D4
-sample leaves that sample isolated. A D3 onset must have gate-high evidence
-in its sample, including when D3 is already high at the start of the capture.
-D3 may remain high after the gate falls. If an onset lacks evidence, the
-summary records a warning and recalculates background and pulses using the
-physical PPK2 channels alone.
+For isolated transfer charge on revA, add HAPTIC_EN at U9.1 and LCD_SCS at J5.6 to the
+[synchronized DISP recording](#compact-reva-logic-probes). SCS captures the polarity commands
+sent about every 16 ms while D6 is low. Verify the analyzer can resolve the short SCS pulses
+and record every assertion, including row transfers. The analyzer excludes samples that
+overlap either probe from quiet background. A D4 pulse overlapping either signal cannot
+contribute to the isolated mean. A probe edge exactly at the end of a sample belongs to
+the following sample.
 
-With an absent or inconsistent probe, otherwise isolated pulses have
-`overlap: null` and the isolated mean is unavailable. A complete D4 pulse
-still counts when its state has no quiet background. Its incremental charge
-is then null, and delivery and freshness can still be evaluated. Regenerate
-older revA summaries from their capture and manifest before comparing
-gate-derived charge.
+Older manifests may supply `haptic_gate` in `observations.rq4`. Each D3 onset needs gate-high
+evidence in the same sample. D3 may stay high after EN falls. If the evidence conflicts, the
+analyzer drops the gate observation and recalculates background with the remaining signals.
+With either probe unavailable, otherwise isolated pulses have `overlap: null`. The analyzer
+still counts complete transfers and scores receipts. Window incremental charge uses the
+background observed in that run, so every revA run in a charge comparison must use the
+same effective set of background probes. Regenerate older summaries from the original
+PPK2 capture and synchronized probe records.
 
 ```json
 {"observations": {"rq4": {"freshness_limit_ms": 500, "updates": [

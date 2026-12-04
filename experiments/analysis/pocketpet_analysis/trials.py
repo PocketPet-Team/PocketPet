@@ -136,14 +136,17 @@ def _transfer_windows(trace: MarkerTrace, summary: dict) -> list[dict]:
     return windows
 
 
-def transfers(trace: MarkerTrace, section: dict, summary: dict) -> dict:
+def transfers(
+    trace: MarkerTrace, section: dict, summary: dict, haptic_gate: dict | None = None
+) -> dict:
     windows = _transfer_windows(trace, summary)
     reva = summary["metadata"]["board_rev"].casefold() == "compact-reva"
     gate_observed = "haptic_gate" in trace.markers.events.values()
-    if reva and not gate_observed:
+    scs_observed = "lcd_scs" in trace.markers.events.values()
+    if reva and not (gate_observed and scs_observed):
         for pulse in windows:
             if not pulse["overlap"]:
-                pulse["overlap"] = None  # Preparation, including a failed GO, is invisible on D3.
+                pulse["overlap"] = None  # D3 misses preparation; D6 misses standalone M1.
     charges = [p["incremental_charge_uc"] for p in windows]
     clean = [p["incremental_charge_uc"] for p in windows if p["overlap"] is False]
     result = {
@@ -156,9 +159,10 @@ def transfers(trace: MarkerTrace, section: dict, summary: dict) -> dict:
     }
     if reva:
         result["haptic_gate_observed"] = gate_observed
+        result["lcd_scs_observed"] = scs_observed
         if gate_observed:
             result["haptic_gate_evidence_version"] = HAPTIC_GATE_EVIDENCE_VERSION
-            result["haptic_gate"] = section["haptic_gate"]
+            result["haptic_gate"] = haptic_gate
     if "updates" not in section and "freshness_limit_ms" not in section:
         return result
     limit = _deadline(section, "freshness_limit_ms")

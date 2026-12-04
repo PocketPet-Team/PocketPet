@@ -20,7 +20,7 @@ import numpy as np
 
 from pocketpet_analysis.manifest import MarkerMap
 from pocketpet_analysis.ppk2 import SAMPLE_CLOCK_VERSION, CaptureReader, Chunk, median_period_s
-from pocketpet_analysis.trace import HapticGateTrace, MarkerTrace, decimal_ms
+from pocketpet_analysis.trace import LogicProbe, MarkerTrace, decimal_ms
 
 UC_PER_MAH = 3.6e6
 # A timestamp step longer than this many sample periods means the export dropped samples.
@@ -69,7 +69,7 @@ def attribute_charge(
     *,
     trace: MarkerTrace | None = None,
     record_clock: bool = False,
-    haptic_gate: HapticGateTrace | None = None,
+    probes: dict[int, LogicProbe] | None = None,
 ) -> dict[str, Any]:
     """Return totals, per-state background, and per-event incremental charge.
 
@@ -77,10 +77,10 @@ def attribute_charge(
     averages when it records below 100 kHz. Dropped samples therefore add no charge.
     The period comes from the median timestamp step unless ``sample_period_s`` is given.
     """
-    # Bit 8 is a synchronized external observation; the PPK2 digest still
-    # covers only its eight physical logic channels.
+    # External signals occupy higher bits. The PPK2 digest covers its eight physical inputs.
     used_mask = markers.used_mask & 0xFF
-    key_count = 512 if haptic_gate is not None else 256
+    probes = probes or {}
+    key_count = 1 << (max(probes, default=7) + 1)
     invert = markers.active_low_mask
     current_sum = np.zeros(key_count)
     sample_count = np.zeros(key_count, dtype=np.int64)
@@ -109,7 +109,7 @@ def attribute_charge(
         sample_period_s, chunks = _capture_period(chunks)
     period_s = float(sample_period_s)
     period_ms = period_s * 1000.0
-    gate_period_ms = Fraction(str(sample_period_s)) * 1000
+    probe_period_ms = Fraction(str(sample_period_s)) * 1000
     previous_time: float | None = None
     first_time: float | None = None
     previous_key = 0
@@ -149,10 +149,12 @@ def attribute_charge(
             undriven_samples += int(np.count_nonzero(chunk.undriven & used_mask))
         else:
             key = np.zeros(chunk.current_ua.size, dtype=np.uint8)
-        if haptic_gate is not None:
+        if probes:
             stamps = chunk.timestamp_text if chunk.timestamp_text is not None else chunk.time_ms
-            active = haptic_gate.active_samples(stamps, gate_period_ms)
-            key = key.astype(np.uint16) | (active.astype(np.uint16) << 8)
+            key = key.astype(np.uint16)
+            for bit, probe in probes.items():
+                active = probe.active_samples(stamps, probe_period_ms)
+                key |= active.astype(np.uint16) << bit
         current_sum += np.bincount(key, weights=chunk.current_ua, minlength=key_count)
         sample_count += np.bincount(key, minlength=key_count)
 

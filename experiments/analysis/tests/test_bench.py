@@ -29,7 +29,13 @@ def reva_run():
             "supply_v": 3.7,
             "ambient_temp_c": 20,
         },
-        "observations": {"rq4": {}},
+        "observations": {
+            "rq4": {},
+            "reva": {
+                "panel_disp": {"start_ms": 0, "end_ms": 10, "high_ms": [[0, 10]]},
+                "lcd_scs": {"start_ms": 0, "end_ms": 10, "high_ms": []},
+            },
+        },
     }
 
 
@@ -87,6 +93,11 @@ def write_reva_samples(root, rows):
 def test_touching_gate_and_transfer_do_not_overlap(tmp_path, reva_run, origin, chunk_rows):
     period = Decimal("0.01")
     times = [origin + period * i for i in range(11)]
+    limits = {"start_ms": str(times[0]), "end_ms": str(times[-1])}
+    reva_run["observations"]["reva"] = {
+        "panel_disp": limits | {"high_ms": [[str(times[0]), str(times[-1])]]},
+        "lcd_scs": limits | {"high_ms": []},
+    }
     # A single gate-high sample is bracketed by two otherwise isolated D4 pulses.
     write_reva_samples(
         tmp_path,
@@ -196,10 +207,86 @@ def test_comparing_old_reva_gate_charge_requires_a_new_summary(tmp_path, reva_ru
             reva_run.update(pair_id=pair, role=role, variant=role, run_id=f"{pair}-{role}")
             runs.append(cli.summarize(save(tmp_path / "run.json", reva_run)))
     assert cli.compare_runs(runs, metric="rq4.mean_isolated_incremental_uc", seed=0)
+    assert cli.compare_runs(runs, metric="rq4.window_incremental_charge_uc", seed=0)
     del runs[0]["rq4"]["haptic_gate_evidence_version"]
     with pytest.raises(ValueError, match="summarize the original capture"):
         cli.compare_runs(runs, metric="rq4.mean_isolated_incremental_uc", seed=0)
     assert cli.compare_runs(runs, metric="rq4.transfer_count", seed=0)
+
+
+def test_display_maintenance_overlaps_transfer_even_with_d6_low(tmp_path, reva_run):
+    probes = reva_run["observations"]["reva"]
+    probes["haptic_gate"] = {"start_ms": 0, "end_ms": 6, "high_ms": []}
+    probes["lcd_scs"]["high_ms"] = [[0.1, 0.12], [1.99, 2]]
+    write_reva_samples(
+        tmp_path,
+        [
+            (i, ua, "11001001" if i in (1, 3) else "11000001")
+            for i, ua in enumerate([80, 100, 10, 30, 10, 10])
+        ],
+    )
+    path = tmp_path / "run.json"
+    summary = cli.summarize(save(path, reva_run), chunk_rows=1)
+    assert summary["states"][0]["background_ua"] == pytest.approx(10)
+    assert [p["overlap"] for p in summary["rq4"]["pulses"]] == [True, False]
+    assert summary["rq4"]["mean_isolated_incremental_uc"] == pytest.approx(0.020)
+    del probes["lcd_scs"]
+    unobserved = cli.summarize(save(path, reva_run))["rq4"]
+    assert unobserved["mean_isolated_incremental_uc"] is None
+    assert all(p["overlap"] is None for p in unobserved["pulses"])
+
+
+def test_reva_panel_evidence_covers_every_instant(tmp_path, reva_run):
+    write_reva_samples(tmp_path, [(i, 10, "11000001") for i in range(6)])
+    probes = reva_run["observations"]["reva"]
+    path = tmp_path / "run.json"
+    for high in ([], [[0, "1.000000000000000001"], ["1.000000000000000002", 6]], [[1, 6]]):
+        probes["panel_disp"]["high_ms"] = high
+        with pytest.raises(ValueError, match="DISP went low"):
+            cli.summarize(save(path, reva_run), chunk_rows=1)
+    probes["panel_disp"]["high_ms"] = [[0, 1], [1, 6]]
+    assert cli.summarize(save(path, reva_run))["capture"]["panel_disp_verified"]
+    del probes["panel_disp"]
+    with pytest.raises(ValueError, match="needs synchronized panel_disp"):
+        cli.summarize(save(path, reva_run))
+
+
+def test_silent_scs_cannot_certify_a_shown_panel(tmp_path, reva_run):
+    write_reva_samples(tmp_path, [(i, 10, "11000001") for i in range(20)])
+    probes = reva_run["observations"]["reva"]
+    probes["panel_disp"] = {"start_ms": 0, "end_ms": 20, "high_ms": [[0, 20]]}
+    probes["lcd_scs"]["end_ms"] = 20
+    with pytest.raises(ValueError, match="missing serial maintenance"):
+        cli.summarize(save(tmp_path / "run.json", reva_run))
+
+
+@pytest.mark.parametrize("unmatched_probe", ["haptic_gate", "lcd_scs"])
+def test_reva_window_charge_requires_matched_background_probes(tmp_path, reva_run, unmatched_probe):
+    reva_run.update(rq="RQ4", condition="resting", workload="idle")
+    runs = []
+    for pair in ("a", "b"):
+        for role in ("baseline", "candidate"):
+            offset = len(runs)
+            write_reva_samples(
+                tmp_path,
+                [
+                    (i, ua + offset, "11001001" if i == 2 else "11000001")
+                    for i, ua in enumerate([10, 90, 100, 10])
+                ],
+            )
+            probes = reva_run["observations"]["reva"]
+            probes["haptic_gate"] = {"start_ms": 0, "end_ms": 4, "high_ms": [[1, 2]]}
+            probes["lcd_scs"] = {"start_ms": 0, "end_ms": 4, "high_ms": []}
+            if role == "candidate":
+                del probes[unmatched_probe]
+            reva_run.update(pair_id=pair, role=role, variant=role, run_id=f"{pair}-{role}")
+            runs.append(cli.summarize(save(tmp_path / "run.json", reva_run)))
+    with pytest.raises(ValueError, match="same HAPTIC_EN and LCD_SCS"):
+        cli.compare_runs(runs, metric="rq4.window_incremental_charge_uc", seed=0)
+    assert cli.compare_runs(runs, metric="rq4.transfer_count", seed=0)
+    del runs[0]["capture"]["panel_disp_verified"]
+    with pytest.raises(ValueError, match="continuous panel_disp"):
+        cli.compare_runs(runs, seed=0)
 
 
 @pytest.fixture

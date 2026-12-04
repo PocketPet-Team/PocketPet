@@ -10,6 +10,13 @@ from pocketpet_analysis import cli
 from pocketpet_analysis.rq2 import check_comparison_windows
 
 
+def quiet_probes():
+    return {
+        "panel_disp": {"start_ms": 0, "end_ms": 10, "high_ms": [[0, 10]]},
+        "haptic_gate": {"start_ms": 0, "end_ms": 10, "high_ms": []},
+    }
+
+
 def rq2_run(root, clock, long, block):
     us = 120000 if long else 30000
     packet = dict(
@@ -89,6 +96,7 @@ def test_complete_clock_comparison(tmp_path, capsys):
 def test_reva_quiet_excludes_irq_pixels_and_active_low_warning(tmp_path, level):
     run = rq2_run(tmp_path, "crystal", False, "a")
     run["metadata"]["board_rev"] = "compact-revA"
+    run["observations"]["reva"] = quiet_probes()
     old_map = run.pop("markers")
     path = tmp_path / "run.json"
     path.write_text(json.dumps(run))
@@ -133,6 +141,7 @@ def test_remapped_state_bits_survive_summary_round_trip(tmp_path):
 
     raw = rq2_run(tmp_path, "crystal", False, "a")
     raw["metadata"]["board_rev"] = "compact-revA"
+    raw["observations"]["reva"] = quiet_probes()
     wiring = board_marker_map(None, "compact-revA", True)
     wiring["state_channels"] = [0, 6]
     wiring["events"]["1"] = wiring["events"].pop("6")
@@ -143,9 +152,56 @@ def test_remapped_state_bits_survive_summary_round_trip(tmp_path):
     path.write_text(json.dumps(raw))
     result = json.loads(json.dumps(cli.summarize(path)))
     check_comparison_windows([result])
+    del result["event_counts"]["haptic_gate"]
+    with pytest.raises(ValueError, match="synchronized HAPTIC_EN"):
+        check_comparison_windows([result])
     del result["capture"]["marker_map"]
     with pytest.raises(ValueError, match="full board marker map"):
         check_comparison_windows([result])
+
+
+def test_find_ack_cannot_certify_quiet_while_haptic_gate_opens(tmp_path):
+    run = rq2_run(tmp_path, "crystal", False, "a")
+    run["metadata"]["board_rev"] = "compact-revA"
+    del run["markers"]
+    csv = tmp_path / run["capture"]
+    csv.write_text(csv.read_text().replace("10000000", "11000001"))
+    packet = {"parameters": run["observations"]["rq2"]["before"]}
+    events = [
+        (1, "connected", {}),
+        (2, "findRequested", {}),
+        (3, "findWriteAcknowledged", {}),
+        (4, "parametersRequested", {}),
+        (5, "parametersReceived", packet),
+        (21, "parametersRequested", {}),
+        (22, "parametersReceived", packet),
+    ]
+    phone = tmp_path / "phone.jsonl"
+    phone.write_text(
+        "".join(
+            json.dumps(dict(phone_ms=t, event=name, link_epoch=1, details=detail)) + "\n"
+            for t, name, detail in events
+        )
+    )
+    run["observations"]["rq2"] = cli.phone_window(phone, 10, 20, "crystal", None)
+    probes = quiet_probes()
+    run["observations"]["reva"] = probes
+    path = tmp_path / "run.json"
+    probes["haptic_gate"]["high_ms"] = [["4.9999", 5]]
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="HAPTIC_EN low"):
+        cli.summarize(path)
+    del probes["haptic_gate"]
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="synchronized HAPTIC_EN"):
+        cli.summarize(path)
+    run["observations"]["rq2"]["quiet"] = False
+    path.write_text(json.dumps(run))
+    assert cli.summarize(path)["rq2"]["quiet"] is False
+    probes["panel_disp"]["high_ms"] = [[0, 4], [4.01, 10]]
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="DISP went low"):
+        cli.summarize(path)
 
 
 @pytest.mark.parametrize("case", ["counter", "override", "lost", "markers", "calibration", "gap"])
@@ -267,7 +323,11 @@ def test_phone_log_window(tmp_path, capsys):
         assert cli.main(args) == 1
     assert cli.main([*args, "--allow-activity"]) == 0
 
-    for bad in [row(5, "sensorSleep", {"verified": False}), row(5, "sensorSleepUnverified")]:
+    for bad in [
+        row(5, "sensorSleep", {"verified": False}),
+        row(5, "sensorSleepUnverified"),
+        row(5, "panelUnavailable"),
+    ]:
         write(start + [bad] + end)
         assert cli.main([*args, "--allow-activity"]) == 1
     write(start + [row(5, "sensorSleepRequested"), row(6, "sensorSleep", {"verified": True})] + end)

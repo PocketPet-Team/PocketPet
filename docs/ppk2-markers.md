@@ -82,7 +82,7 @@ The [board definition](../firmware/boards/pocketpet/pocketpet_compact_reva/pocke
 
 The pixel line is the optional `pixel-gpios` property of the marker node. It is high while the firmware sends a frame to the display, which spans two to three of the 16 ms COM polarity commands. A polarity command outside a frame does not raise it. The hourly rewrite of a held image raises it like any other frame. `CONFIG_POCKETPET_PPK2_MARKERS=n` disables it with the other lines.
 
-For the revA RQ4 isolated-transfer metric, record HAPTIC_EN at U9.1 on a synchronized probe. It covers actuator preparation and failed starts before D3. Keep the eight PPK2 leads connected. [Gate observation format](bench-analysis.md#rq4-transfers-and-state-freshness)
+Keep all eight PPK2 leads connected. On a synchronized logic analyzer, record panel DISP at TP11 for revA RQ2/RQ4 and HAPTIC_EN at U9.1 for quiet RQ2. For RQ4 isolated transfer charge, record both HAPTIC_EN and LCD_SCS at J5.6. EN captures preparation before D3, including failed motor starts. SCS captures serial COM maintenance between D6 pulses. [Probe observation format](bench-analysis.md#compact-reva-logic-probes)
 
 Another board supplies its own lines with a devicetree node:
 

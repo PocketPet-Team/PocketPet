@@ -35,49 +35,66 @@ def records(section: dict, name: str) -> list[dict]:
 
 
 @dataclass
-class HapticGateTrace:
-    """An independent HAPTIC_EN observation aligned to the PPK2 sample clock."""
+class LogicProbe:
+    """A synchronized digital signal with observed bounds and half-open high intervals."""
 
+    name: str
     start_ms: Fraction
     end_ms: Fraction
     rises: list[Fraction]
     falls: list[Fraction]
 
     @classmethod
-    def parse(cls, raw: dict | None) -> HapticGateTrace:
+    def parse(cls, name: str, raw: dict | None) -> LogicProbe:
         if not isinstance(raw, dict) or not isinstance(raw.get("high_ms"), list):
-            raise ValueError("haptic_gate needs observation bounds and a high_ms interval list")
+            raise ValueError(f"{name} needs observation bounds and a high_ms interval list")
 
         def edge(value: Any) -> Fraction:
             if type(value) not in (int, float, str):
-                raise ValueError("haptic_gate timestamps must be finite numbers")
+                raise ValueError(f"{name} timestamps must be finite numbers")
             try:
                 stamp = Decimal(str(value))
             except InvalidOperation as error:
-                raise ValueError("invalid decimal haptic_gate timestamp") from error
-            if not math.isfinite(stamp):
-                raise ValueError("haptic_gate timestamps must be finite numbers")
+                raise ValueError(f"invalid decimal {name} timestamp") from error
+            if not stamp.is_finite():
+                raise ValueError(f"{name} timestamps must be finite numbers")
             return Fraction(stamp)
 
         start, end = edge(raw.get("start_ms")), edge(raw.get("end_ms"))
         if end <= start:
-            raise ValueError("haptic_gate needs a positive observation duration")
+            raise ValueError(f"{name} needs a positive observation duration")
         rises, falls = [], []
         for pair in raw["high_ms"]:
             if not isinstance(pair, list) or len(pair) != 2:
-                raise ValueError("each haptic_gate interval needs a rise and a fall")
+                raise ValueError(f"each {name} interval needs a rise and a fall")
             rise, fall = map(edge, pair)
             if not (start <= rise < fall <= end) or (falls and rise < falls[-1]):
-                raise ValueError("haptic_gate intervals must be in bounds, ordered and disjoint")
+                raise ValueError(f"{name} intervals must be in bounds, ordered and disjoint")
+            if falls and falls[-1] == rise:
+                falls[-1] = fall
+                continue
             rises.append(rise)
             falls.append(fall)
-        return cls(start, end, rises, falls)
+        return cls(name, start, end, rises, falls)
+
+    def check_coverage(self, start: Fraction, end: Fraction) -> None:
+        if start < self.start_ms or end > self.end_ms:
+            raise ValueError(f"{self.name} observation must cover the entire PPK2 capture")
+
+    def longest_low_ms(self, start: Fraction, end: Fraction) -> Fraction:
+        """Include low intervals shorter than a single PPK2 sample."""
+        self.check_coverage(start, end)
+        last = start
+        longest = Fraction(0)
+        for i in range(bisect_right(self.falls, start), bisect_left(self.rises, end)):
+            longest = max(longest, self.rises[i] - last)
+            last = self.falls[i]
+        return max(longest, end - last)
 
     def active_samples(self, times: np.ndarray, period_ms: Fraction) -> np.ndarray:
         first = decimal_ms(times[0])
         end = Fraction(decimal_ms(times[-1])) + period_ms
-        if first < self.start_ms or end > self.end_ms:
-            raise ValueError("HAPTIC_EN observation must cover the entire PPK2 capture")
+        self.check_coverage(first, end)
         active = np.zeros(len(times), dtype=bool)
         # [t, t + period) overlaps [rise, fall) iff rise - period < t < fall.
         # Only samples near a probe edge need an exact timestamp conversion.

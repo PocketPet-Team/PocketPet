@@ -99,9 +99,18 @@ def _check_capture(summary: dict, quiet: bool) -> None:
     ):
         raise ValueError("RQ2 needs a continuous connected capture with resolved markers")
     if quiet:
+        reva = summary["metadata"]["board_rev"].casefold() == "compact-reva"
+        if reva and (
+            "haptic_gate" not in summary["event_counts"]
+            or summary["event_counts"]["haptic_gate"] != 0
+        ):
+            raise ValueError(
+                "quiet compact-revA RQ2 requires synchronized HAPTIC_EN low for the whole window"
+            )
         if not QUIET_MARKERS.issubset(summary["event_counts"]):
             raise ValueError("quiet RQ2 windows need the button, haptic and transfer markers")
-        if summary["events"]:
+        # Standalone SCS pulses maintain the retained panel in the RQ2 idle workload.
+        if any(not reva or row["events"] != ["lcd_scs"] for row in summary["events"]):
             raise ValueError("event marker active during a quiet RQ2 window")
 
 
@@ -437,6 +446,8 @@ def phone_window(
     }
     if any(r["link_epoch"] != epoch or r["event"] in invalid for r in rows[first : subsequent + 1]):
         raise ValueError("the reads must share one uninterrupted link")
+    if any(r["event"] == "panelUnavailable" for r in rows[first : subsequent + 1]):
+        raise ValueError("panel unavailable between the RQ2 bracketing reads")
     if any(
         r["event"] in ("parametersReceived", "parametersRequested")
         for r in rows[first + 1 : request]

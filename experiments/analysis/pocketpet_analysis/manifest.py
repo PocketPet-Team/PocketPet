@@ -28,8 +28,11 @@ REQUIRED_METADATA = (
 # Labels that place a run in a comparison. A standalone capture, such as the 24-hour
 # mixed-use run, leaves them out.
 PAIRING_FIELDS = ("rq", "condition", "workload", "pair_id", "role", "variant")
-
 _SHA_PATTERN = re.compile(r"[0-9a-f]{7,40}")
+
+
+def is_power_bench(rq: str, observations: dict) -> bool:
+    return str(rq).strip().upper() in {"RQ2", "RQ4"} or bool({"rq2", "rq4"} & observations.keys())
 
 
 @dataclass(frozen=True)
@@ -106,18 +109,31 @@ def _parse(raw: dict[str, Any], base_dir: Path, text: str) -> RunManifest:
         raise ValueError(f"role must be one of {ROLES}")
 
     observations = raw.get("observations", {})
-    if not isinstance(observations, dict) or set(observations) - {"rq2", "rq3", "rq4", "responses"}:
-        raise ValueError("observations must be an object with rq2, rq3, rq4 or responses sections")
+    if not isinstance(observations, dict) or set(observations) - {
+        "rq2",
+        "rq3",
+        "rq4",
+        "responses",
+        "reva",
+    }:
+        raise ValueError("unknown observations section")
     if any(not isinstance(section, dict) for section in observations.values()):
         raise ValueError("each observations section must be an object")
     period = raw.get("sample_period_s")
     rq4 = observations.get("rq4", {})
-    if isinstance(period, float) or "haptic_gate" in rq4:
+    if isinstance(period, float) or "haptic_gate" in rq4 or "reva" in observations:
         exact = json.loads(text, parse_float=_lossless_json_float)
         if isinstance(period, float):
             period = Decimal(str(exact["sample_period_s"]))
+        probes = exact.get("observations", {}).get("reva", {})
+        if probes.keys() - {"panel_disp", "haptic_gate", "lcd_scs"}:
+            raise ValueError("unknown revA logic probe")
         if "haptic_gate" in rq4:
-            rq4["haptic_gate"] = exact["observations"]["rq4"]["haptic_gate"]
+            if "haptic_gate" in probes:
+                raise ValueError("supply haptic_gate once, in reva or rq4")
+            probes["haptic_gate"] = exact["observations"]["rq4"]["haptic_gate"]
+        if probes:
+            observations["reva"] = probes
     if period is not None:
         if (
             type(period) not in (int, float, Decimal)
@@ -128,9 +144,9 @@ def _parse(raw: dict[str, Any], base_dir: Path, text: str) -> RunManifest:
         period = Decimal(str(period))
 
     metadata = parse_metadata(raw["metadata"])
-    bench = str(raw.get("rq", "")).strip().upper() in {"RQ2", "RQ4"} or bool(
-        {"rq2", "rq4"} & observations.keys()
-    )
+    bench = is_power_bench(raw.get("rq", ""), observations)
+    if "reva" in observations and (not bench or metadata["board_rev"].casefold() != "compact-reva"):
+        raise ValueError("revA logic probes belong to compact-revA RQ2/RQ4 captures")
     markers = board_marker_map(raw.get("markers"), metadata["board_rev"], bench)
     return RunManifest(
         run_id=run_id,
@@ -220,6 +236,11 @@ def check_reva_capture(summary: dict) -> None:
         list(layout.active_low_events) != capture.get("active_low_events")
     ):
         raise ValueError("summarize the original capture again to verify the full board marker map")
+    if capture.get("panel_disp_verified") is not True:
+        raise ValueError(
+            "compact-revA RQ2/RQ4 needs continuous panel_disp evidence. "
+            "Summarize the original capture again"
+        )
 
 
 def board_marker_map(markers: dict | None, board_rev: str, bench: bool) -> dict | None:

@@ -40,7 +40,11 @@ def compare_runs(
             r
             for r in summaries
             if _uses_question(r["rq"], metric, "RQ2")
-            and ("rq2" in r or r["metadata"]["phase"] == "formal-frozen")
+            and (
+                "rq2" in r
+                or r["metadata"]["phase"] == "formal-frozen"
+                or r["metadata"]["board_rev"].casefold() == "compact-reva"
+            )
         ]
     )
     return [
@@ -132,6 +136,16 @@ def _compare_condition(
         candidates.append(candidate)
 
     runs = baselines + candidates
+    if metric in {"rq4.mean_isolated_incremental_uc", "rq4.window_incremental_charge_uc"}:
+        backgrounds = {
+            (run["rq4"].get("haptic_gate_observed"), run["rq4"].get("lcd_scs_observed"))
+            for run in runs
+            if run["metadata"]["board_rev"].casefold() == "compact-reva"
+        }
+        if len(backgrounds) > 1:
+            raise ValueError(
+                "RQ4 charge comparisons require the same HAPTIC_EN and LCD_SCS background evidence"
+            )
     all_formal = all(run["metadata"]["phase"] == "formal-frozen" for run in runs)
     if all_formal and len(pairs) < MIN_FORMAL_PAIRS:
         for question in ("RQ2", "RQ3", "RQ4"):
@@ -271,13 +285,25 @@ def _metric(summary: dict[str, Any], dotted_path: str) -> float:
         summary["metadata"]["board_rev"].casefold() == "compact-reva"
     ):
         rq4 = summary["rq4"]
+        for probe, flag in (
+            ("haptic_gate", "haptic_gate_observed"),
+            ("lcd_scs", "lcd_scs_observed"),
+        ):
+            if rq4.get(flag) is not (probe in summary["event_counts"]):
+                raise ValueError(
+                    "summarize the original capture again to verify its background probes"
+                )
         if rq4.get("haptic_gate_observed") is True:
             if rq4.get("haptic_gate_evidence_version") != HAPTIC_GATE_EVIDENCE_VERSION:
                 raise ValueError(
                     "summarize the original capture again to verify HAPTIC_EN evidence"
                 )
-        elif dotted_path == "rq4.mean_isolated_incremental_uc":
-            raise ValueError("isolated revA transfer charge needs synchronized HAPTIC_EN evidence")
+        if dotted_path == "rq4.mean_isolated_incremental_uc" and not (
+            rq4["haptic_gate_observed"] and rq4["lcd_scs_observed"]
+        ):
+            raise ValueError(
+                "isolated revA transfer charge needs synchronized HAPTIC_EN and LCD_SCS evidence"
+            )
     if dotted_path in {
         "rq4.freshness_failures",
         "rq4.max_delivered_age_ms",
