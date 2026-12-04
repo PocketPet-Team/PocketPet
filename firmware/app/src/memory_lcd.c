@@ -27,6 +27,8 @@ BUILD_ASSERT(DT_PROP(LCD, spi_cs_setup_delay_ns) >= 6000 &&
 #define CHUNK_ROWS 8U
 #define CHUNK_US ((uint64_t)PIXEL_BYTES(CHUNK_ROWS) * 8U * USEC_PER_SEC / DT_PROP(LCD, spi_max_frequency))
 #define COM_INTERVAL_US ((uint64_t)DT_PROP(LCD, com_inversion_ms) * USEC_PER_MSEC)
+/* Leave LF clock tolerance above the panel's 1/66 s minimum shown phase. */
+#define COM_MIN_PHASE_US 15300U
 /* Twice the bus time: the spare half covers starting the transfer and waking
  * this thread for the polarity command. */
 #define CHUNK_ROOM_US (2U * CHUNK_US)
@@ -95,6 +97,8 @@ static void serve(void *a, void *b, void *c)
     ARG_UNUSED(b);
     ARG_UNUSED(c);
     const int64_t interval = k_us_to_ticks_near64(COM_INTERVAL_US);
+    /* Uptime rounds down; the extra tick keeps this lower bound conservative. */
+    const int64_t min_phase = k_us_to_ticks_ceil64(COM_MIN_PHASE_US) + 1;
     const int64_t chunk_room = k_us_to_ticks_ceil64(CHUNK_ROOM_US);
     bool writing = false;
     unsigned row = 0;
@@ -138,14 +142,14 @@ static void serve(void *a, void *b, void *c)
             /* M1 sets an absolute level. A retry with the same bit is safe
              * even if the first command reached the glass before SPI failed. */
             uint8_t mode = polarity ? 0U : MODE_COM;
-            uint32_t issued = panel_guard_now();
+            const uint32_t first_issue = panel_guard_now();
             int err = panel_guard_expired() ? -ETIMEDOUT : command(mode);
             if (err && err != -ETIMEDOUT && !panel_guard_expired()) {
-                now = k_uptime_ticks();
-                issued = panel_guard_now();
                 err = command(mode);
             }
-            if (err || !panel_guard_renew(issued)) {
+            /* A failed first attempt may have changed the glass. Repeating
+             * that absolute level cannot extend its maximum shown phase. */
+            if (err || !panel_guard_renew(first_issue)) {
                 if (!err || err == -ETIMEDOUT || panel_guard_expired()) {
                     panel_guard_blank();
                 }
@@ -159,9 +163,9 @@ static void serve(void *a, void *b, void *c)
                 continue;
             }
             polarity = !polarity;
-            /* Schedule from the delivered command, including after a retry.
-             * Catching up to an old deadline would shorten the next phase. */
-            next_change = now + interval;
+            /* Keep the nominal cadence unless a late delivery would make
+             * the next shown phase too short. Completion bounds that delivery. */
+            next_change = MAX(now + interval, k_uptime_ticks() + min_phase);
             continue;
         }
 

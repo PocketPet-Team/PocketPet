@@ -163,10 +163,11 @@ uint32_t panel_guard_now(void) { return k_uptime_ticks(); }
 bool panel_guard_expired(void) { return atomic_get(&expired) != 0; }
 bool panel_guard_renew(uint32_t command_start)
 {
-    uint32_t elapsed = panel_guard_now() - command_start;
+    int64_t now = k_uptime_ticks();
+    uint32_t elapsed = (uint32_t)now - command_start;
     uint32_t limit = k_us_to_ticks_floor32(GUARD_US);
     if (panel_guard_expired() || elapsed + 1 >= limit) { return false; }
-    k_timer_start(&deadline, K_TICKS(limit - elapsed - 1), K_NO_WAIT);
+    k_timer_start(&deadline, K_TIMEOUT_ABS_TICKS(now - elapsed + limit - 1), K_NO_WAIT);
     return !panel_guard_expired();
 }
 int panel_guard_show(void)

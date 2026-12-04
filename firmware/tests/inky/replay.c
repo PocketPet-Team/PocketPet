@@ -124,8 +124,9 @@ static unsigned attempts, fail_writes;
 extern unsigned fixture_stale_rearms(void);
 static unsigned fail_com, marker_rises;
 static bool warn_in_first_frame;
-static bool slow_com;
-static int64_t blanked_after_us;
+static enum { COM_NORMAL, COM_DELAY_START, COM_ACCEPT_THEN_FAIL, COM_EXPECT_RETRY,
+              COM_TIMEOUT } com_fault;
+static uint32_t blanked_after_us;
 /*
  * Model of the Memory LCD on the emulated SPI bus. It decodes what the
  * application's serial link sends into the same screen the other replays
@@ -143,9 +144,8 @@ static int64_t blanked_after_us;
 static struct {
     bool running, polarity, in_frame, first_frame, blanked;
     unsigned transfers, clears, changes, changes_in_frames, power_ups, power_downs;
-    int64_t changed_at, shortest, longest;
-    uint32_t blanked_at;
-} lcd = {.shortest = INT64_MAX};
+    uint32_t changed_at, shortest, longest, blanked_at;
+} lcd = {.shortest = UINT32_MAX};
 
 static int lcd_transfer(const struct emul *target, const struct spi_config *config,
                         const struct spi_buf_set *tx, const struct spi_buf_set *rx)
@@ -165,20 +165,30 @@ static int lcd_transfer(const struct emul *target, const struct spi_config *conf
         warn_in_first_frame = false;
         zassert_ok(gpio_emul_input_set_dt(&warning, 0));
     }
-    if (fail_com && !(mode & (LCD_MODE_WRITE | LCD_MODE_CLEAR))) {
+    const bool com_command = !(mode & (LCD_MODE_WRITE | LCD_MODE_CLEAR));
+    if (fail_com && com_command) {
         --fail_com;
         return -EIO;
     }
-    if (slow_com && !(mode & (LCD_MODE_WRITE | LCD_MODE_CLEAR))) {
-        slow_com = false;
+    if (com_command && com_fault == COM_TIMEOUT) {
+        com_fault = COM_NORMAL;
         k_msleep(20);
         zassert_equal(gpio_emul_output_get_dt(&supply_show), 0, "SPI is still blocked; DISP must be low");
         k_msleep(180);
         return -ETIMEDOUT;
     }
 
-    const int64_t now = k_uptime_ticks();
+    const bool delayed = com_command && com_fault == COM_DELAY_START;
+    if (delayed) {
+        k_busy_wait(980); /* Before any bit reaches the panel. */
+        com_fault = COM_NORMAL;
+    }
+    const uint32_t now = k_cycle_get_32();
     const bool polarity = mode & LCD_MODE_COM;
+    if (com_command && com_fault == COM_EXPECT_RETRY) {
+        zassert_equal(polarity, lcd.polarity, "retry must repeat the delivered M1");
+        com_fault = COM_TIMEOUT; /* Block the following inversion. */
+    }
     if (mode & LCD_MODE_CLEAR) {
         /* The link clears the pixel memory once to start and once to stop. */
         zassert_equal(length, 2);
@@ -203,6 +213,11 @@ static int lcd_transfer(const struct emul *target, const struct spi_config *conf
             lcd.polarity = polarity;
             lcd.changed_at = now;
         }
+    }
+    if (com_command && com_fault == COM_ACCEPT_THEN_FAIL) {
+        com_fault = COM_EXPECT_RETRY;
+        k_busy_wait(800); /* M1 has changed, but the caller sees a bus error. */
+        return -EIO;
     }
     if (mode & LCD_MODE_WRITE) {
         zassert_equal((length - 2) % (LCD_ROW_BYTES + 2), 0);
@@ -230,7 +245,12 @@ static int lcd_transfer(const struct emul *target, const struct spi_config *conf
             }
         }
     }
-    k_sleep(K_USEC((uint64_t)length * 8U * USEC_PER_SEC / config->frequency));
+    uint32_t wire_us = (uint64_t)length * 8U * USEC_PER_SEC / config->frequency;
+    if (delayed) {
+        k_busy_wait(wire_us); /* Preserve the sub-tick completion time for this boundary case. */
+    } else {
+        k_sleep(K_USEC(wire_us));
+    }
     return 0;
 }
 static const struct spi_emul_api lcd_api = {.io = lcd_transfer};
@@ -259,9 +279,9 @@ static void supply_edge(const struct device *port, struct gpio_callback *cb, gpi
         ++marker_rises;
     }
     if (shown && !show) {
-        blanked_after_us = k_ticks_to_us_ceil64(k_uptime_ticks() - lcd.changed_at);
         lcd.blanked = true;
         lcd.blanked_at = k_cycle_get_32();
+        blanked_after_us = k_cyc_to_us_ceil32(lcd.blanked_at - lcd.changed_at);
     }
     if (!enabled && enable) {
         zassert_equal(gpio_pin_get_dt(&warning), 0, "panel supply enabled during a battery warning");
@@ -291,12 +311,12 @@ static void expect_dark(const char *when)
 /* The panel's reference condition allows 57 to 66 polarity changes a second. */
 static void check_com_cadence(void)
 {
-    const int64_t shortest_us = k_ticks_to_us_floor64(lcd.shortest);
-    const int64_t longest_us = k_ticks_to_us_ceil64(lcd.longest);
+    const uint32_t shortest_us = k_cyc_to_us_floor32(lcd.shortest);
+    const uint32_t longest_us = k_cyc_to_us_ceil32(lcd.longest);
     zassert_true(lcd.running && lcd.changes > 1000);
-    zassert_true(shortest_us >= USEC_PER_SEC / 66, "polarity changed after only %d us", (int)shortest_us);
+    zassert_true(shortest_us >= DIV_ROUND_UP(USEC_PER_SEC, 66), "polarity changed after only %d us", (int)shortest_us);
     zassert_true(longest_us <= USEC_PER_SEC / 57, "polarity held for %d us", (int)longest_us);
-    zassert_true(k_ticks_to_us_ceil64(k_uptime_ticks() - lcd.changed_at) <= USEC_PER_SEC / 57,
+    zassert_true(k_cyc_to_us_ceil32(k_cycle_get_32() - lcd.changed_at) <= USEC_PER_SEC / 57,
                  "COM inversion stopped");
     zassert_true(lcd.changes_in_frames > 0, "no frame was long enough to straddle a polarity change");
     printk("PASS: %u COM polarity changes %d to %d us apart, %u of them inside a frame\n",
@@ -907,6 +927,10 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     fail_com = 1;
     k_msleep(100);
     zassert_equal(fail_com, 0);
+    com_fault = COM_DELAY_START;
+    k_msleep(80);
+    zassert_equal(com_fault, COM_NORMAL);
+    zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
     check_com_cadence();
     /* A flash-resident thread cannot execute through a full-page erase.
      * The fixture models the hardware clear independently of thread scheduling. */
@@ -921,7 +945,7 @@ ZTEST(inky, test_tag_inputs_and_pixels)
                  "late flash blank: %d us", flash_blank_us);
     k_msleep(30500);
     zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
-    slow_com = true;
+    com_fault = COM_TIMEOUT;
     k_msleep(350);
     expect_dark("after a delayed SPI timeout");
     int spi_blank_us = (int)blanked_after_us;
@@ -931,6 +955,15 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
     printk("PASS: missed COM deadlines blank DISP after %d us (flash) and %d us (SPI)\n",
            flash_blank_us, spi_blank_us);
+    com_fault = COM_ACCEPT_THEN_FAIL;
+    k_msleep(350);
+    zassert_equal(com_fault, COM_NORMAL, "the retry and blocked inversion must both execute");
+    expect_dark("after a delivered M1, retry and blocked inversion");
+    zassert_true(blanked_after_us > 0 && blanked_after_us <= USEC_PER_SEC / 57,
+                 "duplicate M1 extended the phase to %u us", blanked_after_us);
+    printk("PASS: duplicate M1 kept the original deadline (%u us to DISP low)\n", blanked_after_us);
+    k_msleep(30500);
+    zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
     fail_com = 2;
     k_msleep(150);
     expect_dark("after repeated COM failures");
