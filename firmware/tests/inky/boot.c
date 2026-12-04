@@ -15,6 +15,7 @@ extern bool fixture_sensor_active(void);
 extern const struct bt_gatt_service_static pet_service;
 static unsigned attempts, rows, advertisements;
 static unsigned chip_id_reads;
+static K_SEM_DEFINE(first_clear_failed, 0, 1);
 
 static int sensor_io(const struct emul *target, struct i2c_msg *msgs, int count, int addr)
 {
@@ -29,7 +30,10 @@ static struct i2c_emul_api sensor_mock = {.transfer = sensor_io};
 static int panel_io(const struct emul *target, const struct spi_config *config,
                     const struct spi_buf_set *tx, const struct spi_buf_set *rx)
 {
-    if (++attempts == 1) { return -EIO; }
+    if (++attempts == 1) {
+        k_sem_give(&first_clear_failed);
+        return -EIO;
+    }
     const uint8_t *bytes = tx->buffers[0].buf;
     if (bytes[0] & BIT(0)) { rows += (tx->buffers[0].len - 2) / 20; }
     return 0;
@@ -58,7 +62,9 @@ ZTEST(boot, test_first_frame_and_warm_sensor)
     EMUL_DT_GET(DT_ALIAS(pocketpet_motion))->bus.i2c->mock_api = &sensor_mock;
     zassert_true(fixture_sensor_active());
     zassert_ok(boot_tag());
+    zassert_ok(k_sem_take(&first_clear_failed, K_SECONDS(1)));
     k_msleep(20);
+    zassert_equal(attempts, 1, "read preflight during panel recovery backoff");
     zassert_true(advertisements > 0);
     const struct bt_gatt_attr *state = &pet_service.attrs[2];
     uint8_t value[STATE_BYTES];

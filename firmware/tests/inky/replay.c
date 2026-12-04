@@ -599,6 +599,7 @@ static K_WORK_DEFINE(queue_holder, hold_queue);
 static void find_before_warning(void)
 {
     const unsigned commands = fixture_go_commands();
+    const unsigned power_ups = lcd.power_ups;
     k_work_submit(&queue_holder);
     zassert_ok(k_sem_take(&queue_held, K_MSEC(500)));
     zassert_equal(find(1), 1, "a healthy tag accepts the Find");
@@ -606,6 +607,8 @@ static void find_before_warning(void)
     input(&warning, false);
     k_sem_give(&queue_released);
     k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS);
+    zassert_equal(lcd.power_ups, power_ups + 1, "a completed warning pulse must cycle the supply");
+    zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
     zassert_equal(fixture_go_commands(), commands, "a Find from before the warning set GO");
     zassert_false(fixture_playing());
     zassert_equal(gpio_emul_output_get_dt(&gate_enable), 0);
