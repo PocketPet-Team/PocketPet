@@ -74,7 +74,7 @@ PocketPet/
 │   └── README.md
 ├── apps/                     # iOS / macOS companion and BLE test harness applications
 │   └── README.md
-└── experiments/              # Workload traces, STM32 replay triggers, PPK2 analysis scripts
+└── experiments/              # Workload traces, STM32 replay triggers, PPK2 analysis scripts, desktop BLE client
     └── README.md
 ```
 

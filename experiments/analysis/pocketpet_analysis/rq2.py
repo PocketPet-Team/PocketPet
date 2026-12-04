@@ -136,6 +136,9 @@ def _check_phone_window(window: dict | None, summary: dict) -> tuple[int, Fracti
         return None
     if not isinstance(window, dict):
         raise ValueError("phone_window must be an object")
+    # RQ2 measures the interval the phone accepts, so a desktop central only serves pilots.
+    if formal and window.get("central") == "desktop":
+        raise ValueError("formal RQ2 runs need an iPhone central, not a desktop session")
     start, end = window["start_ms"], window["end_ms"]
     if type(start) is not int or type(end) is not int or not 0 <= start < end:
         raise ValueError("phone_window needs increasing integer millisecond bounds")
@@ -480,6 +483,11 @@ def phone_window(
     }
     if calibration is not None:
         observation["calibration_period_ms"] = calibration
+    # The desktop BLE client marks its sessions; the iPhone app writes no central.
+    if rows[0]["event"] == "sessionStarted" and rows[0].get("details", {}).get("central") == (
+        "desktop"
+    ):
+        observation["phone_window"]["central"] = "desktop"
     if capture is not None:
         observation["phone_window"]["capture_sha256"] = file_sha256(capture)
     if phone_at_capture_start_ms is not None:

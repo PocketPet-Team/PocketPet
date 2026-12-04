@@ -45,7 +45,7 @@ Read the characteristic on the same uninterrupted link immediately before and af
 
 ## Compatibility tests
 
-The [shared vectors](../apps/TrialKitTests/Fixtures/wire.json) exercise the C encoder used by the GATT service and the Swift decoder. They include short packets, unknown versions, signed TX power, a wrapping counter at its maximum, different requested and active intervals, and invalid Find writes. Run them with the [recorder checks](../apps/README.md#verify).
+The [shared vectors](../apps/TrialKitTests/Fixtures/wire.json) exercise the C encoder used by the GATT service and the Swift decoder. They include short packets, unknown versions, signed TX power, a wrapping counter at its maximum, different requested and active intervals, and invalid Find writes. Run them with the [recorder checks](../apps/README.md#verify). The [desktop BLE client](../experiments/ble-client/README.md) decodes the State and RQ2 vectors in its own tests.
 
 ## Security
 
