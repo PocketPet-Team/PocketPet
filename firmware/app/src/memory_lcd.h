@@ -2,6 +2,8 @@
 #define POCKETPET_MEMORY_LCD_H
 
 #include <stdint.h>
+#include <stdbool.h>
+struct k_work;
 
 /*
  * Serial link to a SHARP Memory LCD wired for serial COM inversion (EXTMODE
@@ -13,8 +15,12 @@
  * Each call blocks until the panel has the data. Call from one thread at a time.
  */
 
-/* Clear the pixel memory and start COM inversion. The panel must have power. */
-int memory_lcd_start(void);
+/* Clear the powered panel and start inversion. Two failed COM commands
+ * submit fault_work so a static frame can also be shut down and restored. */
+int memory_lcd_start(struct k_work *fault_work);
+
+/* A failed COM retry needs a controlled stop, even with no pending frame. */
+bool memory_lcd_faulted(void);
 
 /* Send a whole frame: one bit per pixel, rows from the top, bit 0 leftmost,
  * a set bit white. Fails with -ENOTCONN unless the link is started. */

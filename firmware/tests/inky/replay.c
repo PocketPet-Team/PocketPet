@@ -120,6 +120,9 @@ int __wrap_bt_gatt_notify_cb(struct bt_conn *conn, struct bt_gatt_notify_params 
 static uint8_t screen[INKY_PANEL_BYTES], expected[INKY_PANEL_BYTES];
 static unsigned attempts, fail_writes;
 #if GATED
+extern unsigned fixture_stale_rearms(void);
+static unsigned fail_com, marker_rises;
+static bool warn_in_first_frame;
 /*
  * Model of the Memory LCD on the emulated SPI bus. It decodes what the
  * application's serial link sends into the same screen the other replays
@@ -151,8 +154,18 @@ static int lcd_transfer(const struct emul *target, const struct spi_config *conf
     const size_t length = tx->buffers[0].len;
     const uint8_t mode = bytes[0];
     zassert_true((config->operation & SPI_TRANSFER_LSB) && (config->operation & SPI_CS_ACTIVE_HIGH));
+    zassert_true(config->cs.setup_ns >= 6000 && config->cs.hold_ns >= 2000);
     zassert_equal(gpio_emul_output_get_dt(&supply_enable), 1, "bus traffic to an unpowered panel");
     ++lcd.transfers;
+    if (warn_in_first_frame && (mode & LCD_MODE_WRITE)) {
+        zassert_true(lcd.first_frame);
+        warn_in_first_frame = false;
+        zassert_ok(gpio_emul_input_set_dt(&warning, 0));
+    }
+    if (fail_com && !(mode & (LCD_MODE_WRITE | LCD_MODE_CLEAR))) {
+        --fail_com;
+        return -EIO;
+    }
 
     const int64_t now = k_uptime_ticks();
     const bool polarity = mode & LCD_MODE_COM;
@@ -227,9 +240,14 @@ static void supply_edge(const struct device *port, struct gpio_callback *cb, gpi
     static int enabled, shown;
     ARG_UNUSED(port);
     ARG_UNUSED(cb);
-    ARG_UNUSED(pins);
     const int enable = gpio_emul_output_get_dt(&supply_enable);
     const int show = gpio_emul_output_get_dt(&supply_show);
+    if (!shown && show) {
+        zassert_equal(gpio_pin_get_dt(&warning), 0, "SHOW rose during a battery warning");
+    }
+    if ((pins & BIT(haptic_marker.pin)) && gpio_emul_output_get_dt(&haptic_marker) > 0) {
+        ++marker_rises;
+    }
     if (shown && !show) {
         lcd.blanked = true;
         lcd.blanked_at = k_cycle_get_32();
@@ -455,13 +473,17 @@ static void movement(void)
 }
 
 #if GATED
-/* The fixture refused the haptic driver at boot. A Find must fail cleanly,
- * the next one must bring the driver up, and a board veto must end it early. */
+/* A failed startup has no proxy onset. Two accepted Finds can reuse the
+ * driver when a stopped GO is verified before the second ARM. */
 static void gated_find(void)
 {
+    unsigned edges = marker_rises;
+    unsigned commands = fixture_go_commands();
     zassert_equal(find(1), 1);
     k_msleep(100);
     zassert_false(fixture_playing(), "the refused driver cannot play");
+    zassert_equal(fixture_go_commands(), commands);
+    zassert_equal(marker_rises, edges, "a failed start produced a proxy onset");
     zassert_equal(gpio_emul_output_get_dt(&gate_enable), 0, "a failed start leaves the gate open");
     zassert_equal(gpio_emul_output_get_dt(&haptic_marker), 0, "a failed start leaves its marker up");
 
@@ -472,7 +494,17 @@ static void gated_find(void)
     zassert_equal(gpio_emul_output_get_dt(&gate_enable), 1);
     zassert_equal(gpio_emul_output_get_dt(&gate_arm), 0, "the arm line is a pulse");
     zassert_equal(gpio_emul_output_get_dt(&haptic_marker), 1);
+    zassert_equal(marker_rises, edges + 1);
+    zassert_equal(find(1), 1, "a second Find can replace a running effect");
+    k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS + 100);
+    zassert_false(fixture_playing());
+}
 
+static void cut_running_find(void)
+{
+    zassert_equal(find(1), 1);
+    k_msleep(200);
+    zassert_true(fixture_playing());
     zassert_ok(gpio_emul_input_set_dt(&warning, 0));
     zassert_equal(gpio_emul_output_get_dt(&gate_enable), 0, "a veto must close the gate at once");
     zassert_false(fixture_playing());
@@ -483,6 +515,8 @@ static void gated_find(void)
     input(&warning, false);
     k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS);
     zassert_false(fixture_playing(), "a vetoed effect must not resume");
+    zassert_true(find(1) < 0, "retained GO must inhibit a new ARM until power is cycled");
+    zassert_equal(fixture_stale_rearms(), 0);
     printk("PASS: haptic gate start-up retry and veto\n");
 }
 
@@ -752,7 +786,8 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     }
 #if GATED
     fixture_reject_motor(true);
-    gpio_init_callback(&supply_wiring, supply_edge, BIT(supply_enable.pin) | BIT(supply_show.pin));
+    gpio_init_callback(&supply_wiring, supply_edge,
+                       BIT(supply_enable.pin) | BIT(supply_show.pin) | BIT(haptic_marker.pin));
     zassert_ok(gpio_add_callback(supply_enable.port, &supply_wiring));
     /* Power-on with the cell already low: BAT_WARN_N is active before the tag
      * configures a single pin. The panel must stay off and the tag must still boot. */
@@ -848,10 +883,25 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     zassert_equal(gpio_emul_output_get_dt(&gate_enable), 0, "the gate stays closed between effects");
     zassert_equal(gpio_emul_output_get_dt(&gate_arm), 0);
     zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
+    fail_com = 1;
+    k_msleep(100);
+    zassert_equal(fail_com, 0);
+    check_com_cadence();
+    fail_com = 2;
+    k_msleep(150);
+    expect_dark("after repeated COM failures");
+    /* Interrupt the first recovery frame while its work item owns the panel. */
+    warn_in_first_frame = true;
+    k_msleep(30500);
+    zassert_false(warn_in_first_frame);
+    expect_dark("after a warning in the first recovery frame");
+    input(&warning, false);
+    k_msleep(250);
+    zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
+    cut_running_find();
     zassert_true(lcd.power_downs >= 3 && lcd.power_ups == lcd.power_downs + 1 &&
                  lcd.clears == lcd.power_ups + lcd.power_downs,
-                 "every stop clears the panel and every warning ends in a restart");
-    check_com_cadence();
+                 "every stop clears the panel and every healthy restart redraws it");
     printk("PASS: panel supply before the first frame, gate closed between effects\n");
     printk("PASS: 15 Inky clips on the switched panel, real workqueue deadlines, retained pixels "
            "and I/O recovery\n");

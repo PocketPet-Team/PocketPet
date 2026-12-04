@@ -12,6 +12,11 @@ BUILD_ASSERT(DT_NODE_HAS_COMPAT(MOTOR, ti_drv2605));
 BUILD_ASSERT(DT_ENUM_IDX(MOTOR, actuator_mode) == 0, "Select the ERM actuator mode");
 
 #if DT_NODE_EXISTS(GATE)
+#include <zephyr/logging/log.h>
+#ifdef CONFIG_SOC_NRF52840
+#include <hal/nrf_power.h>
+#endif
+LOG_MODULE_REGISTER(pocketpet_motor, LOG_LEVEL_INF);
 /*
  * The board holds the driver's EN pin low through a latch. The firmware opens
  * the gate for one effect and closes it afterwards, so the driver draws its
@@ -38,6 +43,19 @@ static motor_veto_handler on_cut;
 /* Owned by the system workqueue, which also runs motor_start() and motor_stop(). */
 static bool playing;
 static uint32_t playing_generation;
+/* A warm MCU reset can leave U5 powered. Only a confirmed stop makes a
+ * subsequent latch pulse safe. Distinct cookies distinguish retained state
+ * from an uninitialized word after reset. */
+#define GO_STOPPED 0x53544f50U
+#define GO_PENDING 0x474f2121U
+#define GO_INHIBITED 0x474f3f21U
+static atomic_t __noinit go_state;
+
+static void inhibit_rearm(void)
+{
+    atomic_set(&go_state, GO_INHIBITED);
+    LOG_ERR("Haptic GO uncertain; power-cycle the tag before the next Find");
+}
 
 enum {
     REG_STATUS = 0x00, REG_MODE = 0x01, REG_LIBRARY = 0x03,
@@ -57,7 +75,8 @@ uint32_t motor_warning_generation(void)
 /* A failed read of the warning input counts as a veto. */
 bool motor_can_start(uint32_t generation)
 {
-    return gpio_pin_get_dt(&warning) == 0 && generation == motor_warning_generation();
+    return atomic_get(&go_state) != GO_INHIBITED && gpio_pin_get_dt(&warning) == 0 &&
+           generation == motor_warning_generation();
 }
 
 static int close_gate(void)
@@ -84,6 +103,7 @@ static void warning_changed(const struct device *port, struct gpio_callback *cb,
     /* Both edges count. A Find accepted before a warning must not play after
      * it, even if the warning has cleared again by the time the Find runs. */
     atomic_inc(&warning_generation);
+    (void)atomic_cas(&go_state, GO_PENDING, GO_INHIBITED);
     (void)close_gate();
     k_work_submit(&cut_work);
 }
@@ -95,10 +115,20 @@ int motor_init(motor_veto_handler handler)
         return -ENODEV;
     }
     on_cut = handler;
+#ifdef CONFIG_SOC_NRF52840
+    /* RESETREAS is sticky across warm resets. Recovery requires a full
+     * shared-rail power cycle. Leave the reset evidence available to the rig. */
+    bool warm_reset = nrf_power_resetreas_get(NRF_POWER) != 0;
+    atomic_val_t retained = atomic_get(&go_state);
+    if (retained == GO_PENDING || retained == GO_INHIBITED || (warm_reset && retained != GO_STOPPED)) {
+        inhibit_rearm();
+    } else
+#endif
+    {
+        atomic_set(&go_state, GO_STOPPED);
+    }
     int err = gpio_pin_configure_dt(&enable, GPIO_OUTPUT_INACTIVE);
     err = err ? err : gpio_pin_configure_dt(&arm, GPIO_OUTPUT_INACTIVE);
-    /* Other modules watch the same input with the same edge selection, so
-     * configuring it again changes nothing. */
     err = err ? err : gpio_pin_configure_dt(&warning, GPIO_INPUT);
     gpio_init_callback(&warning_irq, warning_changed, BIT(warning.pin));
     err = err ? err : gpio_add_callback(warning.port, &warning_irq);
@@ -133,6 +163,18 @@ static int verify_register(uint8_t reg, uint8_t mask, uint8_t expected)
         return err;
     }
     return (observed & mask) == expected ? 0 : -EIO;
+}
+
+/* EN must remain high for both transactions. An intervening warning can
+ * atomically inhibit re-arm even after the read has returned. */
+static void stop_before_closing(uint32_t generation)
+{
+    if (motor_can_start(generation) && i2c_reg_write_byte_dt(&bus, REG_GO, 0) == 0 &&
+        verify_register(REG_GO, 1, 0) == 0 && motor_can_start(generation)) {
+        (void)atomic_cas(&go_state, GO_PENDING, GO_STOPPED);
+    } else {
+        inhibit_rearm();
+    }
 }
 
 /*
@@ -189,17 +231,26 @@ static int prepare_effect(uint32_t generation)
 
 int motor_start(uint32_t generation)
 {
-    int err = open_gate(generation);
+    /* Repeated Finds may arrive during playback. Confirm the old GO is
+     * clear while EN is still high, before pulsing the latch again. */
+    int err = playing ? motor_stop() : 0;
+    err = err ? err : open_gate(generation);
     err = err ? err : prepare_effect(generation);
     if (!err && !motor_can_start(generation)) {
         err = -EAGAIN;
     }
-    err = err ? err : i2c_reg_write_byte_dt(&bus, REG_GO, 1);
+    if (!err) {
+        atomic_set(&go_state, GO_PENDING);
+        err = i2c_reg_write_byte_dt(&bus, REG_GO, 1);
+    }
     /* A warning edge during the GO write has already closed the gate. */
     if (!err && !motor_can_start(generation)) {
         err = -EAGAIN;
     }
     if (err) {
+        if (atomic_get(&go_state) == GO_PENDING) {
+            stop_before_closing(generation);
+        }
         (void)close_gate();
         return err;
     }
@@ -210,13 +261,10 @@ int motor_start(uint32_t generation)
 
 int motor_stop(void)
 {
-    /* After a warning edge the gate is already closed and a bus answer proves
-     * nothing, so GO is cleared only for an effect that ran undisturbed. */
-    bool undisturbed = playing && motor_can_start(playing_generation);
-    playing = false;
-    if (undisturbed) {
-        (void)i2c_reg_write_byte_dt(&bus, REG_GO, 0);
+    if (playing) {
+        stop_before_closing(playing_generation);
     }
+    playing = false;
     /* A low EN pin stops the actuator even if the bus write failed. */
     return close_gate();
 }

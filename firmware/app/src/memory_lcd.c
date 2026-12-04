@@ -9,6 +9,9 @@
 #define ROWS DT_PROP(LCD, height)
 /* A row address is one byte and the first row is 1. */
 BUILD_ASSERT(DT_PROP(LCD, width) % 8 == 0 && ROWS <= UINT8_MAX);
+/* SHARP LD-2023X06 table 6-3-1. Zephyr rounds GPIO CS delays up to microseconds. */
+BUILD_ASSERT(DT_PROP(LCD, spi_cs_setup_delay_ns) >= 6000 &&
+             DT_PROP(LCD, spi_cs_hold_delay_ns) >= 2000);
 
 /* Mode bits. The panel takes every byte least significant bit first. */
 #define MODE_WRITE BIT(0)
@@ -45,14 +48,19 @@ static K_SEM_DEFINE(job_done, 0, 1);
 static uint8_t transfer[PIXEL_BYTES(CHUNK_ROWS)];
 static bool inverting, polarity;
 static int64_t next_change;
+static atomic_t faulted;
+static struct k_work *report_fault;
 
 /* Every command carries the current polarity in its M1 bit. */
 static int send(uint8_t mode, size_t length)
 {
-    transfer[0] = mode | (polarity ? MODE_COM : 0U);
+    transfer[0] = mode;
     const struct spi_buf buffer = {.buf = transfer, .len = length};
     const struct spi_buf_set set = {.buffers = &buffer, .count = 1};
-    return spi_write_dt(&bus, &set);
+    int err = spi_write_dt(&bus, &set);
+    /* Also separate back-to-back row transfers by the minimum SCS low time. */
+    k_busy_wait(6);
+    return err;
 }
 
 static int command(uint8_t mode)
@@ -71,7 +79,7 @@ static int send_rows(const uint8_t *pixels, unsigned first, unsigned count)
         *out++ = 0;
     }
     *out = 0;
-    return send(MODE_WRITE, PIXEL_BYTES(count));
+    return send(MODE_WRITE | (polarity ? MODE_COM : 0U), PIXEL_BYTES(count));
 }
 
 static void finish(int result)
@@ -95,6 +103,10 @@ static void serve(void *a, void *b, void *c)
             /* Stopped: the bus carries nothing until a start. */
             (void)k_sem_take(&job_ready, K_FOREVER);
             if (job.kind == JOB_START) {
+                if (atomic_get(&faulted)) {
+                    finish(-EIO);
+                    continue;
+                }
                 int err = spi_is_ready_dt(&bus) ? 0 : -ENODEV;
                 polarity = false;
                 err = err ? err : command(MODE_CLEAR);
@@ -102,6 +114,10 @@ static void serve(void *a, void *b, void *c)
                     inverting = true;
                     next_change = k_uptime_ticks() + interval;
                 }
+                finish(err);
+            } else if (job.kind == JOB_STOP && atomic_get(&faulted)) {
+                int err = command(MODE_CLEAR | (polarity ? MODE_COM : 0U));
+                atomic_clear(&faulted);
                 finish(err);
             } else {
                 finish(job.kind == JOB_STOP ? 0 : -ENOTCONN);
@@ -113,14 +129,28 @@ static void serve(void *a, void *b, void *c)
         if (now >= next_change) {
             /* The polarity command is always its own short transfer, so the
              * panel sees the same cadence with and without pixel traffic. */
-            polarity = !polarity;
-            (void)command(0);
-            next_change += interval;
-            if (next_change <= now) {
-                /* Fell behind by a whole interval. Resume the cadence
-                 * instead of sending a burst of changes. */
-                next_change = now + interval;
+            /* M1 sets an absolute level. A retry with the same bit is safe
+             * even if the first command reached the glass before SPI failed. */
+            uint8_t mode = polarity ? 0U : MODE_COM;
+            int err = command(mode);
+            if (err) {
+                now = k_uptime_ticks();
+                err = command(mode);
             }
+            if (err) {
+                inverting = false;
+                atomic_set(&faulted, 1);
+                k_work_submit(report_fault);
+                if (writing) {
+                    writing = false;
+                    finish(-EIO);
+                }
+                continue;
+            }
+            polarity = !polarity;
+            /* Schedule from the delivered command, including after a retry.
+             * Catching up to an old deadline would shorten the next phase. */
+            next_change = now + interval;
             continue;
         }
 
@@ -132,7 +162,7 @@ static void serve(void *a, void *b, void *c)
                 writing = true;
                 row = 0;
             } else if (job.kind == JOB_STOP) {
-                int err = command(MODE_CLEAR);
+                int err = command(MODE_CLEAR | (polarity ? MODE_COM : 0U));
                 inverting = false;
                 finish(err);
             } else {
@@ -183,9 +213,15 @@ static int run(enum job_kind kind, const uint8_t *pixels)
     return job.result;
 }
 
-int memory_lcd_start(void)
+int memory_lcd_start(struct k_work *fault_work)
 {
+    report_fault = fault_work;
     return run(JOB_START, NULL);
+}
+
+bool memory_lcd_faulted(void)
+{
+    return atomic_get(&faulted) != 0;
 }
 
 int memory_lcd_write(const uint8_t *pixels)

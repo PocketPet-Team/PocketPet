@@ -279,7 +279,6 @@ static void apply_pet_action(enum pet_action action, uint32_t find_generation)
             LOG_WRN("Find vetoed by the board");
             break;
         }
-        markers_set_event(MARKER_EVENT_HAPTIC, true);
 #ifdef CONFIG_POCKETPET_COMPANION
         if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {
             companion_set_motor_state(true, CONFIG_POCKETPET_FIND_INDICATION_MS);
@@ -297,6 +296,9 @@ static void apply_pet_action(enum pet_action action, uint32_t find_generation)
             LOG_ERR("Find feedback failed");
             break;
         }
+        /* D3 records a successful driver start. A rejected I2C command must
+         * not supply an onset edge to a firmware-proxy trial. */
+        markers_set_event(MARKER_EVENT_HAPTIC, true);
         find_stop_at_ms = k_uptime_get() + CONFIG_POCKETPET_FIND_INDICATION_MS;
         (void)k_work_reschedule(&find_indication_timer,
                                 K_MSEC(CONFIG_POCKETPET_FIND_INDICATION_MS));
@@ -721,6 +723,12 @@ int main(void)
         LOG_ERR("Marker init failed (%d)", err);
         return 0;
     }
+    /* Configure the gate before the first frame. Reconfiguring the shared
+     * warning input later would briefly disarm the panel's edge interrupt. */
+    if (IS_ENABLED(CONFIG_POCKETPET_MOTOR) && motor_init(find_cut_short) != 0) {
+        LOG_ERR("Motor initialization failed");
+        return 0;
+    }
 
 #ifdef CONFIG_POCKETPET_COMPANION
     if (companion_init(&tag.pet.mood, show_pet)) {
@@ -740,10 +748,6 @@ int main(void)
         return 0;
     }
 
-    if (IS_ENABLED(CONFIG_POCKETPET_MOTOR) && motor_init(find_cut_short) != 0) {
-        LOG_ERR("Motor initialization failed");
-        return 0;
-    }
     motion_activity_handler on_activity = NULL;
 #ifdef CONFIG_POCKETPET_COMPANION
     on_activity = companion_motion;

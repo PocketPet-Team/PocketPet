@@ -48,9 +48,13 @@ static void redraw(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(redraw_work, redraw);
 
 #if SERIAL_LINK
+static void recover_link(struct k_work *work);
+static K_WORK_DEFINE(link_fault_work, recover_link);
+static int64_t retry_link_at;
+
 static int link_start(void)
 {
-    return memory_lcd_start();
+    return memory_lcd_start(&link_fault_work);
 }
 
 static int link_write(void)
@@ -76,17 +80,39 @@ static int link_write(void)
 static const struct gpio_dt_spec supply_enable = GPIO_DT_SPEC_GET(SUPPLY, enable_gpios);
 static const struct gpio_dt_spec supply_show = GPIO_DT_SPEC_GET(SUPPLY, show_gpios);
 static bool prepared, shown;
+static atomic_t warning_edges;
+static atomic_val_t power_epoch;
 
 #define WARNING DT_ALIAS(pocketpet_battery_warning)
 #if DT_NODE_HAS_STATUS(WARNING, okay)
 static const struct gpio_dt_spec warning = GPIO_DT_SPEC_GET(WARNING, gpios);
 static struct gpio_callback warning_callback;
+#endif
 
 /* The supply stays off while the board reports a low battery. A failed read
  * counts as a warning. */
 static bool held_dark(void)
 {
+#if DT_NODE_HAS_STATUS(WARNING, okay)
     return gpio_pin_get_dt(&warning) != 0;
+#else
+    return false;
+#endif
+}
+
+static bool power_revoked(void)
+{
+    return power_epoch != atomic_get(&warning_edges) || held_dark();
+}
+
+/* Both outputs are on the MCU. Keep a serviced warning edge from landing
+ * between the final epoch/level check and the GPIO write. */
+static int raise_if_healthy(const struct gpio_dt_spec *pin)
+{
+    unsigned int key = irq_lock();
+    int err = power_revoked() ? -ECANCELED : gpio_pin_set_dt(pin, 1);
+    irq_unlock(key);
+    return err;
 }
 
 /*
@@ -108,13 +134,15 @@ static void shut_down(void)
     deferred = have_frame;
 }
 
+#if DT_NODE_HAS_STATUS(WARNING, okay)
 static void supply_changed(struct k_work *work)
 {
     ARG_UNUSED(work);
     k_mutex_lock(&lock, K_FOREVER);
-    if (held_dark()) {
+    if (started && power_revoked()) {
         shut_down();
-    } else if (deferred) {
+    }
+    if (!held_dark() && deferred) {
         /* Queued behind the work that the same edge already submitted. An
          * owner that draws a fresh frame there makes this redraw a no-op. */
         (void)k_work_reschedule(&redraw_work, K_NO_WAIT);
@@ -128,6 +156,7 @@ static void warning_changed(const struct device *port, struct gpio_callback *cb,
     ARG_UNUSED(port);
     ARG_UNUSED(cb);
     ARG_UNUSED(pins);
+    atomic_inc(&warning_edges);
     k_work_submit(&supply_work);
 }
 
@@ -136,19 +165,12 @@ static int watch_warning(void)
     if (!gpio_is_ready_dt(&warning)) {
         return -ENODEV;
     }
-    /* Other modules watch the same input with the same edge selection, so
-     * configuring it again changes nothing. */
     int err = gpio_pin_configure_dt(&warning, GPIO_INPUT);
     gpio_init_callback(&warning_callback, warning_changed, BIT(warning.pin));
     err = err ? err : gpio_add_callback(warning.port, &warning_callback);
     return err ? err : gpio_pin_interrupt_configure_dt(&warning, GPIO_INT_EDGE_BOTH);
 }
 #else
-static bool held_dark(void)
-{
-    return false;
-}
-
 static int watch_warning(void)
 {
     return 0;
@@ -172,15 +194,47 @@ static int prepare_supply(void)
 }
 #endif
 
+#if SERIAL_LINK
+static void recover_link(struct k_work *work)
+{
+    ARG_UNUSED(work);
+    k_mutex_lock(&lock, K_FOREVER);
+    if (memory_lcd_faulted()) {
+#if SWITCHED
+        shut_down();
+#else
+        (void)memory_lcd_stop();
+        started = false;
+        deferred = have_frame;
+#endif
+        retry_link_at = k_uptime_get() + REDRAW_RETRY_MS;
+        (void)k_work_reschedule(&redraw_work, K_MSEC(REDRAW_RETRY_MS));
+    }
+    k_mutex_unlock(&lock);
+}
+#endif
+
 /*
  * Bring the panel to the point where it accepts a frame. A switched panel
  * gets its supply only while the battery warning is clear, then the settle
  * time, then the link, which clears the pixel memory while the panel is still
- * blanked. Returns -EAGAIN while the warning holds the panel dark.
+ * blanked. -ECANCELED defers the frame until power or the retry timer returns.
  */
 static int bring_up(void)
 {
+#if SERIAL_LINK
+    if (k_uptime_get() < retry_link_at) {
+        (void)k_work_reschedule(&redraw_work, K_TIMEOUT_ABS_MS(retry_link_at));
+        return -ECANCELED;
+    }
+#endif
     if (started) {
+#if SWITCHED
+        if (power_revoked()) {
+            shut_down();
+            return -ECANCELED;
+        }
+#endif
         return 0;
     }
 #if SWITCHED
@@ -188,14 +242,14 @@ static int bring_up(void)
     if (err) {
         return err;
     }
-    if (held_dark()) {
-        return -EAGAIN;
+    power_epoch = atomic_get(&warning_edges);
+    err = raise_if_healthy(&supply_enable);
+    if (err) {
+        return err;
     }
-    err = gpio_pin_set_dt(&supply_enable, 1);
     k_msleep(DT_PROP(SUPPLY, settle_ms));
     /* A warning during the settle time means the rail may not have come up. */
-    bool dark = held_dark();
-    err = err ? err : dark ? -EAGAIN : link_start();
+    err = power_revoked() ? -ECANCELED : link_start();
     if (err) {
         (void)gpio_pin_set_dt(&supply_enable, 0);
         return err;
@@ -218,7 +272,7 @@ static int put_frame(void)
     have_frame = true;
     deferred = false;
     int err = bring_up();
-    if (err == -EAGAIN) {
+    if (err == -ECANCELED) {
         deferred = true;
         return 0;
     }
@@ -231,8 +285,12 @@ static int put_frame(void)
 #if SWITCHED
     if (!err && !shown) {
         /* The first frame is in the pixel memory, so nothing stale shows. */
-        err = gpio_pin_set_dt(&supply_show, 1);
+        err = raise_if_healthy(&supply_show);
         shown = !err;
+    }
+    if (power_revoked()) {
+        shut_down();
+        return 0; /* The warning worker restores the latest composed frame. */
     }
 #endif
     if (err) {

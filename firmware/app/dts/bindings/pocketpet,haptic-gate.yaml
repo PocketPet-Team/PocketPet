@@ -16,7 +16,8 @@ description: |
   The board needs a pocketpet-battery-warning alias. That input is the
   board's veto: while it is active the latch stays clear, so no effect starts.
   Any edge on it closes the gate, ends a running effect and cancels every
-  Find accepted before the edge.
+  Find accepted before the edge. If GO could still be set behind the closed
+  latch, subsequent ARM pulses require a full tag power cycle.
 
 compatible: "pocketpet,haptic-gate"
 

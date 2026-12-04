@@ -1,5 +1,6 @@
 /* Minimal register fixtures for exercising bus traffic. Only chip identity,
  * self-clearing reset bits and the haptic gate's latch model device behavior. */
+#include <string.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/gpio/gpio_emul.h>
 #include <zephyr/drivers/i2c_emul.h>
@@ -31,9 +32,8 @@ int fixture_wait_for_sample(void) { return k_sem_take(&sample_started, K_SECONDS
 /*
  * The board's latch between the gate pins and the driver's EN pin. A low
  * enable request or an active battery warning clears it. A rising arm edge
- * sets it while neither holds it clear. The driver keeps answering the bus
- * and keeps its registers with EN low, so only this output tells whether a
- * GO bit moves the motor.
+ * sets it while neither holds it clear. With EN low the bus can still ACK,
+ * but registers retain their values and are inaccessible (TI section 8.4.1.3).
  */
 static const struct gpio_dt_spec gate_enable = GPIO_DT_SPEC_GET(GATE, enable_gpios);
 static const struct gpio_dt_spec gate_arm = GPIO_DT_SPEC_GET(GATE, arm_gpios);
@@ -41,6 +41,8 @@ static const struct gpio_dt_spec gate_warning =
     GPIO_DT_SPEC_GET(DT_ALIAS(pocketpet_battery_warning), gpios);
 static struct gpio_callback gate_wiring;
 static bool driver_enabled, arm_was_high;
+static unsigned stale_rearms;
+unsigned fixture_stale_rearms(void) { return stale_rearms; }
 
 static void gate_changed(const struct device *port, struct gpio_callback *cb, gpio_port_pins_t pins)
 {
@@ -51,6 +53,9 @@ static void gate_changed(const struct device *port, struct gpio_callback *cb, gp
     if (gpio_emul_output_get_dt(&gate_enable) <= 0 || gpio_pin_get_dt(&gate_warning) != 0) {
         driver_enabled = false;
     } else if (arm_high && !arm_was_high) {
+        if (!driver_enabled && (motor_regs[0x0c] & 1U)) {
+            ++stale_rearms;
+        }
         driver_enabled = true;
     }
     arm_was_high = arm_high;
@@ -81,6 +86,14 @@ static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int 
     uint8_t reg = msgs[0].buf[0];
     if (regs == motor_regs && atomic_get(&reject_motor)) {
         return -EIO;
+    }
+    if (regs == motor_regs && !driver_enabled) {
+        for (int i = 0; i < n; ++i) {
+            if (msgs[i].flags & I2C_MSG_READ) {
+                memset(msgs[i].buf, 0, msgs[i].len);
+            }
+        }
+        return 0;
     }
     if (regs == sensor_regs && reg == BMA400_REG_INT_STAT0 && atomic_get(&reject_motion_status)) {
         return -EIO;
