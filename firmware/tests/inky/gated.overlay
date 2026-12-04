@@ -16,6 +16,7 @@
         enable-gpios = <&bench_gpio 8 GPIO_ACTIVE_HIGH>;
         show-gpios = <&bench_gpio 9 GPIO_ACTIVE_HIGH>;
         settle-ms = <50>;
+        min-off-ms = <50>;
         blank-us = <30>;
     };
     haptic-gate {

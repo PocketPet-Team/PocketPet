@@ -29,6 +29,7 @@ BUILD_ASSERT(DT_PROP(PANEL, serial_vcom_inversion) || DT_NODE_HAS_PROP(PANEL, ex
 /* Zephyr's LS0XX driver cannot stop its VCOM thread, so it would keep driving
  * the bus of an unpowered panel. */
 BUILD_ASSERT(SERIAL_LINK, "A switched panel supply needs the pocketpet,sharp-memory-lcd link");
+BUILD_ASSERT(DT_PROP(SUPPLY, min_off_ms) > 0, "Set the board's supply discharge interval");
 #endif
 
 #define REFRESH_MS (CONFIG_POCKETPET_PANEL_REFRESH_S * MSEC_PER_SEC)
@@ -51,11 +52,18 @@ static K_WORK_DELAYABLE_DEFINE(redraw_work, redraw);
 #if SERIAL_LINK
 static void recover_link(struct k_work *work);
 static K_WORK_DEFINE(link_fault_work, recover_link);
-static int64_t retry_link_at;
+static int64_t restart_at_ticks;
+#if SWITCHED
+static bool power_revoked(void);
+#endif
 
 static int link_start(void)
 {
-    return memory_lcd_start(&link_fault_work);
+#if SWITCHED
+    return memory_lcd_start(&link_fault_work, power_revoked);
+#else
+    return memory_lcd_start(&link_fault_work, NULL);
+#endif
 }
 
 static int link_write(void)
@@ -80,9 +88,10 @@ static int link_write(void)
 #if SWITCHED
 static const struct gpio_dt_spec supply_enable = GPIO_DT_SPEC_GET(SUPPLY, enable_gpios);
 static const struct gpio_dt_spec supply_show = GPIO_DT_SPEC_GET(SUPPLY, show_gpios);
-static bool prepared, shown;
+static bool prepared;
+static atomic_t shown;
 static atomic_t warning_edges;
-static atomic_val_t power_epoch;
+static atomic_t power_epoch;
 
 #define WARNING DT_ALIAS(pocketpet_battery_warning)
 #if DT_NODE_HAS_STATUS(WARNING, okay)
@@ -103,7 +112,25 @@ static bool held_dark(void)
 
 static bool power_revoked(void)
 {
-    return power_epoch != atomic_get(&warning_edges) || held_dark();
+    return atomic_get(&power_epoch) != atomic_get(&warning_edges) || held_dark();
+}
+
+bool panel_available_for_bench(void)
+{
+    return atomic_get(&shown) && !power_revoked() && !panel_guard_expired() && !memory_lcd_faulted();
+}
+
+/* Start the hold at the physical GPIO transition. The extra tick allows for
+ * reading the tick counter just before it advances. */
+static void hold_supply_off(void)
+{
+    restart_at_ticks = k_uptime_ticks() + k_ms_to_ticks_ceil64(DT_PROP(SUPPLY, min_off_ms)) + 1;
+}
+
+static void drop_supply(void)
+{
+    (void)gpio_pin_set_dt(&supply_enable, 0);
+    hold_supply_off();
 }
 
 /* Both outputs are on the MCU. Keep a serviced warning edge from landing
@@ -129,13 +156,13 @@ static void shut_down(void)
     if (!started) {
         return;
     }
+    atomic_clear(&shown);
     (void)memory_lcd_stop();
     panel_guard_blank();
     panel_guard_end();
     k_busy_wait(DT_PROP(SUPPLY, blank_us));
-    (void)gpio_pin_set_dt(&supply_enable, 0);
+    drop_supply();
     started = false;
-    shown = false;
     deferred = have_frame;
 }
 
@@ -193,6 +220,10 @@ static int prepare_supply(void)
     }
     int err = panel_guard_init();
     err = err ? err : gpio_pin_configure_dt(&supply_enable, GPIO_OUTPUT_INACTIVE);
+    if (!err) {
+        /* A warm reset can arrive with the carrier capacitors still charged. */
+        hold_supply_off();
+    }
     err = err ? err : watch_warning();
     prepared = !err;
     return err;
@@ -212,8 +243,9 @@ static void recover_link(struct k_work *work)
         started = false;
         deferred = have_frame;
 #endif
-        retry_link_at = k_uptime_get() + REDRAW_RETRY_MS;
-        (void)k_work_reschedule(&redraw_work, K_MSEC(REDRAW_RETRY_MS));
+        int64_t backoff = k_uptime_ticks() + k_ms_to_ticks_ceil64(REDRAW_RETRY_MS);
+        restart_at_ticks = MAX(restart_at_ticks, backoff);
+        (void)k_work_reschedule(&redraw_work, K_TIMEOUT_ABS_TICKS(restart_at_ticks));
     }
     k_mutex_unlock(&lock);
 }
@@ -227,12 +259,6 @@ static void recover_link(struct k_work *work)
  */
 static int bring_up(void)
 {
-#if SERIAL_LINK
-    if (k_uptime_get() < retry_link_at) {
-        (void)k_work_reschedule(&redraw_work, K_TIMEOUT_ABS_MS(retry_link_at));
-        return -ECANCELED;
-    }
-#endif
     if (started) {
 #if SWITCHED
         if (power_revoked()) {
@@ -247,7 +273,15 @@ static int bring_up(void)
     if (err) {
         return err;
     }
-    power_epoch = atomic_get(&warning_edges);
+#endif
+#if SERIAL_LINK
+    if (k_uptime_ticks() < restart_at_ticks) {
+        (void)k_work_reschedule(&redraw_work, K_TIMEOUT_ABS_TICKS(restart_at_ticks));
+        return -ECANCELED;
+    }
+#endif
+#if SWITCHED
+    atomic_set(&power_epoch, atomic_get(&warning_edges));
     err = raise_if_healthy(&supply_enable);
     if (err) {
         return err;
@@ -256,7 +290,7 @@ static int bring_up(void)
     /* A warning during the settle time means the rail may not have come up. */
     err = power_revoked() ? -ECANCELED : link_start();
     if (err) {
-        (void)gpio_pin_set_dt(&supply_enable, 0);
+        drop_supply();
         return err;
     }
 #else
@@ -288,13 +322,16 @@ static int put_frame(void)
     err = link_write();
     markers_set_pixel(false);
 #if SWITCHED
-    if (!err && !shown) {
+    if (!err && !atomic_get(&shown)) {
         /* The first frame is in the pixel memory, so nothing stale shows. */
         err = raise_if_healthy(&supply_show);
-        shown = !err;
+        atomic_set(&shown, !err);
     }
-    if (power_revoked()) {
+    if (err == -ECANCELED || power_revoked()) {
         shut_down();
+        if (!held_dark()) {
+            (void)k_work_reschedule(&redraw_work, K_TIMEOUT_ABS_TICKS(restart_at_ticks));
+        }
         return 0; /* The warning worker restores the latest composed frame. */
     }
 #endif

@@ -10,6 +10,7 @@
 
 #include "wire.h"
 #include "bench_peripherals.h"
+#include "panel.h"
 #include <zephyr/devicetree.h>
 
 #define GATED_MOTOR (DT_HAS_COMPAT_STATUS_OKAY(pocketpet_haptic_gate) && IS_ENABLED(CONFIG_POCKETPET_MOTOR))
@@ -34,6 +35,16 @@ static const struct pet_service_callbacks *service_callbacks;
 static bool sleep_unverified;
 /* Written by the application work item, read by the Bluetooth RX thread. */
 static atomic_t stored_mood;
+
+static int bench_preflight(void)
+{
+    if (sleep_unverified) { return BT_GATT_ERR(PET_ATT_ERR_SENSOR_SLEEP_UNVERIFIED); }
+#if defined(CONFIG_POCKETPET_PANEL) && !defined(CONFIG_POCKETPET_COMPANION) && \
+    DT_HAS_COMPAT_STATUS_OKAY(pocketpet_panel_supply)
+    if (!panel_available_for_bench()) { return BT_GATT_ERR(PET_ATT_ERR_PANEL_UNAVAILABLE); }
+#endif
+    return 0;
+}
 
 #ifdef CONFIG_POCKETPET_MOTION_SLEEP
 static const struct bt_uuid_128 sleep_uuid = BT_UUID_INIT_128(PET_SENSOR_SLEEP_UUID_VAL);
@@ -63,7 +74,8 @@ static ssize_t read_rq2(struct bt_conn *conn, const struct bt_gatt_attr *attr, v
 {
     struct bt_conn_info info;
     uint8_t value[RQ2_CLOCK_BYTES];
-    if (sleep_unverified) { return BT_GATT_ERR(PET_ATT_ERR_SENSOR_SLEEP_UNVERIFIED); }
+    int err = bench_preflight();
+    if (err) { return err; }
     if (bt_conn_get_info(conn, &info) != 0) {
         return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
     }
@@ -94,7 +106,8 @@ static ssize_t read_state(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 {
     uint8_t value[STATE_BYTES];
 
-    if (sleep_unverified) { return BT_GATT_ERR(PET_ATT_ERR_SENSOR_SLEEP_UNVERIFIED); }
+    int err = bench_preflight();
+    if (err) { return err; }
     encode_state(value);
     return bt_gatt_attr_read(conn, attr, buf, len, offset, value, sizeof(value));
 }

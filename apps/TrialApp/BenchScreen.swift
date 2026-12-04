@@ -11,8 +11,8 @@ struct BenchScreen: View {
     List {
       Section("Session") {
         LabeledContent("Bluetooth", value: bench.status)
-        if bench.powerRunInvalid {
-          Text("Discard this power run. Accelerometer sleep could not be verified.")
+        if let issue = bench.powerRunIssue {
+          Text(issue)
         }
         if bench.active {
           Button("End session") { endSession() }

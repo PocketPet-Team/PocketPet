@@ -15,9 +15,10 @@ struct k_work;
  * Each call blocks until the panel has the data. Call from one thread at a time.
  */
 
-/* Clear the powered panel and start inversion. Two failed COM commands
- * submit fault_work so a static frame can also be shut down and restored. */
-int memory_lcd_start(struct k_work *fault_work);
+/* Clear the powered panel and start inversion. The optional power_revoked
+ * callback cancels a frame at the next chunk boundary. A COM fault submits
+ * fault_work so a static frame can also be shut down and restored. */
+int memory_lcd_start(struct k_work *fault_work, bool (*power_revoked)(void));
 
 /* A failed COM retry needs a controlled stop, even with no pending frame. */
 bool memory_lcd_faulted(void);

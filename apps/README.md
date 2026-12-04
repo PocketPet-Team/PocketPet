@@ -62,7 +62,7 @@ swift test --disable-xctest -Xswiftc -plugin-path \
 
 ## Live bench session
 
-On motion-disabled revA firmware, the recorder reads [Sensor Sleep](../docs/ble-protocol.md#sensor-sleep-preflight) during discovery. A failed preflight marks the recording invalid for power measurements. Fix the sensor connection, reboot the tag and start a new session.
+On motion-disabled revA firmware, the recorder reads [Sensor Sleep](../docs/ble-protocol.md#sensor-sleep-preflight) during discovery. A failed preflight marks the recording invalid for power measurements. Fix the sensor connection, reboot the tag and start a new session. A switched-panel bench image returns ATT `0x82` on a State or parameter read while the display is unavailable. The recorder flags the run and logs `panelUnavailable`. Start a new session after the panel has redrawn.
 
 Open **Live bench session**, choose **Start scanning**, and select the intended tag. The scanner filters by the PocketPet service UUID. After each connection it discovers characteristics, subscribes to State and enables Find and the optional RQ2 read. After losing an established link it retries that tag with delays from one to 30 seconds following failed attempts. Ending the session cancels retries. The app declares the Bluetooth central background mode.
 

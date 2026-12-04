@@ -82,11 +82,14 @@ ZTEST(boot, test_first_frame_and_warm_sensor)
     } else {
         zassert_false(fixture_sensor_active());
         zassert_equal(chip_id_reads, 2);
-        zassert_equal(result, sizeof(value));
+        zassert_equal(result, BT_GATT_ERR(PET_ATT_ERR_PANEL_UNAVAILABLE));
     }
     zassert_equal(gpio_emul_output_get_dt(&show), 0);
     k_msleep(30500);
     zassert_true(rows >= 168 && gpio_emul_output_get_dt(&show) == 1);
+    result = state->read(NULL, state, value, sizeof(value), 0);
+    zassert_equal(result, IS_ENABLED(TEST_SENSOR_OFFLINE) ?
+                  BT_GATT_ERR(PET_ATT_ERR_SENSOR_SLEEP_UNVERIFIED) : (ssize_t)sizeof(value));
     const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
     const unsigned before_press = rows;
     zassert_ok(gpio_emul_input_set_dt(&button, 1));

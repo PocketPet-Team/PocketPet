@@ -41,3 +41,8 @@ properties:
     description: |
       Time from blanking the panel to switching the supply off, in
       microseconds.
+
+  min-off-ms:
+    type: int
+    required: true
+    description: Minimum low time on the regulator enable command before another start, in milliseconds.

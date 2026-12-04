@@ -11,6 +11,7 @@
 #include <zephyr/ztest.h>
 
 #include "inky.h"
+#include "panel.h"
 #include "marker.h"
 #include "bag_watch.h"
 #include "pet_care.h"
@@ -123,9 +124,9 @@ static unsigned attempts, fail_writes;
 #if GATED
 extern unsigned fixture_stale_rearms(void);
 static unsigned fail_com, marker_rises;
-static bool warn_in_first_frame;
+static bool warn_in_first_frame, warn_in_visible_frame, expect_warning_clear;
 static enum { COM_NORMAL, COM_DELAY_START, COM_ACCEPT_THEN_FAIL, COM_EXPECT_RETRY,
-              COM_TIMEOUT } com_fault;
+              COM_FAIL_BOTH, COM_REJECT_RETRY, COM_TIMEOUT } com_fault;
 static uint32_t blanked_after_us;
 /*
  * Model of the Memory LCD on the emulated SPI bus. It decodes what the
@@ -144,7 +145,7 @@ static uint32_t blanked_after_us;
 static struct {
     bool running, polarity, in_frame, first_frame, blanked;
     unsigned transfers, clears, changes, changes_in_frames, power_ups, power_downs;
-    uint32_t changed_at, shortest, longest, blanked_at;
+    uint32_t changed_at, shortest, longest, blanked_at, supply_off_at;
 } lcd = {.shortest = UINT32_MAX};
 
 static int lcd_transfer(const struct emul *target, const struct spi_config *config,
@@ -160,9 +161,16 @@ static int lcd_transfer(const struct emul *target, const struct spi_config *conf
     zassert_true(config->cs.setup_ns >= 6000 && config->cs.hold_ns >= 2000);
     zassert_equal(gpio_emul_output_get_dt(&supply_enable), 1, "bus traffic to an unpowered panel");
     ++lcd.transfers;
-    if (warn_in_first_frame && (mode & LCD_MODE_WRITE)) {
-        zassert_true(lcd.first_frame);
+    if (expect_warning_clear) {
+        zassert_true(mode & LCD_MODE_CLEAR, "a warning must end the frame at the current chunk");
+        expect_warning_clear = false;
+    }
+    if ((warn_in_first_frame || warn_in_visible_frame) && (mode & LCD_MODE_WRITE)) {
+        zassert_equal(lcd.first_frame, warn_in_first_frame);
+        zassert_equal(gpio_emul_output_get_dt(&supply_show), warn_in_visible_frame);
         warn_in_first_frame = false;
+        warn_in_visible_frame = false;
+        expect_warning_clear = true;
         zassert_ok(gpio_emul_input_set_dt(&warning, 0));
     }
     const bool com_command = !(mode & (LCD_MODE_WRITE | LCD_MODE_CLEAR));
@@ -185,6 +193,11 @@ static int lcd_transfer(const struct emul *target, const struct spi_config *conf
     }
     const uint32_t now = k_cycle_get_32();
     const bool polarity = mode & LCD_MODE_COM;
+    if (com_command && com_fault == COM_REJECT_RETRY) {
+        zassert_equal(polarity, lcd.polarity);
+        com_fault = COM_NORMAL;
+        return -EIO;
+    }
     if (com_command && com_fault == COM_EXPECT_RETRY) {
         zassert_equal(polarity, lcd.polarity, "retry must repeat the delivered M1");
         com_fault = COM_TIMEOUT; /* Block the following inversion. */
@@ -192,6 +205,10 @@ static int lcd_transfer(const struct emul *target, const struct spi_config *conf
     if (mode & LCD_MODE_CLEAR) {
         /* The link clears the pixel memory once to start and once to stop. */
         zassert_equal(length, 2);
+        if (lcd.running && polarity != lcd.polarity) {
+            zassert_equal(gpio_emul_output_get_dt(&supply_show), 0,
+                          "recovery CLEAR reversed a possibly delivered M1 while shown");
+        }
         memset(screen, 0xff, sizeof(screen));
         ++lcd.clears;
         lcd.running = !lcd.running;
@@ -214,8 +231,8 @@ static int lcd_transfer(const struct emul *target, const struct spi_config *conf
             lcd.changed_at = now;
         }
     }
-    if (com_command && com_fault == COM_ACCEPT_THEN_FAIL) {
-        com_fault = COM_EXPECT_RETRY;
+    if (com_command && (com_fault == COM_ACCEPT_THEN_FAIL || com_fault == COM_FAIL_BOTH)) {
+        com_fault = com_fault == COM_FAIL_BOTH ? COM_REJECT_RETRY : COM_EXPECT_RETRY;
         k_busy_wait(800); /* M1 has changed, but the caller sees a bus error. */
         return -EIO;
     }
@@ -284,11 +301,17 @@ static void supply_edge(const struct device *port, struct gpio_callback *cb, gpi
         blanked_after_us = k_cyc_to_us_ceil32(lcd.blanked_at - lcd.changed_at);
     }
     if (!enabled && enable) {
+        if (lcd.power_downs) {
+            uint32_t off_us = k_cyc_to_us_floor32(k_cycle_get_32() - lcd.supply_off_at);
+            zassert_true(off_us >= DT_PROP(SUPPLY, min_off_ms) * USEC_PER_MSEC,
+                         "supply was low for only %u us", off_us);
+        }
         zassert_equal(gpio_pin_get_dt(&warning), 0, "panel supply enabled during a battery warning");
         zassert_equal(show, 0, "panel supply enabled while shown");
         ++lcd.power_ups;
     }
     if (enabled && !enable) {
+        lcd.supply_off_at = k_cycle_get_32();
         zassert_false(lcd.running, "panel supply dropped under a running link");
         zassert_equal(show, 0, "panel supply dropped while shown");
         zassert_true(!lcd.blanked || k_cyc_to_us_floor32(k_cycle_get_32() - lcd.blanked_at) >= 30,
@@ -964,14 +987,22 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     printk("PASS: duplicate M1 kept the original deadline (%u us to DISP low)\n", blanked_after_us);
     k_msleep(30500);
     zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
-    fail_com = 2;
+    com_fault = COM_FAIL_BOTH;
     k_msleep(150);
+    zassert_equal(com_fault, COM_NORMAL);
     expect_dark("after repeated COM failures");
     /* Interrupt the first recovery frame while its work item owns the panel. */
     warn_in_first_frame = true;
     k_msleep(30500);
     zassert_false(warn_in_first_frame);
     expect_dark("after a warning in the first recovery frame");
+    input(&warning, false);
+    k_msleep(250);
+    zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);
+    warn_in_visible_frame = true;
+    zassert_ok(panel_present(61, true));
+    zassert_false(warn_in_visible_frame || expect_warning_clear);
+    expect_dark("after a warning during a visible frame");
     input(&warning, false);
     k_msleep(250);
     zassert_equal(gpio_emul_output_get_dt(&supply_show), 1);

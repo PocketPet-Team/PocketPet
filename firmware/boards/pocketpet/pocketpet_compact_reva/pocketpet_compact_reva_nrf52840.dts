@@ -79,6 +79,8 @@
 		show-gpios = <&gpio0 25 GPIO_ACTIVE_HIGH>;
 		/* Provisional. Replace with the settle time scoped at FPC 6 and 7. */
 		settle-ms = <50>;
+		/* Provisional discharge interval for R17/C14, U6 and the 3502-R1. */
+		min-off-ms = <50>;
 		/* The board guide's minimum. R17 and C14 delay U6 further. */
 		blank-us = <30>;
 	};

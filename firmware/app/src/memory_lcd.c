@@ -53,6 +53,7 @@ static bool inverting, polarity;
 static int64_t next_change;
 static atomic_t faulted;
 static struct k_work *report_fault;
+static bool (*power_revoked)(void);
 
 /* Every command carries the current polarity in its M1 bit. */
 static int send(uint8_t mode, size_t length)
@@ -135,6 +136,15 @@ static void serve(void *a, void *b, void *c)
             continue;
         }
 
+        if (writing && power_revoked && power_revoked()) {
+            /* End the frame at a transaction boundary. Clear while the rail
+             * is up, then hand the stopped link back for blanking and power-off. */
+            (void)command(MODE_CLEAR | (polarity ? MODE_COM : 0U));
+            inverting = false;
+            writing = false;
+            finish(-ECANCELED);
+            continue;
+        }
         int64_t now = k_uptime_ticks();
         if (now >= next_change) {
             /* The polarity command is always its own short transfer, so the
@@ -150,9 +160,9 @@ static void serve(void *a, void *b, void *c)
             /* A failed first attempt may have changed the glass. Repeating
              * that absolute level cannot extend its maximum shown phase. */
             if (err || !panel_guard_renew(first_issue)) {
-                if (!err || err == -ETIMEDOUT || panel_guard_expired()) {
-                    panel_guard_blank();
-                }
+                /* The glass may already have accepted the failed command.
+                 * Hide it before a recovery CLEAR can carry the old M1. */
+                panel_guard_blank();
                 inverting = false;
                 atomic_set(&faulted, 1);
                 k_work_submit(report_fault);
@@ -228,9 +238,10 @@ static int run(enum job_kind kind, const uint8_t *pixels)
     return job.result;
 }
 
-int memory_lcd_start(struct k_work *fault_work)
+int memory_lcd_start(struct k_work *fault_work, bool (*cancelled)(void))
 {
     report_fault = fault_work;
+    power_revoked = cancelled;
     return run(JOB_START, NULL);
 }
 

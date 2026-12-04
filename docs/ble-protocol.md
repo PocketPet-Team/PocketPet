@@ -37,6 +37,12 @@ the reply from unsolicited State notifications. On a failed boot, State and both
 RQ2 parameter reads also return ATT application error `0x81`. The tag remains
 connectable. Repair the sensor connection and reboot before a new measurement.
 
+On the switched-panel bench image, State and both RQ2 parameter reads also return
+`0x82` when the panel has yet to show its first frame, the battery warning is active,
+or its COM deadline has failed. A successful redraw restores these reads. State
+notifications and BLE diagnostics remain available. Record DISP across the integration
+window to detect an outage between two successful reads.
+
 ## RQ2 connection parameters
 
 RQ2 builds expose two read-only characteristics. The original UUID `d0f80004-b8bf-4fa6-a92b-fad4ab69a07d` returns the 16-byte version 1 packet. The recorder prefers `d0f80005-b8bf-4fa6-a92b-fad4ab69a07d`, which returns a 17-byte version 2 packet with the LF clock source sampled from the hardware at read time. Multi-byte integers are little-endian.
