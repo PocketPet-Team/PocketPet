@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,9 @@ def save(path, data):
     return path
 
 
-def test_reva_transfer_inside_pixel_write_is_never_isolated(tmp_path):
-    raw = {
+@pytest.fixture
+def reva_run():
+    return {
         "capture": "panel.csv",
         "run_id": "overlap",
         "sample_period_s": 0.001,
@@ -29,6 +31,10 @@ def test_reva_transfer_inside_pixel_write_is_never_isolated(tmp_path):
         },
         "observations": {"rq4": {}},
     }
+
+
+def test_reva_transfer_inside_pixel_write_is_never_isolated(tmp_path, reva_run):
+    raw = reva_run
     levels = ["11000001", "11000011", "11001011", "11001010", "11000010", "11000001"]
     (tmp_path / "panel.csv").write_text(
         "Timestamp(ms),Current(uA),D0-D7\n"
@@ -67,6 +73,133 @@ def test_reva_transfer_inside_pixel_write_is_never_isolated(tmp_path):
     gate["end_ms"] = 5
     with pytest.raises(ValueError, match="entire PPK2"):
         cli.summarize(save(tmp_path / "run.json", raw))
+
+
+def write_reva_samples(root, rows):
+    (root / "panel.csv").write_text(
+        "Timestamp(ms),Current(uA),D0-D7\n"
+        + "".join(f"{stamp},{current},{levels}\n" for stamp, current, levels in rows)
+    )
+
+
+@pytest.mark.parametrize("origin", [Decimal("0"), Decimal("0.01"), Decimal("12345.67")])
+@pytest.mark.parametrize("chunk_rows", [1, 10])
+def test_touching_gate_and_transfer_do_not_overlap(tmp_path, reva_run, origin, chunk_rows):
+    period = Decimal("0.01")
+    times = [origin + period * i for i in range(11)]
+    # A single gate-high sample is bracketed by two otherwise isolated D4 pulses.
+    write_reva_samples(
+        tmp_path,
+        [
+            (stamp, 100 if i in (5, 7) else 10, "11001001" if i in (5, 7) else "11000001")
+            for i, stamp in enumerate(times[:-1])
+        ],
+    )
+    reva_run["sample_period_s"] = 0.00001
+    reva_run["observations"]["rq4"]["haptic_gate"] = {
+        "start_ms": float(times[0]),
+        "end_ms": float(times[-1]),
+        "high_ms": [[float(times[6]), float(times[7])]],
+    }
+    rq4 = cli.summarize(save(tmp_path / "run.json", reva_run), chunk_rows=chunk_rows)["rq4"]
+    assert [pulse["overlap"] for pulse in rq4["pulses"]] == [False, False]
+    assert rq4["mean_isolated_incremental_uc"] == pytest.approx(0.0009)
+
+
+def test_subsample_gate_uses_decimal_csv_and_manifest_edges(tmp_path, reva_run):
+    # The two candidate rise times round to the same binary64. Only one
+    # overlaps the sample ending at the exact CSV time + 0.01.
+    stamps = ["0.040000000000000001", "0.050000000000000001", "0.060000000000000001"]
+    rows = zip(stamps, [10, 100, 10], ["11000001", "11001001", "11000001"], strict=True)
+    write_reva_samples(tmp_path, rows)
+    reva_run["sample_period_s"] = 0.00001
+    reva_run["observations"]["rq4"]["haptic_gate"] = {
+        "start_ms": 0,
+        "end_ms": 1,
+        "high_ms": [["edge", 0.07]],
+    }
+    path = tmp_path / "run.json"
+    for edge, overlaps in [("0.060000000000000001", False), ("0.0600000000000000009", True)]:
+        path.write_text(json.dumps(reva_run).replace('"edge"', edge))
+        rq4 = cli.summarize(path, chunk_rows=1)["rq4"]
+        assert rq4["pulses"][0]["overlap"] is overlaps
+        exported = json.loads(path.read_text())
+        exported["observations"]["rq4"]["haptic_gate"] = rq4["haptic_gate"]
+        assert cli.summarize(save(path, exported))["rq4"]["pulses"][0]["overlap"] is overlaps
+
+
+def test_gate_must_cover_each_haptic_start_but_may_fall_before_d3(tmp_path, reva_run):
+    # First haptic marker straddles a gate fall. Only the second GO lacks evidence.
+    levels = [
+        "11000001",
+        "11000001",
+        "11010001",
+        "11010001",
+        "11000001",
+        "11001001",
+        "11000001",
+        "11010001",
+        "11000001",
+    ]
+    write_reva_samples(tmp_path, [(i, 10 + i, value) for i, value in enumerate(levels)])
+    path = tmp_path / "run.json"
+    original = cli.summarize(save(path, reva_run))
+    gate = {"start_ms": 0, "end_ms": 9, "high_ms": [[1, 3], [6, 8]]}
+    reva_run["observations"]["rq4"]["haptic_gate"] = gate
+    valid = cli.summarize(save(path, reva_run), chunk_rows=1)
+    assert valid["rq4"]["haptic_gate_observed"]
+    assert valid["rq4"]["mean_isolated_incremental_uc"] is not None
+    for high in ([[1, 3]], []):
+        gate["high_ms"] = high
+        rejected = cli.summarize(save(path, reva_run), chunk_rows=1)
+        assert any("HAPTIC_EN did not corroborate" in w for w in rejected["warnings"])
+        assert rejected["rq4"] == original["rq4"]
+        assert rejected["states"] == original["states"]
+        assert rejected["events"] == original["events"]
+        assert rejected["event_counts"] == original["event_counts"]
+
+
+def test_missing_background_preserves_transfer_count_and_receipt(tmp_path, reva_run):
+    write_reva_samples(
+        tmp_path,
+        [
+            (0, 10, "10000001"),
+            (1, 100, "11001001"),
+            (2, 10, "10000001"),
+        ],
+    )
+    reva_run["observations"]["rq4"] = {
+        "freshness_limit_ms": 2,
+        "updates": [{"due_ms": 1, "transfer_index": 1, "received_ms": 1.5}],
+    }
+    rq4 = cli.summarize(save(tmp_path / "run.json", reva_run))["rq4"]
+    assert rq4["transfer_count"] == rq4["verified_receipts"] == 1
+    assert rq4["max_delivered_age_ms"] == 0.5
+    assert rq4["pulses"][0]["incremental_charge_uc"] is None
+    assert rq4["mean_isolated_incremental_uc"] is rq4["window_incremental_charge_uc"] is None
+
+
+def test_comparing_old_reva_gate_charge_requires_a_new_summary(tmp_path, reva_run):
+    reva_run.update(rq="RQ4", condition="resting", workload="idle")
+    reva_run["observations"]["rq4"]["haptic_gate"] = {
+        "start_ms": 0,
+        "end_ms": 3,
+        "high_ms": [],
+    }
+    runs = []
+    for pair in ("a", "b"):
+        for role in ("baseline", "candidate"):
+            write_reva_samples(
+                tmp_path,
+                [(0, 10, "11000001"), (1, 100 + len(runs), "11001001"), (2, 10, "11000001")],
+            )
+            reva_run.update(pair_id=pair, role=role, variant=role, run_id=f"{pair}-{role}")
+            runs.append(cli.summarize(save(tmp_path / "run.json", reva_run)))
+    assert cli.compare_runs(runs, metric="rq4.mean_isolated_incremental_uc", seed=0)
+    del runs[0]["rq4"]["haptic_gate_evidence_version"]
+    with pytest.raises(ValueError, match="summarize the original capture"):
+        cli.compare_runs(runs, metric="rq4.mean_isolated_incremental_uc", seed=0)
+    assert cli.compare_runs(runs, metric="rq4.transfer_count", seed=0)
 
 
 @pytest.fixture

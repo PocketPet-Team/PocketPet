@@ -82,17 +82,20 @@ class RunManifest:
 def load_manifest(path: Path) -> RunManifest:
     text = path.read_text(encoding="utf-8")
     raw = json.loads(text)
-    if isinstance(raw, dict) and isinstance(raw.get("sample_period_s"), float):
-        # Keep the period as written for strict endpoint comparisons. All other
-        # manifest fields retain their ordinary JSON types in the output.
-        raw["sample_period_s"] = json.loads(text, parse_float=Decimal)["sample_period_s"]
     try:
-        return _parse(raw, path.parent)
+        return _parse(raw, path.parent, text)
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"{path.name}: {error}") from error
 
 
-def _parse(raw: dict[str, Any], base_dir: Path) -> RunManifest:
+def _lossless_json_float(token: str) -> float | str:
+    # Keep ordinary JSON numbers. Quote an exact probe timestamp only if the
+    # standard JSON encoder would otherwise export a different edge.
+    value = float(token)
+    return value if Decimal(str(value)) == Decimal(token) else token
+
+
+def _parse(raw: dict[str, Any], base_dir: Path, text: str) -> RunManifest:
     run_id = raw["run_id"]
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("run_id must be a non-empty string")
@@ -102,7 +105,19 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> RunManifest:
     if "role" in pairing and pairing["role"] not in ROLES:
         raise ValueError(f"role must be one of {ROLES}")
 
+    observations = raw.get("observations", {})
+    if not isinstance(observations, dict) or set(observations) - {"rq2", "rq3", "rq4", "responses"}:
+        raise ValueError("observations must be an object with rq2, rq3, rq4 or responses sections")
+    if any(not isinstance(section, dict) for section in observations.values()):
+        raise ValueError("each observations section must be an object")
     period = raw.get("sample_period_s")
+    rq4 = observations.get("rq4", {})
+    if isinstance(period, float) or "haptic_gate" in rq4:
+        exact = json.loads(text, parse_float=_lossless_json_float)
+        if isinstance(period, float):
+            period = Decimal(str(exact["sample_period_s"]))
+        if "haptic_gate" in rq4:
+            rq4["haptic_gate"] = exact["observations"]["rq4"]["haptic_gate"]
     if period is not None:
         if (
             type(period) not in (int, float, Decimal)
@@ -112,11 +127,6 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> RunManifest:
             raise ValueError("sample_period_s must be a positive number")
         period = Decimal(str(period))
 
-    observations = raw.get("observations", {})
-    if not isinstance(observations, dict) or set(observations) - {"rq2", "rq3", "rq4", "responses"}:
-        raise ValueError("observations must be an object with rq2, rq3, rq4 or responses sections")
-    if any(not isinstance(section, dict) for section in observations.values()):
-        raise ValueError("each observations section must be an object")
     metadata = parse_metadata(raw["metadata"])
     bench = str(raw.get("rq", "")).strip().upper() in {"RQ2", "RQ4"} or bool(
         {"rq2", "rq4"} & observations.keys()

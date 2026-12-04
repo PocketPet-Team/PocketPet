@@ -6,7 +6,8 @@ import math
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -15,7 +16,7 @@ from pocketpet_analysis.manifest import MarkerMap
 from pocketpet_analysis.ppk2 import Chunk
 
 
-def decimal_ms(stamp: float) -> Decimal:
+def decimal_ms(stamp: float | str) -> Decimal:
     """Use the recorded decimal timestamps for inclusive deadline comparisons."""
     return Decimal(str(stamp))
 
@@ -37,37 +38,54 @@ def records(section: dict, name: str) -> list[dict]:
 class HapticGateTrace:
     """An independent HAPTIC_EN observation aligned to the PPK2 sample clock."""
 
-    start_ms: float
-    end_ms: float
-    rises: np.ndarray
-    falls: np.ndarray
+    start_ms: Fraction
+    end_ms: Fraction
+    rises: list[Fraction]
+    falls: list[Fraction]
 
     @classmethod
-    def parse(cls, raw: dict) -> HapticGateTrace:
+    def parse(cls, raw: dict | None) -> HapticGateTrace:
         if not isinstance(raw, dict) or not isinstance(raw.get("high_ms"), list):
             raise ValueError("haptic_gate needs observation bounds and a high_ms interval list")
-        start = number(raw.get("start_ms"), "haptic_gate.start_ms")
-        end = number(raw.get("end_ms"), "haptic_gate.end_ms")
+
+        def edge(value: Any) -> Fraction:
+            if type(value) not in (int, float, str):
+                raise ValueError("haptic_gate timestamps must be finite numbers")
+            try:
+                stamp = Decimal(str(value))
+            except InvalidOperation as error:
+                raise ValueError("invalid decimal haptic_gate timestamp") from error
+            if not math.isfinite(stamp):
+                raise ValueError("haptic_gate timestamps must be finite numbers")
+            return Fraction(stamp)
+
+        start, end = edge(raw.get("start_ms")), edge(raw.get("end_ms"))
         if end <= start:
             raise ValueError("haptic_gate needs a positive observation duration")
         rises, falls = [], []
         for pair in raw["high_ms"]:
             if not isinstance(pair, list) or len(pair) != 2:
                 raise ValueError("each haptic_gate interval needs a rise and a fall")
-            rise, fall = (number(value, "haptic_gate edge") for value in pair)
+            rise, fall = map(edge, pair)
             if not (start <= rise < fall <= end) or (falls and rise < falls[-1]):
                 raise ValueError("haptic_gate intervals must be in bounds, ordered and disjoint")
             rises.append(rise)
             falls.append(fall)
-        return cls(start, end, np.asarray(rises), np.asarray(falls))
+        return cls(start, end, rises, falls)
 
-    def active_samples(self, times: np.ndarray, period_ms: float) -> np.ndarray:
-        if times[0] < self.start_ms or times[-1] + period_ms > self.end_ms + 1e-9:
+    def active_samples(self, times: np.ndarray, period_ms: Fraction) -> np.ndarray:
+        first = decimal_ms(times[0])
+        end = Fraction(decimal_ms(times[-1])) + period_ms
+        if first < self.start_ms or end > self.end_ms:
             raise ValueError("HAPTIC_EN observation must cover the entire PPK2 capture")
-        # Any gate-high part of a sample excludes it from quiet background.
-        return np.searchsorted(self.rises, times + period_ms) > np.searchsorted(
-            self.falls, times, side="right"
-        )
+        active = np.zeros(len(times), dtype=bool)
+        # [t, t + period) overlaps [rise, fall) iff rise - period < t < fall.
+        # Only samples near a probe edge need an exact timestamp conversion.
+        for i in range(bisect_right(self.falls, first), bisect_left(self.rises, end)):
+            lo = bisect_right(times, self.rises[i] - period_ms, key=decimal_ms)
+            hi = bisect_left(times, self.falls[i], lo=lo, key=decimal_ms)
+            active[lo:hi] = True
+        return active
 
 
 class MarkerTrace:

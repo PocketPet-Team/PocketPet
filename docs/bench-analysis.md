@@ -114,10 +114,21 @@ interval on the PPK2 millisecond clock. For example,
 Use an empty interval list only when the gate was observed low throughout.
 Include failed starts. Clip intervals already high at the first sample or
 still high at the end to the observed boundaries. Any overlap with a sample
-excludes it from quiet background. D4 pulses touching a gate-high sample
-are excluded from the isolated mean. Without the observation, uncorroborated
-pulses have `overlap: null` and the isolated mean is unavailable. Transfer
-counts, delivery and freshness can still be evaluated.
+excludes it from quiet background. The analyzer compares the decimal probe
+and CSV times as half-open intervals. Summaries keep an edge as a decimal
+string when a JSON float would lose its precision. A gate rise exactly at the end of a D4
+sample leaves that sample isolated. A D3 onset must have gate-high evidence
+in its sample, including when D3 is already high at the start of the capture.
+D3 may remain high after the gate falls. If an onset lacks evidence, the
+summary records a warning and recalculates background and pulses using the
+physical PPK2 channels alone.
+
+With an absent or inconsistent probe, otherwise isolated pulses have
+`overlap: null` and the isolated mean is unavailable. A complete D4 pulse
+still counts when its state has no quiet background. Its incremental charge
+is then null, and delivery and freshness can still be evaluated. Regenerate
+older revA summaries from their capture and manifest before comparing
+gate-derived charge.
 
 ```json
 {"observations": {"rq4": {"freshness_limit_ms": 500, "updates": [

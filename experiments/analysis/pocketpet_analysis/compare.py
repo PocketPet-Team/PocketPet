@@ -10,7 +10,7 @@ from pocketpet_analysis.capture_identity import SOURCE_CHECK_VERSION, check_new_
 from pocketpet_analysis.manifest import PAIRING_FIELDS, check_reva_capture, parse_metadata
 from pocketpet_analysis.stats import DEFAULT_RESAMPLES, MIN_FORMAL_PAIRS, paired_difference_ci
 from pocketpet_analysis.trace import decimal_ms, number
-from pocketpet_analysis.trials import FRESHNESS_EVIDENCE_VERSION
+from pocketpet_analysis.trials import FRESHNESS_EVIDENCE_VERSION, HAPTIC_GATE_EVIDENCE_VERSION
 
 # A pair must share these, because a difference in any of them is a competing explanation
 # for a charge difference. ``board_id`` is checked too when a manifest records it.
@@ -267,12 +267,17 @@ def single_value(runs: list[dict[str, Any]], name: str, context: str) -> str:
 
 
 def _metric(summary: dict[str, Any], dotted_path: str) -> float:
-    if (
-        dotted_path == "rq4.mean_isolated_incremental_uc"
-        and summary["metadata"]["board_rev"].casefold() == "compact-reva"
-        and summary["rq4"].get("haptic_gate_observed") is not True
+    if dotted_path in {"rq4.mean_isolated_incremental_uc", "rq4.window_incremental_charge_uc"} and (
+        summary["metadata"]["board_rev"].casefold() == "compact-reva"
     ):
-        raise ValueError("isolated revA transfer charge needs synchronized HAPTIC_EN evidence")
+        rq4 = summary["rq4"]
+        if rq4.get("haptic_gate_observed") is True:
+            if rq4.get("haptic_gate_evidence_version") != HAPTIC_GATE_EVIDENCE_VERSION:
+                raise ValueError(
+                    "summarize the original capture again to verify HAPTIC_EN evidence"
+                )
+        elif dotted_path == "rq4.mean_isolated_incremental_uc":
+            raise ValueError("isolated revA transfer charge needs synchronized HAPTIC_EN evidence")
     if dotted_path in {
         "rq4.freshness_failures",
         "rq4.max_delivered_age_ms",

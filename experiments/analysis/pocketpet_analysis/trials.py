@@ -15,6 +15,7 @@ from pocketpet_analysis.trace import MarkerTrace, decimal_ms, number, records
 THRESHOLD_MS = {"button": 150, "find": 2000}
 TARGET_RATE = 0.95
 FRESHNESS_EVIDENCE_VERSION = 3
+HAPTIC_GATE_EVIDENCE_VERSION = 2
 
 
 def _elapsed_ms(start: float, end: float) -> Decimal:
@@ -94,6 +95,19 @@ def reconnect(trace: MarkerTrace, section: dict) -> dict:
     }
 
 
+def haptic_starts_gated(trace: MarkerTrace) -> bool:
+    bits = {name: 1 << ch for ch, name in trace.markers.events.items()}
+    was_running = False
+    for key in trace.keys:
+        # D3 may stay high after the latch closes. Its onset (or the
+        # opening sample of a clipped onset) must have gate evidence.
+        running = bool(key & bits["haptic"])
+        if running and not was_running and not (key & bits["haptic_gate"]):
+            return False
+        was_running = running
+    return True
+
+
 def _transfer_windows(trace: MarkerTrace, summary: dict) -> list[dict]:
     if "transfer" not in trace.markers.events.values():
         raise ValueError("RQ4 needs the transfer marker")
@@ -112,8 +126,6 @@ def _transfer_windows(trace: MarkerTrace, summary: dict) -> list[dict]:
             windows.append(active)
         state = trace.markers.state_of(key)
         if background[state] is None:
-            if "haptic_gate" not in trace.markers.events.values():
-                raise ValueError(f"transfer in {state!r} has no event-free background")
             active["incremental_charge_uc"] = None
         elif active["incremental_charge_uc"] is not None:
             dt = (trace.times[i + 1] - trace.times[i]) / 1000
@@ -145,6 +157,7 @@ def transfers(trace: MarkerTrace, section: dict, summary: dict) -> dict:
     if reva:
         result["haptic_gate_observed"] = gate_observed
         if gate_observed:
+            result["haptic_gate_evidence_version"] = HAPTIC_GATE_EVIDENCE_VERSION
             result["haptic_gate"] = section["haptic_gate"]
     if "updates" not in section and "freshness_limit_ms" not in section:
         return result

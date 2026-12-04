@@ -109,6 +109,7 @@ def attribute_charge(
         sample_period_s, chunks = _capture_period(chunks)
     period_s = float(sample_period_s)
     period_ms = period_s * 1000.0
+    gate_period_ms = Fraction(str(sample_period_s)) * 1000
     previous_time: float | None = None
     first_time: float | None = None
     previous_key = 0
@@ -149,7 +150,8 @@ def attribute_charge(
         else:
             key = np.zeros(chunk.current_ua.size, dtype=np.uint8)
         if haptic_gate is not None:
-            active = haptic_gate.active_samples(chunk.time_ms, period_ms)
+            stamps = chunk.timestamp_text if chunk.timestamp_text is not None else chunk.time_ms
+            active = haptic_gate.active_samples(stamps, gate_period_ms)
             key = key.astype(np.uint16) | (active.astype(np.uint16) << 8)
         current_sum += np.bincount(key, weights=chunk.current_ua, minlength=key_count)
         sample_count += np.bincount(key, minlength=key_count)

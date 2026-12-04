@@ -8,6 +8,7 @@ import glob
 import json
 import sys
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from pocketpet_analysis.capture_identity import (
     source_evidence,
 )
 from pocketpet_analysis.compare import compare_runs
-from pocketpet_analysis.manifest import load_manifest
+from pocketpet_analysis.manifest import RunManifest, load_manifest
 from pocketpet_analysis.motion import check_replay, score_motion
 from pocketpet_analysis.output import write_new_files
 from pocketpet_analysis.power import check_load, discharge, mixed_day, positive
@@ -40,6 +41,28 @@ SUMMARY_SCHEMA = 1
 HOURS_PER_DAY = 24.0
 
 
+def _attribute_capture(
+    manifest: RunManifest, chunk_rows: int, gate: HapticGateTrace | None
+) -> tuple[dict, MarkerTrace | None]:
+    obs = manifest.observations
+    layout = manifest.markers
+    if gate is not None:
+        layout = replace(layout, events={**layout.events, 8: "haptic_gate"})
+    trace = MarkerTrace(layout, obs) if obs.keys() & {"rq3", "rq4", "responses"} else None
+    with closing(
+        read_capture(manifest.capture, chunk_rows, retain_timestamps=gate is not None)
+    ) as chunks:
+        result = attribute_charge(
+            chunks,
+            layout,
+            manifest.sample_period_s,
+            trace=trace,
+            record_clock="rq2" in obs,
+            haptic_gate=gate,
+        )
+    return result, trace
+
+
 def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict[str, Any]:
     """Build the compact summary for one run: labels, totals, and attributed charge."""
     manifest = load_manifest(manifest_path)
@@ -49,22 +72,19 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
         if p is not None
     }
     obs = manifest.observations
-    layout = manifest.markers
-    haptic_gate = None
+    gate = None
     if "haptic_gate" in obs.get("rq4", {}):
         if manifest.metadata["board_rev"].casefold() != "compact-reva":
             raise ValueError("haptic_gate describes the compact-revA latch")
-        haptic_gate = HapticGateTrace.parse(obs["rq4"]["haptic_gate"])
-        layout = replace(layout, events={**layout.events, 8: "haptic_gate"})
-    trace = MarkerTrace(layout, obs) if obs.keys() & {"rq3", "rq4", "responses"} else None
-    result = attribute_charge(
-        read_capture(manifest.capture, chunk_rows),
-        layout,
-        manifest.sample_period_s,
-        trace=trace,
-        record_clock="rq2" in obs,
-        haptic_gate=haptic_gate,
-    )
+        gate = HapticGateTrace.parse(obs["rq4"]["haptic_gate"])
+    result, trace = _attribute_capture(manifest, chunk_rows, gate)
+    if gate is not None and not trials.haptic_starts_gated(trace):
+        # Recompute background as well as pulses from the physical markers.
+        result, trace = _attribute_capture(manifest, chunk_rows, None)
+        result["warnings"].append(
+            "HAPTIC_EN did not corroborate a haptic marker onset; ignoring the external probe. "
+            "Check its wiring and synchronization before measuring isolated transfer charge."
+        )
     # Only the file name is kept so a committed summary never carries a local path.
     capture = result["capture"]
     if manifest.metadata["board_rev"].casefold() == "compact-reva":
