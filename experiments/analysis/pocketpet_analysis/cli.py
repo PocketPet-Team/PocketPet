@@ -10,7 +10,6 @@ import sys
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
-from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -21,9 +20,11 @@ from pocketpet_analysis import schedule as schedules
 from pocketpet_analysis.attribution import attribute_charge
 from pocketpet_analysis.breakeven import break_even
 from pocketpet_analysis.capture_identity import (
+    RQ4_CHARGE_WINDOW_REQUIRED,
     SOURCE_CHECK_VERSION,
     file_sha256,
     recording_version,
+    rq4_charge_duration_ms,
     source_evidence,
 )
 from pocketpet_analysis.compare import compare_runs
@@ -41,7 +42,7 @@ from pocketpet_analysis.rq2 import check_window, clock_savings, phone_window
 from pocketpet_analysis.runplan import load_definition, write_run_files
 from pocketpet_analysis.stats import DEFAULT_RESAMPLES, success_rate_ci
 from pocketpet_analysis.synthetic import write_synthetic_pairs, write_synthetic_sweep
-from pocketpet_analysis.trace import LogicProbe, MarkerTrace, number
+from pocketpet_analysis.trace import LogicProbe, MarkerTrace, number, sample_window_ms
 
 SUMMARY_SCHEMA = 1
 HOURS_PER_DAY = 24.0
@@ -74,7 +75,7 @@ def _attribute_capture(
             layout,
             manifest.sample_period_s,
             trace=trace,
-            record_clock="rq2" in obs or "panel_disp" in probes,
+            record_clock=is_power_bench(manifest.pairing.get("rq", ""), obs),
             probes=external,
             transfer_reference=transfer_reference,
         )
@@ -113,19 +114,20 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
     warnings = []
     original_probes = set(probes)
     scs_evidence = None
+    physical_transfers = []
     if reva_bench:
-        clock = result["capture"]["sample_clock"]
-        start = Fraction(clock["first_ms"])
-        end = Fraction(clock["last_ms"]) + Fraction(clock["period_s"]) * 1000
+        start, end = sample_window_ms(result["capture"])
         if probes["panel_disp"].longest_low_ms(start, end):
             raise ValueError("panel DISP went low during the compact-revA power window")
         if scs is not None:
             matches = result["capture"].pop("transfer_reference_matches", False)
-            if lcd_scs.corroborated(scs, reference, trace, start, end, matches):
-                scs_evidence = {
-                    "version": lcd_scs.EVIDENCE_VERSION,
-                    "sha256": file_sha256(scs_path),
-                }
+            physical_transfers = lcd_scs.verified_transfers(
+                scs, reference, trace, start, end, matches
+            )
+            if physical_transfers:
+                scs_evidence = lcd_scs.source_evidence(
+                    scs_path, scs, reference, result["capture"]["samples_sha256"]
+                )
             else:
                 probes.pop("lcd_scs", None)
                 warnings.append(
@@ -166,6 +168,12 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
             ),
             source_check_version=SOURCE_CHECK_VERSION,
         )
+    if rq4 and manifest.metadata["phase"] == "formal-frozen":
+        bounds = manifest.metadata.get("rq4_charge_window_ms")
+        if rq4_charge_duration_ms(capture, bounds) is None:
+            if "rq4" not in obs:
+                raise ValueError(RQ4_CHARGE_WINDOW_REQUIRED)
+            result["warnings"].append(RQ4_CHARGE_WINDOW_REQUIRED)
     if any(recording_version(path) != before for path, before in versions.items()):
         raise ValueError("capture changed while summarizing. Finish the export and try again")
     summary = {
@@ -186,8 +194,16 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
         if "rq3" in obs:
             summary["rq3"] = trials.reconnect(trace, obs["rq3"])
         if "rq4" in obs:
+            event_probes = [probes[k] for k in ("lcd_scs", "haptic_gate") if k in probes]
             summary["rq4"] = trials.transfers(
-                trace, obs["rq4"], summary, obs.get("reva", {}).get("haptic_gate")
+                trace,
+                obs["rq4"],
+                summary,
+                obs.get("reva", {}).get("haptic_gate"),
+                probe_overlaps=[
+                    any(probe.high_during(rise, fall) for probe in event_probes)
+                    for rise, fall in physical_transfers
+                ],
             )
         if "responses" in obs:
             summary["responses"] = trials.responses(trace, obs["responses"])

@@ -41,6 +41,16 @@ def clock_value(capture: dict, field: str, precise_field: str) -> Fraction:
     return Fraction(exact)
 
 
+def sample_window_ms(capture: dict) -> tuple[Fraction, Fraction]:
+    """Return the half-open interval covered by the recorded sample clock."""
+    start = clock_value(capture, "first_sample_ms", "first_ms")
+    last = clock_value(capture, "last_sample_ms", "last_ms")
+    period = clock_value(capture, "sample_period_s", "period_s") * 1000
+    if last < start or period <= 0:
+        raise ValueError("invalid PPK2 sample window")
+    return start, last + period
+
+
 def records(section: dict, name: str) -> list[dict]:
     rows = section[name]
     if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
@@ -95,6 +105,9 @@ class LogicProbe:
         if start < self.start_ms or end > self.end_ms:
             raise ValueError(f"{self.name} observation must cover the entire PPK2 capture")
 
+    def high_during(self, start: Fraction, end: Fraction) -> bool:
+        return bisect_right(self.falls, start) < bisect_left(self.rises, end)
+
     def longest_low_ms(self, start: Fraction, end: Fraction) -> Fraction:
         """Include low intervals shorter than a single PPK2 sample."""
         self.check_coverage(start, end)
@@ -117,6 +130,16 @@ class LogicProbe:
             hi = bisect_left(times, self.falls[i], lo=lo, key=decimal_ms)
             active[lo:hi] = True
         return active
+
+    def levels_at(self, times: np.ndarray) -> np.ndarray:
+        """Sample the digital level at each timestamp, including a rise and excluding a fall."""
+        first, last = decimal_ms(times[0]), decimal_ms(times[-1])
+        levels = np.zeros(len(times), dtype=bool)
+        for i in range(bisect_right(self.falls, first), bisect_right(self.rises, last)):
+            lo = bisect_left(times, self.rises[i], key=decimal_ms)
+            hi = bisect_left(times, self.falls[i], lo=lo, key=decimal_ms)
+            levels[lo:hi] = True
+        return levels
 
 
 class MarkerTrace:

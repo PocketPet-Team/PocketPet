@@ -121,8 +121,16 @@ def _parse(raw: dict[str, Any], base_dir: Path, text: str) -> RunManifest:
         raise ValueError("each observations section must be an object")
     period = raw.get("sample_period_s")
     rq4 = observations.get("rq4", {})
-    if isinstance(period, float) or "haptic_gate" in rq4 or "reva" in observations:
+    has_charge_window = "rq4_charge_window_ms" in raw["metadata"]
+    if (
+        isinstance(period, float)
+        or "haptic_gate" in rq4
+        or "reva" in observations
+        or has_charge_window
+    ):
         exact = json.loads(text, parse_float=_lossless_json_float)
+        if has_charge_window:
+            raw["metadata"]["rq4_charge_window_ms"] = exact["metadata"]["rq4_charge_window_ms"]
         if isinstance(period, float):
             period = Decimal(str(exact["sample_period_s"]))
         probes = exact.get("observations", {}).get("reva", {})

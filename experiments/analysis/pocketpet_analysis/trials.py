@@ -137,9 +137,18 @@ def _transfer_windows(trace: MarkerTrace, summary: dict) -> list[dict]:
 
 
 def transfers(
-    trace: MarkerTrace, section: dict, summary: dict, haptic_gate: dict | None = None
+    trace: MarkerTrace,
+    section: dict,
+    summary: dict,
+    haptic_gate: dict | None = None,
+    *,
+    probe_overlaps: list[bool] | None = None,
 ) -> dict:
     windows = _transfer_windows(trace, summary)
+    if probe_overlaps:
+        # A real collision can precede the first PPK2 sample that reads D4 high.
+        for pulse, observed in zip(windows, probe_overlaps, strict=True):
+            pulse["overlap"] |= observed
     reva = summary["metadata"]["board_rev"].casefold() == "compact-reva"
     gate_observed = "haptic_gate" in trace.markers.events.values()
     scs_observed = "lcd_scs" in trace.markers.events.values()

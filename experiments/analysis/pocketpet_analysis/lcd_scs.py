@@ -1,16 +1,20 @@
 """Check the compact revA SPI select and D4 on a common logic-analyzer clock."""
 
 import csv
+import hashlib
 import re
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from itertools import pairwise
 from pathlib import Path
 
-from pocketpet_analysis.capture_identity import recording_version
-from pocketpet_analysis.trace import LogicProbe, MarkerTrace
+from pocketpet_analysis.capture_identity import file_sha256, recording_version
+from pocketpet_analysis.ppk2 import SAMPLE_CLOCK_VERSION
+from pocketpet_analysis.trace import LogicProbe, MarkerTrace, sample_window_ms
 
-EVIDENCE_VERSION = 1
+EVIDENCE_VERSION = 2
 # 1 MHz SPI, 6 us setup and 2 us hold. The two-byte command and the
 # 162-byte, eight-row pixel packet have different wire times. Longer-than-
 # expected assertions cannot establish which packet was sent.
@@ -24,13 +28,55 @@ PACKETS_PER_FRAME = 168 // 8
 
 def check_cached_evidence(capture: dict) -> None:
     evidence = capture.get("lcd_scs_evidence")
+    clock = capture.get("sample_clock")
     if not (
         isinstance(evidence, dict)
         and evidence.get("version") == EVIDENCE_VERSION
-        and isinstance(evidence.get("sha256"), str)
-        and re.fullmatch("[0-9a-f]{64}", evidence["sha256"])
+        and all(
+            isinstance(evidence.get(key), str) and re.fullmatch("[0-9a-f]{64}", evidence[key])
+            for key in ("sha256", "source_edges_sha256", "samples_sha256")
+        )
+        and evidence["samples_sha256"] == capture.get("samples_sha256")
+        and isinstance(clock, dict)
+        and clock.get("version") == SAMPLE_CLOCK_VERSION
     ):
         raise ValueError("summarize the original capture again to verify LCD_SCS evidence")
+
+
+def source_evidence(path: Path, scs: LogicProbe, transfer: LogicProbe, samples_sha256: str) -> dict:
+    # The same transitions can be exported with different low padding or CSV formatting.
+    edges = hashlib.sha256()
+    for probe in (scs, transfer):
+        edges.update(f"{probe.name}\n".encode())
+        for rise, fall in zip(probe.rises, probe.falls, strict=True):
+            edges.update(f"{rise} {fall}\n".encode())
+    return {
+        "version": EVIDENCE_VERSION,
+        "sha256": file_sha256(path),
+        "source_edges_sha256": edges.hexdigest(),
+        "samples_sha256": samples_sha256,
+    }
+
+
+def check_independent_windows(runs: list[dict]) -> None:
+    """A shared analyzer acquisition can corroborate disjoint intervals on its original clock."""
+    windows = defaultdict(list)
+    for run in runs:
+        if run["metadata"]["board_rev"].casefold() != "compact-reva" or (
+            "lcd_scs" not in run["event_counts"]
+        ):
+            continue
+        capture = run["capture"]
+        check_cached_evidence(capture)
+        start, end = sample_window_ms(capture)
+        source = capture["lcd_scs_evidence"]["source_edges_sha256"]
+        windows[source].append((start, end, run["run_id"]))
+    for intervals in windows.values():
+        for (_, end, previous), (start, _, current) in pairwise(sorted(intervals)):
+            if start < end:
+                raise ValueError(
+                    f"overlapping or reused LCD_SCS analyzer window in {previous!r} and {current!r}"
+                )
 
 
 def load(
@@ -144,19 +190,27 @@ def _check_waveform(
     return True
 
 
-def corroborated(
+def verified_transfers(
     scs: LogicProbe,
     transfer: LogicProbe | None,
     trace: MarkerTrace | None,
     start: Fraction,
     end: Fraction,
     matches: bool,
-) -> bool:
+) -> list[tuple[Fraction, Fraction]]:
     if not _check_waveform(scs, start, end, trace) or not matches or transfer is None:
-        return False
-    # Equal sample masks alone could merge two analyzer pulses inside one
-    # PPK2 bin. Require the same complete D4 pulses on both instruments.
-    complete = sum(start < a < b < end for a, b in zip(transfer.rises, transfer.falls, strict=True))
-    return complete > 0 and complete == len(trace.edges["transfer", "rise"]) == len(
-        trace.edges["transfer", "fall"]
-    )
+        return []
+    # A narrow pulse can fall between digital samples. Count every analyzer
+    # pulse touching the window and require both edges on both instruments.
+    first = bisect_right(transfer.falls, start)
+    stop = bisect_left(transfer.rises, end)
+    if (
+        first < stop
+        and start < transfer.rises[first]
+        and transfer.falls[stop - 1] < end
+        and stop - first
+        == len(trace.edges["transfer", "rise"])
+        == len(trace.edges["transfer", "fall"])
+    ):
+        return list(zip(transfer.rises[first:stop], transfer.falls[first:stop], strict=True))
+    return []

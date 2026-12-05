@@ -121,6 +121,8 @@ The optional top-level `source_recording` path identifies the original, untrimme
 
 For a CSV crop, each GPIO in the manifest's marker map must be present in the parent and match sample by sample. Packed and separate digital columns are equivalent, including mixed (`X`) and undriven (`-`) levels. If a file includes both packed and individual digital columns, each repeated level must agree on every row. A current-only analysis can use an analog-only source. The capture summary records how it checked the source in `source_check` and keeps the waveform fingerprint independent of the marker layout for duplicate detection.
 
+For formal RQ4 total charge, use the complete source CSV or declare the planned integration interval in `metadata.rq4_charge_window_ms` as `[start_ms, exclusive_end_ms]`. The first sample and the end of the final sample must match those bounds. All runs in a condition must cover the same duration. For formal RQ2, regenerate older phone windows from the original completed session JSONL before summarizing. [Phone-window import](../../docs/bench-analysis.md#import-a-phone-window)
+
 ### Logic markers
 
 The firmware drives PPK2 logic inputs so the analysis can tell what the tag was doing:

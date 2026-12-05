@@ -159,7 +159,7 @@ def attribute_charge(
                 active = probe.active_samples(stamps, probe_period_ms)
                 key |= active.astype(np.uint16) << bit
             if transfer_reference is not None:
-                observed = transfer_reference.active_samples(stamps, probe_period_ms)
+                observed = transfer_reference.levels_at(stamps)
                 reference_matches &= np.array_equal(observed, (key & transfer_bit) != 0)
         current_sum += np.bincount(key, weights=chunk.current_ua, minlength=key_count)
         sample_count += np.bincount(key, minlength=key_count)

@@ -6,7 +6,12 @@ from decimal import Decimal
 from typing import Any
 
 from pocketpet_analysis import lcd_scs, rq2, rq3
-from pocketpet_analysis.capture_identity import SOURCE_CHECK_VERSION, check_new_capture
+from pocketpet_analysis.capture_identity import (
+    RQ4_CHARGE_WINDOW_REQUIRED,
+    SOURCE_CHECK_VERSION,
+    check_new_capture,
+    rq4_charge_duration_ms,
+)
 from pocketpet_analysis.manifest import (
     PAIRING_FIELDS,
     check_reva_capture,
@@ -42,6 +47,8 @@ def compare_runs(
 ) -> list[dict[str, Any]]:
     """Return one comparison per (rq, condition), built from complete matched pairs."""
     conditions = matched_pairs(summaries, metric=metric)
+    if metric in RQ4_TRANSFER_CHARGE:
+        lcd_scs.check_independent_windows(summaries)
     rq2.check_comparison_windows(
         [
             r
@@ -154,6 +161,21 @@ def _compare_condition(
                 raise ValueError(
                     f"formal {question} needs at least {MIN_FORMAL_PAIRS} matched pairs"
                 )
+    if (
+        all_formal
+        and _uses_question(rq, metric, "RQ4")
+        and metric in ("total.charge_uc", "total.charge_mah")
+    ):
+        durations_ms = {
+            rq4_charge_duration_ms(run["capture"], run["metadata"].get("rq4_charge_window_ms"))
+            for run in runs
+        }
+        if None in durations_ms:
+            raise ValueError(RQ4_CHARGE_WINDOW_REQUIRED)
+        if len(durations_ms) != 1:
+            raise ValueError(
+                "formal RQ4 total charge needs equal fixed window durations across pairs"
+            )
     if _uses_question(rq, metric, "RQ2") and any("rq2" in run for run in runs):
         if not all("rq2" in run for run in runs):
             raise ValueError("each RQ2 comparison run needs its observed controls")
@@ -328,8 +350,6 @@ def _metric(summary: dict[str, Any], dotted_path: str) -> float:
                 raise ValueError(
                     "summarize the original capture again to verify HAPTIC_EN evidence"
                 )
-        if rq4["lcd_scs_observed"]:
-            lcd_scs.check_cached_evidence(summary["capture"])
         if dotted_path == "rq4.mean_isolated_incremental_uc" and not (
             rq4["haptic_gate_observed"] and rq4["lcd_scs_observed"]
         ):

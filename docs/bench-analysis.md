@@ -50,8 +50,18 @@ time_ms,lcd_scs,transfer
 120,0,0
 ```
 
-The D4 high intervals must agree with the PPK2 sample bins across the window,
-including the count of complete pulses. The current 1 MHz firmware sends two-byte
+Use the full joint edge export for each analyzer acquisition and preserve its clock
+origin. The analyzer compares D4 at each PPK2 digital sample timestamp and counts
+all D4 pulses in the window, including ones between samples. For charge attribution,
+any SCS assertion within an integrated sample counts as activity. An SCS or
+HAPTIC_EN assertion during the physical D4 pulse also excludes it from the isolated mean.
+
+Transfer-charge comparisons check the full analyzer waveform and the PPK2 interval
+used from it. Independent PPK2 runs can share a continuous analyzer recording when
+their half-open intervals are disjoint. A renamed or reformatted copy still identifies
+the same analyzer recording. Keep independently distinguishable acquisitions on file.
+
+The current 1 MHz firmware sends two-byte
 commands and 162-byte row packets with 6 µs setup and 2 µs hold. The analyzer
 accepts complete high pulses of 24–48 µs or 1.304–2.608 ms, at least 6 µs low
 between transactions and a COM period between 1/66 s and 1/57 s. Each complete
@@ -189,6 +199,20 @@ Formal RQ4 totals also require continuous sampling and resolved marker levels,
 including manifests with only the RQ label and DISP. Both summary generation and
 comparison of saved summaries check the quality counts. Regenerate incompatible
 summaries from the original acquisition and the joint edge export.
+
+For a formal `total.charge_uc` or `total.charge_mah` comparison, freeze the
+integration duration for the condition. A complete original CSV supplies both
+bounds. For a planned crop or a native `.ppk2` source, put both boundaries on
+the PPK2 clock in `metadata.rq4_charge_window_ms`. For example, `[100, 164]`
+selects 64 ms starting at 100 ms. At a 0.1 ms period the export must include all
+640 samples through 163.9 ms. The upper bound is exclusive. Each run may have a
+different clock origin. Keep the timing reference used to locate its frozen
+interval with the full source. A native file hash identifies the recording but
+cannot confirm the exported waveform.
+
+A trial summary with `observations.rq4` can still report transfers from a crop
+whose intended total-charge bounds are unknown. It warns about the missing bounds,
+and `compare` rejects that summary for formal total charge.
 
 ```json
 {"observations": {"rq4": {"freshness_limit_ms": 500, "updates": [

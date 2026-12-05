@@ -14,7 +14,7 @@ def save(path, data):
     return path
 
 
-def joint_scs(root, raw, transfers, pulses=None, bounds=None):
+def joint_scs(root, raw, transfers, pulses=None, bounds=None, *, phase_ms=0):
     """Export simultaneous analyzer levels, independent of the PPK2 CSV parser."""
 
     def intervals(values):
@@ -23,7 +23,7 @@ def joint_scs(root, raw, transfers, pulses=None, bounds=None):
     transfers = intervals(transfers)
     if pulses is None:
         # The short PPK2 window is between two observed maintenance commands.
-        first = transfers[0][0] - 5
+        first = transfers[0][0] - 5 + phase_ms
         pulses = [(t, t + Decimal("0.028")) for t in (first, first + 16)]
     pulses = intervals(pulses)
     stamps = {t for pair in transfers + pulses for t in pair}
@@ -227,9 +227,9 @@ def test_comparing_old_reva_gate_charge_requires_a_new_summary(tmp_path, reva_ru
         "high_ms": [],
     }
     runs = []
-    joint_scs(tmp_path, reva_run, [(1, 2)])
     for pair in ("a", "b"):
         for role in ("baseline", "candidate"):
+            joint_scs(tmp_path, reva_run, [(1, 2)], phase_ms=Decimal(len(runs)) / 10)
             write_reva_samples(
                 tmp_path,
                 [(0, 10, "11000001"), (1, 100 + len(runs), "11001001"), (2, 10, "11000001")],
@@ -359,6 +359,151 @@ def test_scs_clock_and_shape_on_retained_display(tmp_path, reva_run):
             cli.summarize(save(path, reva_run))
 
 
+@pytest.mark.parametrize("chunk_rows", [1, 211])
+@pytest.mark.parametrize(
+    ("rise", "command", "overlap"),
+    [
+        ("0.996", "0.8", False),
+        ("1.004", "0.8", False),
+        ("1.004", "1.1", True),
+        ("1.004", "0.982", True),  # Physical overlap ends at the first sampled high.
+        ("1.004", "2.008", True),  # SCS touches only the last integrated D4 sample.
+    ],
+)
+def test_d4_sync_samples_points_and_charge_covers_bins(
+    tmp_path, reva_run, chunk_rows, rise, command, overlap
+):
+    rise, command = Decimal(rise), Decimal(command)
+    times = [Decimal(i) / 100 for i in range(400)]
+    write_reva_samples(
+        tmp_path,
+        [
+            (
+                t,
+                20 + 80 * (rise <= t < rise + 1),
+                "11001001" if rise <= t < rise + 1 else "11000001",
+            )
+            for t in times
+        ],
+    )
+    reva_run["sample_period_s"] = 0.00001
+    reva_run["observations"]["reva"]["haptic_gate"] = {"start_ms": 0, "end_ms": 4, "high_ms": []}
+    commands = [(t, t + Decimal("0.028")) for t in (command - 16, command, command + 16)]
+    joint_scs(tmp_path, reva_run, [(rise, rise + 1)], commands)
+    report = cli.summarize(save(tmp_path / "run.json", reva_run), chunk_rows)["rq4"]
+    assert report["lcd_scs_observed"] and report["transfer_count"] == 1
+    assert report["pulses"][0]["overlap"] is overlap
+    assert (report["mean_isolated_incremental_uc"] is None) is overlap
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        [],
+        [(1.015, 2.015)],
+        [(1.004, 2.004), (2.081, 2.082)],
+        [(1.004, 2.004), (3.999, 4.003)],
+    ],
+)
+def test_false_or_incomplete_d4_reference_preserves_count_only(tmp_path, reva_run, reference):
+    reva_run["sample_period_s"] = 0.00001
+    reva_run["observations"]["reva"]["haptic_gate"] = {"start_ms": 0, "end_ms": 4, "high_ms": []}
+    write_reva_samples(
+        tmp_path,
+        [
+            (Decimal(i) / 100, 10 + (100 < i <= 200), "11001001" if 100 < i <= 200 else "11000001")
+            for i in range(400)
+        ],
+    )
+    joint_scs(tmp_path, reva_run, reference, [(-1, -0.972), (15, 15.028)], (-2, 16))
+    report = cli.summarize(save(tmp_path / "run.json", reva_run))["rq4"]
+    assert not report["lcd_scs_observed"]
+    assert report["transfer_count"] == 1 and report["mean_isolated_incremental_uc"] is None
+    assert report["window_incremental_charge_uc"] is not None
+
+
+def test_reusing_joint_analyzer_export_across_formal_runs(tmp_path, reva_run):
+    reva_run.update(rq="RQ4", source_recording="panel.csv", condition="retained", workload="mixed")
+    reva_run["metadata"].update(phase="formal-frozen", board_id="test-board")
+    reva_run["observations"]["reva"]["haptic_gate"] = {"start_ms": 0, "end_ms": 7, "high_ms": []}
+    path = tmp_path / "run.json"
+    runs = []
+    for i in range(20):
+        role = "candidate" if i % 2 else "baseline"
+        reva_run.update(pair_id=str(i // 2), role=role, variant=role, run_id=f"run-{i}")
+        write_reva_samples(
+            tmp_path,
+            [
+                (t, 10 + i + 50 * (t in (2, 4)), "11001001" if t in (2, 4) else "11000001")
+                for t in range(7)
+            ],
+        )
+        command = Decimal(i) / 1000 + (2 if role == "candidate" else 1)
+        pulses = [(t, t + Decimal("0.028")) for t in (command, command + 16)]
+        joint_scs(tmp_path, reva_run, [(2, 3), (4, 5)], pulses, (-1, 20))
+        runs.append(cli.summarize(save(path, reva_run)))
+        if i == 0:
+            (tmp_path / "baseline-logic.csv").write_text((tmp_path / "logic.csv").read_text())
+    # A different PPK2 recording has the same D4. The wrong source clears a real collision.
+    reva_run["observations"]["reva"]["lcd_scs"] = {"edge_csv": "baseline-logic.csv"}
+    source = tmp_path / "baseline-logic.csv"
+    source.write_bytes(source.read_bytes().replace(b"-1,0,0", b"-2,0,0").replace(b"\n", b"\r\n"))
+    foreign = cli.summarize(save(path, reva_run))
+    assert runs[-1]["rq4"]["pulses"][0]["overlap"] and not foreign["rq4"]["pulses"][0]["overlap"]
+    assert foreign["capture"]["source_sha256"] != runs[0]["capture"]["source_sha256"]
+    assert (
+        foreign["capture"]["lcd_scs_evidence"]["sha256"]
+        != runs[0]["capture"]["lcd_scs_evidence"]["sha256"]
+    )
+    for metric in ("rq4.mean_isolated_incremental_uc", "rq4.window_incremental_charge_uc"):
+        assert cli.compare_runs(runs, metric=metric, seed=1)[0]["pairs"] == 10
+        with pytest.raises(ValueError, match="reused LCD_SCS analyzer window"):
+            cli.compare_runs([*runs[:-1], foreign], metric=metric, seed=1)
+        stale = runs[-1] | {
+            "capture": runs[-1]["capture"]
+            | {"lcd_scs_evidence": runs[0]["capture"]["lcd_scs_evidence"]}
+        }
+        with pytest.raises(ValueError, match="verify LCD_SCS evidence"):
+            cli.compare_runs([*runs[:-1], stale], metric=metric, seed=1)
+    assert (
+        cli.compare_runs([*runs[:-1], foreign], metric="rq4.transfer_count", seed=1)[0]["pairs"]
+        == 10
+    )
+
+
+def test_disjoint_charge_windows_on_one_analyzer_clock(tmp_path, reva_run):
+    reva_run.update(rq="RQ4", condition="retained", workload="mixed")
+    probes = reva_run["observations"]["reva"]
+    probes["panel_disp"] = {"start_ms": 0, "end_ms": 16, "high_ms": [[0, 16]]}
+    probes["haptic_gate"] = {"start_ms": 0, "end_ms": 16, "high_ms": []}
+    joint_scs(
+        tmp_path,
+        reva_run,
+        [(i, i + 1) for i in (1, 5, 9, 13)],
+        [(0, 0.028), (16, 16.028)],
+        (-1, 17),
+    )
+
+    def window(i, start):
+        role = "candidate" if i % 2 else "baseline"
+        reva_run.update(pair_id=str(i // 2), role=role, variant=role, run_id=f"run-{i}")
+        write_reva_samples(
+            tmp_path,
+            [
+                (t, 10 + i + 50 * (t % 4 == 1), "11001001" if t % 4 == 1 else "11000001")
+                for t in range(start, start + 4)
+            ],
+        )
+        return cli.summarize(save(tmp_path / "run.json", reva_run))
+
+    runs = [window(i, 4 * i) for i in range(4)]
+    partial = window(1, 3)
+    for metric in ("rq4.mean_isolated_incremental_uc", "rq4.window_incremental_charge_uc"):
+        assert cli.compare_runs(runs, metric=metric, seed=1)[0]["pairs"] == 2
+        with pytest.raises(ValueError, match="overlapping or reused"):
+            cli.compare_runs([runs[0], partial, *runs[2:]], metric=metric, seed=1)
+
+
 def test_rq4_formal_total_validates_quality_without_trial_observations(tmp_path, reva_run):
     reva_run["metadata"]["phase"] = "formal-frozen"
     reva_run.update(rq="RQ4", source_recording="panel.csv", condition="retained", workload="mixed")
@@ -388,6 +533,90 @@ def test_rq4_formal_total_validates_quality_without_trial_observations(tmp_path,
             capture[field] = old
             with pytest.raises(ValueError, match=field):
                 cli.compare_runs(runs[:-1] + [runs[-1] | {"capture": capture}], seed=1)
+
+
+def test_formal_rq4_total_includes_last_sample_and_accepts_a_planned_crop(tmp_path, reva_run):
+    reva_run.update(
+        rq="RQ4",
+        source_recording="source.csv",
+        condition="retained",
+        workload="fixed",
+        sample_period_s=0.0001,
+    )
+    del reva_run["observations"]["rq4"]
+    del reva_run["observations"]["reva"]["lcd_scs"]
+    reva_run["observations"]["reva"]["panel_disp"] = {
+        "start_ms": 0,
+        "end_ms": 100,
+        "high_ms": [[0, 100]],
+    }
+    meta = reva_run["metadata"]
+    meta["phase"] = "formal-frozen"
+    path, csv, source = tmp_path / "run.json", tmp_path / "panel.csv", tmp_path / "source.csv"
+    complete, cropped = [], []
+    for i in range(20):
+        role = "candidate" if i % 2 else "baseline"
+        reva_run.update(pair_id=str(i // 2), role=role, variant=role, run_id=f"run-{i}")
+        # Independent recordings with the same pair total, a 100 us final peak,
+        # and different acquisition origins on the PPK2 clock.
+        origin = i
+        rows = [
+            (
+                origin + Decimal(t) / 10,
+                10 + i // 2 + (i % 2) * ((t == 0) - (t == 1)) + 5000 * (t == 639),
+                "11000001",
+            )
+            for t in range(640)
+        ]
+        write_reva_samples(tmp_path, rows)
+        source.write_bytes(csv.read_bytes())
+        meta.pop("rq4_charge_window_ms", None)
+        complete.append(cli.summarize(save(path, reva_run)))
+        meta["rq4_charge_window_ms"] = [str(origin + Decimal("0.1")), origin + 64]
+        write_reva_samples(tmp_path, rows[1:])
+        cropped.append(cli.summarize(save(path, reva_run)))
+    for metric in ("total.charge_uc", "total.charge_mah"):
+        result = cli.compare_runs(complete, seed=1, metric=metric)[0]
+        assert result["pairs"] == 10 and result["mean_difference"] == pytest.approx(0)
+        assert cli.compare_runs(cropped, seed=1, metric=metric)[0]["pairs"] == 10
+
+    # Re-export without the final peak. Checking just the retained CSV rows still succeeds.
+    write_reva_samples(tmp_path, rows[:-1])
+    meta["rq4_charge_window_ms"] = [origin, origin + 64]
+    with pytest.raises(ValueError, match="frozen rq4_charge_window_ms"):
+        cli.summarize(save(path, reva_run))
+    del meta["rq4_charge_window_ms"]
+    with pytest.raises(ValueError, match="complete source CSV"):
+        cli.summarize(save(path, reva_run))
+    meta["phase"] = "pilot"
+    old = cli.summarize(save(path, reva_run))
+    old["metadata"]["phase"] = "formal-frozen"
+    assert old["capture"]["source_check"] == "verified-csv-window"
+    assert old["capture"]["samples"] == 639
+    with pytest.raises(ValueError, match="complete source CSV"):
+        cli.compare_runs([*complete[:-1], old], seed=1)
+    # Even an independently recorded whole CSV of a different duration cannot fill the pair.
+    reva_run["source_recording"] = reva_run["capture"]
+    meta["phase"] = "formal-frozen"
+    short = cli.summarize(save(path, reva_run))
+    with pytest.raises(ValueError, match="equal fixed window durations"):
+        cli.compare_runs([*complete[:-1], short], seed=1)
+
+    # An opaque native hash identifies the acquisition. Only the planned bounds specify the crop.
+    write_reva_samples(tmp_path, rows)
+    reva_run["source_recording"] = "native.ppk2"
+    (tmp_path / "native.ppk2").write_bytes(b"synthetic native source for a hashing test")
+    with pytest.raises(ValueError, match="complete source CSV"):
+        cli.summarize(save(path, reva_run))
+    reva_run["observations"]["rq4"] = {}
+    native = cli.summarize(save(path, reva_run))
+    assert native["rq4"]["transfer_count"] == 0
+    assert any("rq4_charge_window_ms" in message for message in native["warnings"])
+    with pytest.raises(ValueError, match="complete source CSV"):
+        cli.compare_runs([*complete[:-1], native], seed=1)
+    meta["rq4_charge_window_ms"] = [origin, origin + 64]
+    native = cli.summarize(save(path, reva_run))
+    assert cli.compare_runs([*complete[:-1], native], seed=1)[0]["pairs"] == 10
 
 
 def test_scs_must_account_for_all_packets_in_a_d6_frame(tmp_path, reva_run):
@@ -431,11 +660,11 @@ def test_rq4_background_grid_and_controls_across_pairs(tmp_path, reva_run, metri
     reva_run.update(rq="RQ4", condition="retained", workload="mixed")
     reva_run["metadata"]["board_id"] = "unit-1"
     reva_run["observations"]["reva"]["haptic_gate"] = {"start_ms": 0, "end_ms": 4, "high_ms": []}
-    joint_scs(tmp_path, reva_run, [(2, 3)])
     path = tmp_path / "run.json"
     runs = []
     for pair in ("first", "second"):
         for role in ("baseline", "candidate"):
+            joint_scs(tmp_path, reva_run, [(2, 3)], phase_ms=Decimal(len(runs)) / 10)
             reva_run.update(pair_id=pair, role=role, variant=role, run_id=f"{pair}-{role}")
             write_reva_samples(
                 tmp_path,
@@ -483,7 +712,7 @@ def test_reva_window_charge_requires_matched_background_probes(tmp_path, reva_ru
             )
             probes = reva_run["observations"]["reva"]
             probes["haptic_gate"] = {"start_ms": 0, "end_ms": 4, "high_ms": [[1, 2]]}
-            joint_scs(tmp_path, reva_run, [(2, 3)])
+            joint_scs(tmp_path, reva_run, [(2, 3)], phase_ms=Decimal(offset) / 10)
             if role == "candidate":
                 del probes[unmatched_probe]
             reva_run.update(pair_id=pair, role=role, variant=role, run_id=f"{pair}-{role}")
