@@ -7,6 +7,7 @@ from fpc_fixture import joint_scs
 
 from pocketpet_analysis import cli, lcd_scs, rq3
 from pocketpet_analysis.compare import matched_pairs
+from pocketpet_analysis.fpc_source import evidence_digest
 from pocketpet_analysis.stats import paired_difference_ci
 
 
@@ -662,6 +663,10 @@ def test_cached_scope_ranges_and_originals_agree(tmp_path, independent_scopes):
     corrupted = json.loads(json.dumps(independent_scopes))
     cached = corrupted[0]["capture"]["lcd_scs_evidence"]
     cached["window_edges_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="qualified FPC"):
+        cli.compare_runs(corrupted, metric=SCOPE_METRICS[1], seed=1)
+    # Even a consistently re-serialized cache must agree with the actual file.
+    corrupted[0]["capture"]["panel_feedback"]["scope_evidence_sha256"] = evidence_digest(cached)
     with pytest.raises(ValueError, match="disagrees with its original"):
         cli.compare_runs(corrupted, metric=SCOPE_METRICS[1], seed=1, lcd_scs_sources=paths[:1])
     cached["source_bounds_ms"] = ["0", "63"]

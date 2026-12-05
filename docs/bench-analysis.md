@@ -28,10 +28,16 @@ time_ms,fpc_scs,fpc_sclk,fpc_si,fpc_disp,transfer
 ```
 
 Include initial levels, the simultaneous 0/1 levels at every change, and a final
-exclusive coverage timestamp. Use increasing decimal milliseconds. Align the
-export to the PPK2 clock, preserving its origin, precision and pre/post-roll.
-Keep the original analyzer acquisition, full edge export, full PPK2 recording and
-clock alignment with the run. Generating SPI levels from a firmware log, decoded
+exclusive coverage timestamp. Use increasing decimal milliseconds. From the
+analyzer UI or capture CLI, save the original acquisition and export the full
+five-channel digital trace once on its native clock. Preserve its acquisition
+origin, precision and pre/post-roll when converting the column names and time
+units. Record the offset separately in `observations.reva.lcd_scs.ppk2_offset_ms`.
+The convention is `PPK2 time = analyzer time + offset`. For example, when an
+edge at 105.125 ms on the analyzer aligns with 80.125 ms on the PPK2, enter
+`"-25"`. Zero is the default for an already shared clock. Keep the original
+analyzer file, full CSV, PPK2 source and clock alignment with the run.
+Generating SPI levels from a firmware log, decoded
 commands, expected display pattern or mainboard probes loses the glass-side
 observation.
 
@@ -58,7 +64,8 @@ records a continuously low measurement.
   "observations": {"reva": {
     "haptic_gate": {"start_ms": 100, "end_ms": 164, "high_ms": []},
     "lcd_scs": {
-      "fpc_edge_csv": "run-fpc.edges.csv", "sample_rate_hz": 20000000,
+      "fpc_edge_csv": "run-fpc.edges.csv", "ppk2_offset_ms": "-25",
+      "sample_rate_hz": 20000000,
       "carrier_id": "carrier-a", "setup_file": "probe-setup.json"
     }
   }}
@@ -93,7 +100,13 @@ rates, threshold margins, waveform loading and panel supply during physical
 setup. [SHARP LD-2023X06, AC characteristics](https://www.sharpsde.com/fileadmin/products/Displays/Specs/LS013B7DH05_25Jan24_Spec_LD-2023X06.pdf#page=26)
 
 During the measured window and its bracketing transitions, DISP must stay high.
+If a TP11 observation is also present, every instant it covers inside the
+measured window must agree with shown DISP. A partial observation can reveal
+a dropout. Coverage ending at the window start or starting at its exclusive
+end has no overlap.
 The decoded M1 must change every 1/66 to 1/57 s with sufficient sampling margin.
+A phase crossing either limit within one analyzer tick is unverified. A phase
+whose entire uncertainty interval falls outside the limits is a mismatch.
 A second complete maintenance transaction can carry the same absolute M1 after a
 retry, including at 34 or 41 µs between assertions. It counts as one polarity
 change and does not restart the phase deadline. Each complete D6 frame must contain
@@ -101,6 +114,12 @@ change and does not restart the phase deadline. Each complete D6 frame must cont
 9.010 ms can contain the first select at 9.0095 ms. This digital evidence measures
 commands at the panel inputs. Visible image content, internal VCOM and optical
 response require separate bench observations. [SHARP serial mode](https://www.sharpsde.com/fileadmin/products/Displays/Specs/LS013B7DH05_25Jan24_Spec_LD-2023X06.pdf#page=38)
+
+From the opening bracketing polarity transaction through the closing one, SI
+and SCLK must both be low whenever SCS is low. The check includes a high level
+already present at a window boundary. Read simultaneous levels at deselection.
+An idle clock burst can draw current during a D4 pulse even with valid M1
+packets on either side. [SHARP LD-2023X06 §4, common condition 5](https://www.sharpsde.com/fileadmin/products/Displays/Specs/LS013B7DH05_25Jan24_Spec_LD-2023X06.pdf#page=17)
 
 The summary records `capture.panel_feedback.status`. A qualified run binds
 decoded phase extrema, DISP coverage, setup and source hashes, matched D4 edges,
@@ -110,12 +129,33 @@ packet. Inspect the reason and available PPK2 totals and transfer counts in
 either case. Formal fixed-feedback comparisons require qualification on every
 run, including RQ4 totals with no transfer observations.
 
-Keep independent PPK2 acquisitions for matched runs. They may use disjoint
-windows of one continuous analyzer recording. For overlapping analyzer windows,
-the observed waveforms must be distinguishable on shared coverage. When cached
-ranges are insufficient, pass the original hash-matched edge exports to either
-`compare` or `clock-savings`. An extra command outside the shared coverage
-cannot distinguish the measurements.
+Keep independent PPK2 acquisitions for matched runs. For several windows on
+one continuous analyzer recording, point every manifest to the same original
+full edge CSV. Give each run its measured PPK2 offset. Record distinctive D4
+sync pulses and retain the independent time reference that identifies the
+correct pulse in a repeated schedule. The report checks half-open window
+bounds on the analyzer clock, so disjoint physical windows can share that file.
+
+In `capture.lcd_scs_evidence`, `sha256` identifies the original file bytes and
+`source_edges_sha256` fingerprints the full five-channel waveform independently
+of its time origin. The same record stores the native bounds and selected
+window, the applied offset, and the measured interval's fingerprint. Each
+waveform fingerprint includes the exact
+durations of successive observed level combinations. For each pair of D4
+falls surrounding any measured samples, it also stores the native interval and
+its fingerprint. Two views of the same physical instant necessarily contain
+the same complete interval between D4 falls. The comparison tests each such
+possible alignment for overlap and for a difference on mutually observed
+coverage. Renaming the CSV, shifting all its timestamps or trimming its ends
+cannot establish a new independent acquisition.
+
+When cached intervals cannot decide an overlap, pass the hash-matched original
+edge exports to `compare` or `clock-savings`. Both commands can then check
+the common interval directly on each instrument clock. Independent recordings
+with identical digital signals throughout that interval are indistinguishable
+from duplicate views. A missing original or a difference only beyond the
+shorter export cannot resolve that ambiguity. Retain those measurements as
+diagnostic and collect distinguishable trials for the formal comparison.
 
 ```sh
 uv run pocketpet-analysis compare "summaries/*.json" --metric rq4.window_incremental_charge_uc \
@@ -337,11 +377,14 @@ For pulse analysis alone use `"rq4": {}`. Each high pulse reports start, end, ch
 A full snapshot covers every update due at submission. Updates with different first receipt times need distinct transfer starts. The earlier snapshot must have been submitted before the next update became due. This rule also applies when the operator omits a pulse index. Only the final outstanding updates can have a null receipt. An indexed submission needs a connected marker even if delivery failed. Regenerate older RQ4 summaries with `summarize` before comparing freshness or hold metrics. For formal comparisons, record the original `source_recording` for each run and collect at least ten independent matched pairs per condition.
 
 Pilot transfer counts can use older summaries with the required marker evidence.
-Version 4 of `lcd_scs_evidence` binds the FPC waveform and acquisition rate to the
-PPK2 window. Versions 2 and 3 recorded select and D4 only. To compute a formal
-compact-revA result or an SCS-dependent transfer charge, summarize the original
-FPC, PPK2 and setup records. When the original acquisition lacks the required
-channels or coverage, collect a new matched run.
+Version 5 of `lcd_scs_evidence` records the physical analyzer intervals and
+their mapping. Version 4 used aligned timestamps and omitted idle SI/SCLK from
+its hashes. Versions 2 and 3 recorded select and D4 only. Formal compact-revA
+results require the new scope record and version 2 of `panel_feedback`, which
+also checks partial TP11 observations and idle levels. Regenerate old summaries
+from the original FPC, PPK2 and setup records. Passing edge files to a comparison
+of old summaries cannot recover the other original observations. Recollect
+matched runs when the required channels or coverage are missing.
 
 Use the same update schedule, freshness limit, feedback settings and animation behavior for immediate and batched runs. Use separate conditions for the display policy held fixed in each pair. Repeat the measurement for retention alone and for retention with batching. Example comparison metrics are `rq4.transfer_count`, `rq4.window_incremental_charge_uc`, `rq4.mean_isolated_incremental_uc`, `rq4.max_observed_hold_ms` and `rq4.freshness_failures`.
 

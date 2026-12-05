@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from pocketpet_analysis import __version__, lcd_scs, panel_fpc, trials
+from pocketpet_analysis import __version__, fpc_source, lcd_scs, panel_fpc, trials
 from pocketpet_analysis import schedule as schedules
 from pocketpet_analysis.attribution import attribute_charge
 from pocketpet_analysis.breakeven import break_even
@@ -114,6 +114,7 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
             "carrier_id",
             "sync_csv",
             "setup_file",
+            "ppk2_offset_ms",
         }:
             raise ValueError("unexpected FPC capture option")
         try:
@@ -124,7 +125,9 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
                 )
             fpc_path = manifest_path.parent / name
             versions[fpc_path] = recording_version(fpc_path)
-            glass = panel_fpc.read(fpc_path, raw_scs.get("sample_rate_hz"))
+            offset = fpc_source.offset_ms(raw_scs.get("ppk2_offset_ms", 0))
+            original = panel_fpc.read(fpc_path, raw_scs.get("sample_rate_hz"))
+            glass = original.aligned(offset)
         except (OSError, panel_fpc.MissingEvidence) as error:
             feedback = panel_fpc.unverified(error)
         except ValueError as error:
@@ -180,10 +183,14 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
                 "reason": "host SCS too short for a 1 MHz command and both 6 us delays",
             }
         host_disp = probes.get("panel_disp")
-        host_dropout = False
-        if host_disp and host_disp.start_ms <= start and end <= host_disp.end_ms:
-            host_dropout = bool(host_disp.longest_low_ms(start, end))
-            disp_high = not host_dropout
+        tp11 = panel_fpc.tp11_observation(host_disp, start, end)
+        host_dropout = tp11 is not None and tp11["longest_low_ms"] not in (None, "0")
+        disp_high = bool(
+            host_disp
+            and host_disp.start_ms <= start
+            and end <= host_disp.end_ms
+            and not host_dropout
+        )
         if host_dropout:
             feedback = {
                 "status": "mismatch",
@@ -191,12 +198,9 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
             }
         elif glass is not None:
             try:
-                if glass.disp.start_ms > start or glass.disp.end_ms < end:
-                    raise panel_fpc.MissingEvidence(
-                        "FPC recording does not cover the selected window"
-                    )
-                disp_high = not glass.disp.longest_low_ms(start, end)
-                witness = glass.qualify(start, end)
+                if glass.disp.start_ms <= start and end <= glass.disp.end_ms:
+                    disp_high = not glass.disp.longest_low_ms(start, end)
+                witness = glass.qualify(start, end) | {"tp11": tp11}
                 lcd_scs.check_frames(glass, trace, start, end)
                 projected = probes | {"lcd_scs": glass.scs}
                 decoded, decoded_trace = _attribute_capture(
@@ -216,9 +220,7 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
                     raise panel_fpc.MissingEvidence(
                         "FPC transfer pulses unresolved or clipped at the PPK2 boundary"
                     )
-                scope = lcd_scs.source_evidence(
-                    fpc_path, lcd_scs.JointEdges(glass.scs, glass.transfer, glass), capture
-                )
+                scope = lcd_scs.source_evidence(fpc_path, original, capture, offset)
                 try:
                     feedback = panel_fpc.bind(
                         glass,
@@ -227,7 +229,7 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
                         manifest,
                         manifest_path.parent,
                         capture,
-                        scope["sha256"],
+                        scope,
                         versions,
                     )
                 except (panel_fpc.MissingEvidence, OSError) as error:

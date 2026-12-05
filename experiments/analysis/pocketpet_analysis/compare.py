@@ -142,7 +142,7 @@ def _compare_condition(
     metric: str,
     seed: int,
     resamples: int,
-    originals: dict[str, lcd_scs.JointEdges],
+    originals: dict[str, lcd_scs.EdgeFile],
 ) -> dict[str, Any]:
     baselines, candidates, warnings = [], [], []
     for pair_id, baseline, candidate in pairs:

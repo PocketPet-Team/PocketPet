@@ -1,34 +1,51 @@
 """Decode the sampled panel inputs on a modified 3502-R1 carrier's FPC."""
 
-import csv
 import hashlib
 import json
 import re
 from bisect import bisect_left, bisect_right
 from contextlib import closing
-from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from dataclasses import dataclass, replace
+from decimal import Decimal
 from fractions import Fraction
 from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
 
+from pocketpet_analysis import fpc_source
 from pocketpet_analysis.capture_identity import file_sha256, recording_version, source_evidence
+from pocketpet_analysis.fpc_source import MissingEvidence
 from pocketpet_analysis.ppk2 import read_capture
 from pocketpet_analysis.trace import LogicProbe, clock_value, sample_window_ms
 
-HEADER = ["time_ms", "fpc_scs", "fpc_sclk", "fpc_si", "fpc_disp", "transfer"]
 MIN_PHASE = Fraction(1000, 66)
 MAX_PHASE = Fraction(1000, 57)
 MIN_COMMAND_MS = Fraction(28, 1000)
-VERSION = 1
-SCOPE_VERSION = 4
+VERSION = 2
+SCOPE_VERSION = 5
 PINS = {"fpc_sclk": 1, "fpc_si": 2, "fpc_scs": 3, "fpc_disp": 5}
 
 
-class MissingEvidence(ValueError):
-    """The observation cannot decide whether the feedback was delivered."""
+def tp11_observation(probe: LogicProbe | None, start: Fraction, end: Fraction) -> dict | None:
+    """Retain known TP11 levels within the charge window, including partial observations."""
+    if probe is None:
+        return None
+    lo, hi = max(start, probe.start_ms), min(end, probe.end_ms)
+    return {
+        "coverage_ms": [str(probe.start_ms), str(probe.end_ms)],
+        "longest_low_ms": str(probe.longest_low_ms(lo, hi)) if lo < hi else None,
+    }
+
+
+def check_tp11(observation: dict | None, window: tuple[Fraction, Fraction]) -> None:
+    if observation is None:
+        return
+    start, end = map(Fraction, observation["coverage_ms"])
+    overlap = max(start, window[0]) < min(end, window[1])
+    low = observation["longest_low_ms"]
+    if start >= end or (overlap and Fraction(low) != 0) or (not overlap and low is not None):
+        raise ValueError("TP11 contradicts the shown FPC window")
 
 
 def check_setup(setup: dict, board_id: str, carrier_id: str, rate: int) -> None:
@@ -94,7 +111,6 @@ class Packet:
     m1_at: Fraction
     mode: int
     first_row: int
-    digest: str
     error: str
 
 
@@ -105,7 +121,6 @@ class Transfer:
         self.start = start
         self.clipped = clipped
         self.data = bytearray()
-        self.wire = hashlib.sha256()
         self.bits = 0
         self.first_clock = self.last_clock = self.m1_at = start
         self.min_half = Decimal("Infinity")
@@ -114,15 +129,12 @@ class Transfer:
         self.last_si = None
         self.last_rise = None
 
-    def data_change(self, stamp: Decimal, level: int, tick: Decimal):
+    def data_change(self, stamp: Decimal, tick: Decimal):
         if self.last_rise is not None and stamp - self.last_rise - tick < Decimal(".00035"):
             self.error = "FPC SI violates hold around rising SCLK"
-        if stamp > self.start:
-            self.wire.update(f"I{level} {stamp.normalize()}\n".encode())
         self.last_si = stamp
 
     def clock(self, stamp: Decimal, rising: bool, si: int, tick: Decimal):
-        self.wire.update(f"C{int(rising)} {stamp.normalize()}\n".encode())
         if self.bits:
             half = stamp - self.last_clock
             self.min_half = min(self.min_half, half)
@@ -176,14 +188,12 @@ class Transfer:
                 or any(self.data[1 + 20 * i] != row + i or self.data[20 + 20 * i] for i in range(8))
             ):
                 error = "invalid eight-row write, row address or trailer"
-        self.wire.update(self.data)
         return Packet(
             Fraction(self.start),
             Fraction(end),
             Fraction(self.m1_at),
             mode,
             row,
-            self.wire.hexdigest(),
             error,
         )
 
@@ -193,11 +203,46 @@ class Recording:
     scs: LogicProbe
     transfer: LogicProbe
     disp: LogicProbe
+    idle_high: LogicProbe
     packets: list[Packet]
     sample_rate_hz: int
 
+    def aligned(self, offset: Fraction) -> "Recording":
+        if not offset:
+            return self
+
+        def moved(probe):
+            return LogicProbe(
+                probe.name,
+                probe.start_ms + offset,
+                probe.end_ms + offset,
+                [t + offset for t in probe.rises],
+                [t + offset for t in probe.falls],
+            )
+
+        return Recording(
+            moved(self.scs),
+            moved(self.transfer),
+            moved(self.disp),
+            moved(self.idle_high),
+            [
+                replace(p, rise=p.rise + offset, fall=p.fall + offset, m1_at=p.m1_at + offset)
+                for p in self.packets
+            ],
+            self.sample_rate_hz,
+        )
+
+    def check_idle(self, start: Fraction, end: Fraction) -> None:
+        if self.idle_high.high_during(start, end):
+            raise ValueError("FPC SI or SCLK high while SCS is low in the shown phase")
+
     def qualify(self, start: Fraction, end: Fraction) -> dict:
-        self.disp.check_coverage(start, end)
+        self.check_idle(start, end)
+        if start < self.disp.start_ms or end > self.disp.end_ms:
+            a, b = max(start, self.disp.start_ms), min(end, self.disp.end_ms)
+            if a < b and self.disp.longest_low_ms(a, b):
+                raise ValueError("FPC DISP went low in the selected window")
+            raise MissingEvidence("FPC recording does not cover the selected window")
         idx = bisect_right(self.disp.rises, start) - 1
         if idx < 0 or self.disp.falls[idx] < end:
             raise ValueError("FPC DISP went low in the selected window")
@@ -228,17 +273,18 @@ class Recording:
                 changes.append(i)
         before = [i for i in changes if window[i].m1_at <= start]
         after = [i for i in changes if window[i].m1_at >= end]
+        tick = Fraction(1000, self.sample_rate_hz)
         if not before or not after:
             # A fully observed phase longer than the deadline already disproves the feedback.
             inside = [window[i].m1_at for i in changes if start < window[i].m1_at < end]
-            if any(b - a > MAX_PHASE for a, b in pairwise([start, *inside, end])):
+            if any(b - a - tick > MAX_PHASE for a, b in pairwise([start, *inside, end])):
                 raise ValueError("FPC M1 did not alternate throughout the selected window")
             raise MissingEvidence("record alternating FPC M1 before and after the selected window")
         lo, hi = before[-1], after[0]
         selected = window[lo - 1 : hi + 1]
+        self.check_idle(window[lo].rise, window[hi].fall)
         if selected[0].rise < shown[0] or selected[-1].fall > shown[1]:
             raise MissingEvidence("FPC DISP does not cover the bracketing commands")
-        tick = Fraction(1000, self.sample_rate_hz)
         retries = 0
         repeated = False
         for previous, packet in pairwise(selected):
@@ -260,72 +306,55 @@ class Recording:
                 repeated = False
         times = [window[i].m1_at for i in changes if lo <= i <= hi]
         phases = [b - a for a, b in pairwise(times)]
-        if min(phases) < MIN_PHASE or max(phases) > MAX_PHASE:
+        shortest, longest = min(phases), max(phases)
+        if shortest + tick < MIN_PHASE or longest - tick > MAX_PHASE:
             raise ValueError("decoded FPC M1 phase outside 57–66 changes per second")
-        if min(phases) - tick < MIN_PHASE or max(phases) + tick > MAX_PHASE:
+        if shortest - tick < MIN_PHASE or longest + tick > MAX_PHASE:
             raise MissingEvidence("phase at the FPC acquisition's resolution limit")
         return {
             "disp_high_ms": list(map(str, shown)),
             "first_change_ms": str(times[0]),
             "last_change_ms": str(times[-1]),
             "phase_count": len(phases),
-            "min_phase_ms": str(min(phases)),
-            "max_phase_ms": str(max(phases)),
+            "min_phase_ms": str(shortest),
+            "max_phase_ms": str(longest),
             "same_m1_retries": retries,
             "decoded_packets": len(selected),
         }
 
 
 def read(path: Path, sample_rate_hz: int) -> Recording:
-    if type(sample_rate_hz) is not int or sample_rate_hz < 20_000_000:
-        raise MissingEvidence("FPC acquisition needs at least 20 MS/s on simultaneous channels")
-    tick = Decimal(1000) / sample_rate_hz
     first = last = None
-    previous = (0, 0, 0, 0, 0)
-    opened, highs = {}, {0: [], 3: [], 4: []}
+    previous = (0, 0, 0, 0, 0, 0)
+    opened, highs = {}, {0: [], 3: [], 4: [], 5: []}
     packets = []
     active = None
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        rows = csv.reader(f)
-        if next(rows, None) != HEADER:
-            raise MissingEvidence(
-                "need simultaneous raw FPC SCS/SCLK/SI/DISP and transfer channels"
-            )
-        for row in rows:
-            if len(row) != 6 or any(v not in ("0", "1") for v in row[1:]):
-                raise MissingEvidence("unresolved level in FPC edge CSV")
-            try:
-                stamp = Decimal(row[0])
-            except InvalidOperation as exc:
-                raise ValueError("invalid FPC timestamp") from exc
-            if not stamp.is_finite() or (last is not None and stamp <= last):
-                raise ValueError("FPC timestamps must be finite and strictly increasing")
-            levels = tuple(map(int, row[1:]))
-            if last is not None and levels != previous and stamp - last < tick:
-                raise MissingEvidence("FPC edges closer than the declared analyzer sample period")
-            scs, clk, si, _, _ = levels
-            initial = first is None
-            if initial:
-                first = stamp
-            for ch in highs:
-                if levels[ch] and not previous[ch]:
-                    opened[ch] = stamp
-                elif previous[ch] and not levels[ch]:
-                    highs[ch].append((opened.pop(ch), stamp))
-            if scs and not previous[0]:
-                active = Transfer(stamp, initial)
-                if clk or previous[1]:
-                    active.error = "SCLK not idle at SCS assertion"
-            if active is not None and si != previous[2]:
-                active.data_change(stamp, si, tick)
-            if active is not None and clk != previous[1]:
-                active.clock(stamp, bool(clk), si, tick)
-            if active is not None and not scs:
-                packets.append(active.finish(stamp, tick, clk))
-                active = None
-            previous, last = levels, stamp
-    if first is None or first == last:
-        raise MissingEvidence("FPC CSV needs initial levels and a final exclusive timestamp")
+    for stamp, raw in fpc_source.rows(path, sample_rate_hz):
+        scs, clk, si, _, _ = raw
+        # The instrument reports simultaneous levels. A clock or data line
+        # that goes low on the same sample as deselection has no idle-high span.
+        levels = (*raw, int(not scs and (clk or si)))
+        initial = first is None
+        if initial:
+            first = stamp
+            tick = Decimal(1000) / sample_rate_hz
+        for ch in highs:
+            if levels[ch] and not previous[ch]:
+                opened[ch] = stamp
+            elif previous[ch] and not levels[ch]:
+                highs[ch].append((opened.pop(ch), stamp))
+        if scs and not previous[0]:
+            active = Transfer(stamp, initial)
+            if clk or previous[1]:
+                active.error = "SCLK not idle at SCS assertion"
+        if active is not None and si != previous[2]:
+            active.data_change(stamp, tick)
+        if active is not None and clk != previous[1]:
+            active.clock(stamp, bool(clk), si, tick)
+        if active is not None and not scs:
+            packets.append(active.finish(stamp, tick, clk))
+            active = None
+        previous, last = levels, stamp
     if active is not None:
         packets.append(active.finish(last, tick, previous[1], clipped=True))
     for ch, rise in opened.items():
@@ -342,7 +371,12 @@ def read(path: Path, sample_rate_hz: int) -> Recording:
         )
 
     return Recording(
-        probe(0, "lcd_scs"), probe(4, "transfer"), probe(3, "panel_disp"), packets, sample_rate_hz
+        probe(0, "lcd_scs"),
+        probe(4, "transfer"),
+        probe(3, "panel_disp"),
+        probe(5, "idle_high"),
+        packets,
+        sample_rate_hz,
     )
 
 
@@ -433,7 +467,7 @@ def bind(
     manifest,
     directory: Path,
     capture: dict,
-    edge_sha256: str,
+    scope: dict,
     versions: dict,
 ) -> dict:
     reference = manifest.source_recording
@@ -469,7 +503,8 @@ def bind(
         "carrier_id": carrier,
         "board_id": board,
         "window_ms": list(map(str, sample_window_ms(capture))),
-        "edge_sha256": edge_sha256,
+        "edge_sha256": scope["sha256"],
+        "scope_evidence_sha256": fpc_source.evidence_digest(scope),
         "samples_sha256": capture["samples_sha256"],
         "markers_sha256": capture["markers_sha256"],
         "ppk2_source_sha256": capture.get("source_sha256"),
@@ -486,6 +521,7 @@ def check_cached(run: dict) -> None:
         if proof.get("status") != "qualified":
             raise ValueError
         window = sample_window_ms(cap)
+        check_tp11(proof["tp11"], window)
         scope = cap["lcd_scs_evidence"]
         sync = proof["sync"]
         lo, hi = map(Fraction, proof["disp_high_ms"])
@@ -502,6 +538,7 @@ def check_cached(run: dict) -> None:
         if not (
             proof["version"] == VERSION
             and scope["version"] == SCOPE_VERSION
+            and proof["scope_evidence_sha256"] == fpc_source.evidence_digest(scope)
             and scope["sample_rate_hz"] == proof["sample_rate_hz"]
             and proof["edge_sha256"] == scope["sha256"]
             and all(

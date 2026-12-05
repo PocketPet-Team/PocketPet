@@ -87,7 +87,11 @@ analyzer at the panel side of the modified 3502-R1 carrier. Record FPC pins 1
 (SCLK), 2 (SI), 3 (SCS) and 5 (DISP) together with the physical marker feeding
 D4. Capture complete D4 pulses on both instruments before and after the measured
 window. Use at least 20 MS/s on all analyzer channels. Preserve the original
-recording and the probe-placement or continuity record. J5.6 and TP11 help
+recording and the probe-placement or continuity record. Keep the five-channel
+export on its native time axis and enter the measured PPK2 offset in each
+manifest. Reuse that full raw export for separate intervals of one recording.
+The analyzer checks idle SI/SCLK and any TP11 observation that overlaps the
+window. J5.6 and TP11 help
 diagnose mainboard operation. The FPC trace supplies the command bytes, M1
 changes and DISP coverage received at the panel connector. Record HAPTIC_EN at
 U9.1 for quiet RQ2 and isolated RQ4 transfer charge, including activation before
