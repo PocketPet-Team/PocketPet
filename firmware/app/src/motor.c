@@ -13,9 +13,7 @@ BUILD_ASSERT(DT_ENUM_IDX(MOTOR, actuator_mode) == 0, "Select the ERM actuator mo
 
 #if DT_NODE_EXISTS(GATE)
 #include <zephyr/logging/log.h>
-#ifdef CONFIG_SOC_NRF52840
-#include <hal/nrf_power.h>
-#endif
+#include "motor_checkpoint.h"
 LOG_MODULE_REGISTER(pocketpet_motor, LOG_LEVEL_INF);
 /*
  * The board holds the driver's EN pin low through a latch. The firmware opens
@@ -46,20 +44,15 @@ static K_WORK_DEFINE(cut_work, report_cut);
 /* Owned by the system workqueue, which also runs motor_start() and motor_stop(). */
 static bool playing;
 static uint32_t playing_generation;
-/* A warm MCU reset can leave U5 powered. Only a confirmed stop makes a
- * subsequent latch pulse safe. Distinct cookies distinguish retained state
- * from an uninitialized word after reset. */
-#define GO_STOPPED 0x53544f50U
-#define GO_PENDING 0x474f2121U
-#define GO_INHIBITED 0x474f3f21U
-static atomic_t __noinit go_state;
+enum go_state { GO_INHIBITED, GO_STOPPED, GO_PENDING };
+static atomic_t go_state = ATOMIC_INIT(GO_INHIBITED);
 
 static void inhibit_rearm(void)
 {
     if (atomic_set(&go_state, GO_INHIBITED) != GO_INHIBITED) {
         k_work_submit(&cut_work);
     }
-    LOG_ERR("Haptic GO uncertain; power-cycle the tag before the next Find");
+    LOG_ERR("Haptic GO unverified; discharge the tag and complete local recovery");
 }
 
 enum {
@@ -129,24 +122,16 @@ int motor_init(motor_veto_handler handler, void (*inhibited)(void))
     }
     on_cut = handler;
     on_inhibited = inhibited;
-#ifdef CONFIG_SOC_NRF52840
-    /* RESETREAS is sticky across warm resets. Recovery requires a full
-     * shared-rail power cycle. Leave the reset evidence available to the rig. */
-    bool warm_reset = nrf_power_resetreas_get(NRF_POWER) != 0;
-    atomic_val_t retained = atomic_get(&go_state);
-    if (retained == GO_PENDING || retained == GO_INHIBITED || (warm_reset && retained != GO_STOPPED)) {
-        inhibit_rearm();
-    } else
-#endif
-    {
-        atomic_set(&go_state, GO_STOPPED);
-    }
     int err = gpio_pin_configure_dt(&enable, GPIO_OUTPUT_INACTIVE);
     err = err ? err : gpio_pin_configure_dt(&arm, GPIO_OUTPUT_INACTIVE);
     err = err ? err : gpio_pin_configure_dt(&warning, GPIO_INPUT);
     gpio_init_callback(&warning_irq, warning_changed, BIT(warning.pin));
     err = err ? err : gpio_add_callback(warning.port, &warning_irq);
-    return err ? err : gpio_pin_interrupt_configure_dt(&warning, GPIO_INT_EDGE_BOTH);
+    err = err ? err : gpio_pin_interrupt_configure_dt(&warning, GPIO_INT_EDGE_BOTH);
+    if (!err) {
+        atomic_set(&go_state, motor_checkpoint_ready(&warning) ? GO_STOPPED : GO_INHIBITED);
+    }
+    return err;
 }
 
 /* Release the latch's clear input, then set the latch with one arm pulse. The
@@ -179,16 +164,35 @@ static int verify_register(uint8_t reg, uint8_t mask, uint8_t expected)
     return (observed & mask) == expected ? 0 : -EIO;
 }
 
-/* EN must remain high for both transactions. An intervening warning can
- * atomically inhibit re-arm even after the read has returned. */
-static void stop_before_closing(uint32_t generation)
+/* A disabled U5 can ACK an I2C read without returning register data. Confirm
+ * its ID as well as GO=0, on the same uninterrupted enable generation. */
+static bool confirmed_stopped(uint32_t generation)
 {
-    if (motor_can_start(generation) && i2c_reg_write_byte_dt(&bus, REG_GO, 0) == 0 &&
-        verify_register(REG_GO, 1, 0) == 0 && motor_can_start(generation)) {
-        (void)atomic_cas(&go_state, GO_PENDING, GO_STOPPED);
-    } else {
+    return motor_can_start(generation) && verify_register(REG_GO, 1, 0) == 0 &&
+           verify_register(REG_STATUS, 0xe0, DEVICE_ID_DRV2605L) == 0 &&
+           motor_can_start(generation) && atomic_cas(&go_state, GO_PENDING, GO_STOPPED);
+}
+
+bool motor_playback_finished(void)
+{
+    return !playing || atomic_get(&go_state) != GO_PENDING || confirmed_stopped(playing_generation);
+}
+
+static int finish_effect(uint32_t generation)
+{
+    if (atomic_get(&go_state) == GO_PENDING &&
+        (!motor_can_start(generation) || i2c_reg_write_byte_dt(&bus, REG_GO, 0) != 0 ||
+         !confirmed_stopped(generation))) {
         inhibit_rearm();
     }
+    /* A rejected GO can have no D3 pulse. Keep the final flash write inside
+     * HAPTIC_EN so a quiet window after the gate falls excludes it as well.
+     * If the warning cut this operation, leaving the pending record is safe. */
+    if (atomic_get(&go_state) == GO_STOPPED && motor_can_start(generation) &&
+        motor_checkpoint_store(true) != 0) {
+        inhibit_rearm();
+    }
+    return close_gate();
 }
 
 /*
@@ -250,23 +254,27 @@ int motor_start(uint32_t generation)
     int err = playing ? motor_stop() : 0;
     err = err ? err : open_gate(generation);
     err = err ? err : prepare_effect(generation);
-    if (!err && !motor_can_start(generation)) {
-        err = -EAGAIN;
+    if (err || !motor_can_start(generation)) {
+        (void)close_gate();
+        return err ? err : -EAGAIN;
     }
-    if (!err) {
-        atomic_set(&go_state, GO_PENDING);
-        err = i2c_reg_write_byte_dt(&bus, REG_GO, 1);
-    }
-    /* A warning edge during the GO write has already closed the gate. */
-    if (!err && !motor_can_start(generation)) {
-        err = -EAGAIN;
-    }
+    /* Commit and read back the interlock before any GO can reach U5. The
+     * record survives an MCU brownout even if its RAM and RESETREAS do not. */
+    err = motor_checkpoint_store(false);
     if (err) {
-        if (atomic_get(&go_state) == GO_PENDING) {
-            stop_before_closing(generation);
-        }
+        inhibit_rearm();
         (void)close_gate();
         return err;
+    }
+    if (motor_can_start(generation)) {
+        atomic_set(&go_state, GO_PENDING);
+        err = i2c_reg_write_byte_dt(&bus, REG_GO, 1);
+    } else {
+        err = -EAGAIN;
+    }
+    if (err || !motor_can_start(generation)) {
+        (void)finish_effect(generation);
+        return err ? err : -EAGAIN;
     }
     playing_generation = generation;
     playing = true;
@@ -275,12 +283,9 @@ int motor_start(uint32_t generation)
 
 int motor_stop(void)
 {
-    if (playing) {
-        stop_before_closing(playing_generation);
-    }
+    if (!playing) { return close_gate(); }
     playing = false;
-    /* A low EN pin stops the actuator even if the bus write failed. */
-    return close_gate();
+    return finish_effect(playing_generation);
 }
 
 #else

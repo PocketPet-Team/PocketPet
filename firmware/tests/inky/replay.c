@@ -37,6 +37,10 @@ static const struct gpio_dt_spec warning = GPIO_DT_SPEC_GET(DT_ALIAS(pocketpet_b
 #define GATE DT_COMPAT_GET_ANY_STATUS_OKAY(pocketpet_haptic_gate)
 #define GATED (DT_NODE_EXISTS(SUPPLY) && DT_NODE_EXISTS(GATE))
 #if GATED
+#include <zephyr/settings/settings.h>
+#include "motor_checkpoint.h"
+extern void fixture_finish_rom(void);
+extern bool fixture_all_go_recorded(void);
 static const struct gpio_dt_spec supply_enable = GPIO_DT_SPEC_GET(SUPPLY, enable_gpios);
 static const struct gpio_dt_spec supply_show = GPIO_DT_SPEC_GET(SUPPLY, show_gpios);
 static const struct gpio_dt_spec gate_enable = GPIO_DT_SPEC_GET(GATE, enable_gpios);
@@ -158,7 +162,7 @@ static int lcd_transfer(const struct emul *target, const struct spi_config *conf
     const size_t length = tx->buffers[0].len;
     const uint8_t mode = bytes[0];
     zassert_true((config->operation & SPI_TRANSFER_LSB) && (config->operation & SPI_CS_ACTIVE_HIGH));
-    zassert_true(config->cs.setup_ns >= 6000 && config->cs.hold_ns >= 2000);
+    zassert_true(config->cs.cs_is_gpio && config->cs.delay == 6);
     zassert_equal(gpio_emul_output_get_dt(&supply_enable), 1, "bus traffic to an unpowered panel");
     ++lcd.transfers;
     if (expect_warning_clear) {
@@ -262,7 +266,7 @@ static int lcd_transfer(const struct emul *target, const struct spi_config *conf
             }
         }
     }
-    uint32_t wire_us = (uint64_t)length * 8U * USEC_PER_SEC / config->frequency;
+    uint32_t wire_us = 2U * config->cs.delay + (uint64_t)length * 8U * USEC_PER_SEC / config->frequency;
     if (delayed) {
         k_busy_wait(wire_us); /* Preserve the sub-tick completion time for this boundary case. */
     } else {
@@ -553,6 +557,21 @@ static void gated_find(void)
     zassert_equal(find(1), 1, "a second Find can replace a running effect");
     k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS + 100);
     zassert_false(fixture_playing());
+
+    zassert_equal(find(1), 1);
+    k_msleep(60);
+    zassert_true(fixture_playing());
+    fixture_finish_rom();
+    k_msleep(60);
+    zassert_equal(gpio_emul_output_get_dt(&gate_enable), 0);
+    zassert_equal(gpio_emul_output_get_dt(&haptic_marker), 0);
+    input(&warning, true);
+    k_msleep(30);
+    input(&warning, false);
+    k_msleep(200);
+    zassert_equal(find(1), 1, "completed ROM effect must survive a later warning");
+    k_msleep(CONFIG_POCKETPET_FIND_INDICATION_MS + 100);
+    zassert_true(fixture_all_go_recorded(), "U5 accepted GO before the pending record was durable");
 }
 
 static void cut_running_find(void)
@@ -852,6 +871,13 @@ ZTEST(inky, test_tag_inputs_and_pixels)
         return;
     }
 #if GATED
+    /* This replay starts with a commissioned tag and a known stopped U5. */
+    zassert_ok(settings_subsys_init());
+    zassert_ok(motor_checkpoint_store(true));
+    const struct gpio_dt_spec scs = SPI_CS_GPIOS_DT_SPEC_GET(DT_ALIAS(pocketpet_panel));
+    zassert_ok(gpio_pin_configure_dt(&scs, GPIO_OUTPUT_INACTIVE));
+    zassert_ok(gpio_pin_configure_dt(&button, GPIO_INPUT));
+    zassert_ok(gpio_emul_input_set_dt(&button, 1));
     fixture_reject_motor(true);
     gpio_init_callback(&supply_wiring, supply_edge,
                        BIT(supply_enable.pin) | BIT(supply_show.pin) | BIT(haptic_marker.pin));

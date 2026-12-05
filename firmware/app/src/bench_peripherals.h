@@ -23,5 +23,7 @@ uint32_t motor_warning_generation(void);
 bool motor_can_start(uint32_t generation);
 int motor_start(uint32_t generation);
 int motor_stop(void);
+/* On a gated driver, observe the ROM sequencer's own GO completion. */
+bool motor_playback_finished(void);
 
 #endif

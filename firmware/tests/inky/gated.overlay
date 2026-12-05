@@ -4,8 +4,11 @@
  * serial Memory LCD link on an emulated SPI bus in place of the recording
  * display. Build with gated.conf.
  */
-&bench_gpio { ngpios = <12>; };
+&bench_gpio { ngpios = <13>; };
 &bench_motor { zephyr,deferred-init; vib-rated-mv = <3000>; vib-overdrive-mv = <3000>; };
+/* SW1 has an external pull-up on revA. Reconfiguring the MCU input does
+ * not release a physically held switch. */
+&tap { gpios = <&bench_gpio 1 GPIO_ACTIVE_LOW>; };
 /* The board drives BAT_WARN_N push-pull, so the input has no pull-up. */
 &warning { gpios = <&bench_gpio 2 GPIO_ACTIVE_LOW>; };
 /delete-node/ &lcd;
@@ -32,6 +35,7 @@
         #address-cells = <1>;
         #size-cells = <0>;
         clock-frequency = <1000000>;
+        cs-gpios = <&bench_gpio 12 GPIO_ACTIVE_HIGH>;
         serial_lcd: display@0 {
             compatible = "pocketpet,sharp-memory-lcd";
             reg = <0>;

@@ -48,6 +48,8 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_BT_CTLR_LE_POWER_CONTROL));
 #endif
 
 #define BUTTON_LOCKOUT_MS 50
+/* U5 has no completion output. Poll only during a gated Find. */
+#define GO_POLL_MS 10
 static struct k_spinlock queue_lock;
 static struct tag_queue event_queue;
 /* Under queue_lock, all queued Finds belong to the same warning generation. */
@@ -251,6 +253,14 @@ static void submit_state(uint32_t updates, uint64_t now_ms)
     }
 }
 
+static k_timeout_t next_find_check(int64_t remaining_ms)
+{
+    if (IS_ENABLED(CONFIG_POCKETPET_HAPTIC_INTERLOCK)) {
+        remaining_ms = MIN(remaining_ms, GO_POLL_MS);
+    }
+    return K_MSEC(remaining_ms);
+}
+
 static void apply_pet_action(enum pet_action action, uint32_t find_generation)
 {
     switch (action) {
@@ -300,8 +310,7 @@ static void apply_pet_action(enum pet_action action, uint32_t find_generation)
          * not supply an onset edge to a firmware-proxy trial. */
         markers_set_event(MARKER_EVENT_HAPTIC, true);
         find_stop_at_ms = k_uptime_get() + CONFIG_POCKETPET_FIND_INDICATION_MS;
-        (void)k_work_reschedule(&find_indication_timer,
-                                K_MSEC(CONFIG_POCKETPET_FIND_INDICATION_MS));
+        (void)k_work_reschedule(&find_indication_timer, next_find_check(CONFIG_POCKETPET_FIND_INDICATION_MS));
 #ifdef CONFIG_POCKETPET_INKY
         companion_indication(INKY_FIND_ACCEPTED);
 #endif
@@ -404,8 +413,9 @@ static void find_indication_done(struct k_work *work)
 {
     ARG_UNUSED(work);
     int64_t remaining = find_stop_at_ms - k_uptime_get();
-    if (remaining > 0) {
-        k_work_reschedule(&find_indication_timer, K_MSEC(remaining));
+    if (remaining > 0 &&
+        !(IS_ENABLED(CONFIG_POCKETPET_HAPTIC_INTERLOCK) && motor_playback_finished())) {
+        k_work_reschedule(&find_indication_timer, next_find_check(remaining));
         return;
     }
     if (IS_ENABLED(CONFIG_POCKETPET_MOTOR)) {

@@ -4,7 +4,10 @@
 #include <zephyr/drivers/gpio/gpio_emul.h>
 #include <zephyr/drivers/i2c_emul.h>
 #include <zephyr/drivers/spi_emul.h>
+#include <zephyr/settings/settings.h>
 #include <zephyr/ztest.h>
+#include "bench_peripherals.h"
+#include "motor_checkpoint.h"
 #include "panel.h"
 #include "pet_service.h"
 #include "wire.h"
@@ -20,6 +23,9 @@ static const struct gpio_dt_spec show =
 static const struct gpio_dt_spec supply =
     GPIO_DT_SPEC_GET(DT_COMPAT_GET_ANY_STATUS_OKAY(pocketpet_panel_supply), enable_gpios);
 static const struct gpio_dt_spec warning = GPIO_DT_SPEC_GET(DT_ALIAS(pocketpet_battery_warning), gpios);
+static const struct gpio_dt_spec scs = SPI_CS_GPIOS_DT_SPEC_GET(DT_ALIAS(pocketpet_panel));
+static const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
+static const bool sleep_fault = IS_ENABLED(TEST_SENSOR_OFFLINE) || IS_ENABLED(TEST_SENSOR_AWAKE);
 static unsigned attempts, rows, advertisements;
 static unsigned chip_id_reads;
 static K_SEM_DEFINE(first_clear_failed, 0, 1);
@@ -30,6 +36,31 @@ static K_SEM_DEFINE(retry_failed, 0, 1);
 static K_SEM_DEFINE(fault_cleared, 0, 1);
 static K_SEM_DEFINE(queue_blocked, 0, 1);
 static K_SEM_DEFINE(release_queue, 0, 1);
+
+static void recovery_gesture(struct k_timer *timer)
+{
+    static unsigned step;
+    const unsigned durations_ms[] = {250, 3250};
+    zassert_ok(gpio_emul_input_set_dt(&button, step != 1));
+    if (step < ARRAY_SIZE(durations_ms)) {
+        k_timer_start(timer, K_MSEC(durations_ms[step]), K_NO_WAIT);
+    }
+    ++step;
+}
+static K_TIMER_DEFINE(gesture, recovery_gesture, NULL);
+
+static void check_haptic_checkpoint(void)
+{
+    zassert_false(motor_checkpoint_ready(&warning), "a missing record cannot authorize ARM");
+    const uint8_t damaged[] = {1, 0x53, 0xad};
+    zassert_ok(settings_save_one("haptic/go", damaged, sizeof(damaged)));
+    zassert_false(motor_checkpoint_ready(&warning), "a damaged record cannot authorize ARM");
+    zassert_ok(gpio_emul_input_set_dt(&button, 0));
+    k_timer_start(&gesture, K_MSEC(200), K_NO_WAIT);
+    zassert_true(motor_checkpoint_ready(&warning), "physical commissioning did not persist");
+    zassert_true(motor_checkpoint_ready(&warning), "clean cold boot needs no gesture");
+    zassert_ok(motor_checkpoint_store(false)); /* Reset during an unconfirmed GO. */
+}
 
 void __wrap_markers_set_pixel(bool writing)
 {
@@ -52,7 +83,13 @@ static int sensor_io(const struct emul *target, struct i2c_msg *msgs, int count,
 {
     if (count == 2 && msgs[0].len == 1 && msgs[0].buf[0] == 0x00) {
         ++chip_id_reads;
-        if (IS_ENABLED(TEST_SENSOR_OFFLINE) || chip_id_reads == 1) { return -EIO; }
+        if (IS_ENABLED(TEST_SENSOR_OFFLINE) || (!IS_ENABLED(TEST_SENSOR_AWAKE) && chip_id_reads == 1)) {
+            return -EIO;
+        }
+    }
+    if (IS_ENABLED(TEST_SENSOR_AWAKE) && count == 2 && msgs[0].buf[0] == 0x03) {
+        msgs[1].buf[0] = 0x14; /* STATUS says normal mode, with CMD ready. */
+        return 0;
     }
     return -ENOSYS; /* Let the register fixture handle all other transactions. */
 }
@@ -61,9 +98,11 @@ static struct i2c_emul_api sensor_mock = {.transfer = sensor_io};
 static int panel_io(const struct emul *target, const struct spi_config *config,
                     const struct spi_buf_set *tx, const struct spi_buf_set *rx)
 {
+    zassert_equal(gpio_emul_output_get_dt(&scs), 0, "transaction needs a fresh SCS edge");
     if (++attempts == 1) {
+        zassert_ok(gpio_pin_set_dt(&scs, 1)); /* Missing SPIM END callback. */
         k_sem_give(&first_clear_failed);
-        return -EIO;
+        return -ETIMEDOUT;
     }
     const uint8_t *bytes = tx->buffers[0].buf;
     if (bytes[0] & BIT(0)) {
@@ -79,6 +118,8 @@ static int panel_io(const struct emul *target, const struct spi_config *config,
             zassert_equal(gpio_emul_output_get_dt(&show), 0,
                           "pending first SHOW exposed a reversal in recovery CLEAR");
             k_sem_give(&fault_cleared);
+            zassert_ok(gpio_pin_set_dt(&scs, 1));
+            return -ETIMEDOUT;
         }
     } else {
         ++inversions;
@@ -156,6 +197,8 @@ static void check_panel_faults(const struct bt_gatt_attr *state)
     zassert_ok(k_sem_take(&fault_cleared, K_SECONDS(1)));
     k_msleep(250);
     zassert_false(panel_available_for_bench());
+    zassert_equal(gpio_emul_output_get_dt(&scs), 0, "power cut with SCS still asserted");
+    zassert_equal(gpio_emul_output_get_dt(&supply), 0);
     k_msleep(30500);
     zassert_true(panel_available_for_bench());
 }
@@ -164,6 +207,10 @@ ZTEST(boot, test_first_frame_and_warm_sensor)
 {
     zassert_ok(gpio_pin_configure_dt(&warning, GPIO_INPUT));
     zassert_ok(gpio_emul_input_set_dt(&warning, 1));
+    zassert_ok(gpio_pin_configure_dt(&scs, GPIO_OUTPUT_INACTIVE));
+    zassert_ok(gpio_pin_configure_dt(&button, GPIO_INPUT));
+    zassert_ok(gpio_emul_input_set_dt(&button, 1));
+    if (!sleep_fault) { check_haptic_checkpoint(); }
     fixture_leave_sensor_running();
     EMUL_DT_GET(DT_ALIAS(pocketpet_motion))->bus.i2c->mock_api = &sensor_mock;
     zassert_true(fixture_sensor_active());
@@ -172,6 +219,8 @@ ZTEST(boot, test_first_frame_and_warm_sensor)
     k_msleep(20);
     zassert_equal(attempts, 1, "read preflight during panel recovery backoff");
     zassert_true(advertisements > 0);
+    zassert_true(motor_needs_power_cycle());
+    zassert_equal(motor_start(motor_warning_generation()), -EAGAIN, "unsafe boot issued a new Find");
     const struct bt_gatt_attr *state = &pet_service.attrs[2];
     uint8_t value[STATE_BYTES];
     ssize_t result = state->read(NULL, state, value, sizeof(value), 0);
@@ -180,9 +229,9 @@ ZTEST(boot, test_first_frame_and_warm_sensor)
     uint8_t sleep_status[2];
     zassert_not_null(preflight);
     zassert_equal(preflight->read(NULL, preflight, sleep_status, sizeof(sleep_status), 0), 2);
-    zassert_mem_equal(sleep_status, ((uint8_t[]){1, !IS_ENABLED(TEST_SENSOR_OFFLINE)}), 2);
-    if (IS_ENABLED(TEST_SENSOR_OFFLINE)) {
-        zassert_true(fixture_sensor_active());
+    zassert_mem_equal(sleep_status, ((uint8_t[]){1, !sleep_fault}), 2);
+    if (sleep_fault) {
+        zassert_equal(fixture_sensor_active(), IS_ENABLED(TEST_SENSOR_OFFLINE));
         zassert_equal(chip_id_reads, 3);
         zassert_equal(result, BT_GATT_ERR(PET_ATT_ERR_SENSOR_SLEEP_UNVERIFIED));
     } else {
@@ -194,15 +243,14 @@ ZTEST(boot, test_first_frame_and_warm_sensor)
     k_msleep(30500);
     zassert_true(rows >= 168 && gpio_emul_output_get_dt(&show) == 1);
     result = state->read(NULL, state, value, sizeof(value), 0);
-    zassert_equal(result, IS_ENABLED(TEST_SENSOR_OFFLINE) ?
+    zassert_equal(result, sleep_fault ?
                   BT_GATT_ERR(PET_ATT_ERR_SENSOR_SLEEP_UNVERIFIED) : (ssize_t)sizeof(value));
-    const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
     const unsigned before_press = rows;
     zassert_ok(gpio_emul_input_set_dt(&button, 1));
     zassert_ok(gpio_emul_input_set_dt(&button, 0));
     k_msleep(200);
     zassert_true(rows >= before_press + 168, "button did not draw a new frame after recovery");
-    if (!IS_ENABLED(TEST_SENSOR_OFFLINE)) { check_panel_faults(state); }
+    if (!sleep_fault) { check_panel_faults(state); }
     printk("PASS: BMA400 preflight after %u reads; BLE advertises and LCD redraws\n", chip_id_reads);
 }
 ZTEST_SUITE(boot, NULL, NULL, NULL, NULL, NULL);

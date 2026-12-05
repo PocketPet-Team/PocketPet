@@ -29,6 +29,7 @@ int fixture_wait_for_sample(void) { return k_sem_take(&sample_started, K_SECONDS
 
 #define GATE DT_COMPAT_GET_ANY_STATUS_OKAY(pocketpet_haptic_gate)
 #if DT_NODE_EXISTS(GATE)
+#include <zephyr/settings/settings.h>
 /*
  * The board's latch between the gate pins and the driver's EN pin. A low
  * enable request or an active battery warning clears it. A rising arm edge
@@ -43,6 +44,8 @@ static struct gpio_callback gate_wiring;
 static bool driver_enabled, arm_was_high;
 static unsigned stale_rearms;
 unsigned fixture_stale_rearms(void) { return stale_rearms; }
+static bool all_go_recorded = true;
+bool fixture_all_go_recorded(void) { return all_go_recorded; }
 
 static void gate_changed(const struct device *port, struct gpio_callback *cb, gpio_port_pins_t pins)
 {
@@ -125,6 +128,12 @@ static int transfer(const struct emul *target, struct i2c_msg *msgs, int n, int 
                     sensor_regs[BMA400_REG_CHIP_ID] = BMA400_CHIP_ID;
                 }
                 if (regs == motor_regs && reg == 0x0c && (msgs[i].buf[j] & 1)) {
+#if DT_NODE_EXISTS(GATE)
+                    const uint8_t pending[] = {1, 0x50, 0xaf};
+                    uint8_t record[sizeof(pending) + 1];
+                    all_go_recorded &= settings_load_one("haptic/go", record, sizeof(record)) == sizeof(pending) &&
+                                       memcmp(record, pending, sizeof(pending)) == 0;
+#endif
                     ++go_commands;
                 }
                 if (regs == motor_regs && reg == 1) {
@@ -152,6 +161,7 @@ bool fixture_sensor_active(void)
 void fixture_leave_sensor_running(void) { sensor_regs[BMA400_REG_ACCEL_CONFIG_0] = BMA400_MODE_NORMAL; }
 uint8_t fixture_motor_clamp(void) { return motor_regs[0x17]; }
 bool fixture_playing(void) { return driver_enabled && (motor_regs[0x0c] & 1U) != 0; }
+void fixture_finish_rom(void) { motor_regs[0x0c] = 0; }
 
 static const struct i2c_emul_api api = {.transfer = transfer};
 /* The Bosch API is a bus client and does not supply its own Zephyr device. */

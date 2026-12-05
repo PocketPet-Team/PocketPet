@@ -8,8 +8,8 @@
 static int reset_and_check_sleep(void)
 {
     static const struct i2c_dt_spec sensor = I2C_DT_SPEC_GET(DT_ALIAS(pocketpet_motion));
-    enum { CHIP_ID = 0x00, ACC_CONFIG0 = 0x19, INT_CONFIG0 = 0x1f, CMD = 0x7e };
-    uint8_t id, mode, interrupts[2];
+    enum { CHIP_ID = 0x00, STATUS = 0x03, ACC_CONFIG0 = 0x19, INT_CONFIG0 = 0x1f, CMD = 0x7e };
+    uint8_t id, mode, status, interrupts[2];
     if (!i2c_is_ready_dt(&sensor)) { return -ENODEV; }
     int err = i2c_reg_read_byte_dt(&sensor, CHIP_ID, &id);
     if (err || id != 0x90) { return err ? err : -ENODEV; }
@@ -20,7 +20,10 @@ static int reset_and_check_sleep(void)
     if (err) { return err; }
     err = i2c_burst_read_dt(&sensor, INT_CONFIG0, interrupts, sizeof(interrupts));
     if (err) { return err; }
-    return ((mode & 3U) || interrupts[0] || interrupts[1]) ? -EIO : 0;
+    /* ACC_CONFIG0 is the request. STATUS[2:1] reports the running mode. */
+    err = i2c_reg_read_byte_dt(&sensor, STATUS, &status);
+    if (err) { return err; }
+    return ((mode & 3U) || (status & (BIT(1) | BIT(2))) || interrupts[0] || interrupts[1]) ? -EIO : 0;
 }
 
 int motion_sleep(void)

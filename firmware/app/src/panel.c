@@ -128,6 +128,8 @@ static void hold_supply_off(void)
 
 static void drop_supply(void)
 {
+    /* This also applies when the very first CLEAR times out with DISP low. */
+    k_busy_wait(DT_PROP(SUPPLY, blank_us));
     (void)gpio_pin_set_dt(&supply_enable, 0);
     hold_supply_off();
 }
@@ -157,7 +159,6 @@ static void shut_down(void)
     }
     (void)memory_lcd_stop();
     panel_guard_end();
-    k_busy_wait(DT_PROP(SUPPLY, blank_us));
     drop_supply();
     started = false;
     deferred = have_frame;

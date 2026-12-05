@@ -297,7 +297,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     haptics.discovered(supported: hapticStatus != nil)
     findWritable = find != nil
     canReadParameters = rq2 != nil
-    status = haptics == .powerCycle ? "Power-cycle the keychain to restore vibration" : "Connected"
+    status = haptics == .powerCycle ? HapticAvailability.recoveryInstructions : "Connected"
     sensorSleep = chars.first { $0.uuid == PetUUID.sensorSleep }
     panelStatus = chars.first { $0.uuid == PetUUID.panelStatus }
     displayPreflight = panelStatus == nil ? "Unsupported by firmware" : "Checking"
@@ -361,7 +361,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     if let error = error as NSError? {
       if error.domain == CBATTErrorDomain && error.code == HapticAvailability.inhibitATTCode {
         haptics = .powerCycle
-        status = "Power-cycle the keychain to restore vibration"
+        status = HapticAvailability.recoveryInstructions
       }
       note("findWriteFailed", details: ["domain": error.domain, "code": error.code])
     } else {
@@ -394,7 +394,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
         notifying: characteristic.isNotifying)
       note("hapticStatus", details: ["powerCycleRequired": haptics == .powerCycle])
       switch haptics {
-      case .powerCycle: status = "Power-cycle the keychain to restore vibration"
+      case .powerCycle: status = HapticAvailability.recoveryInstructions
       case .unavailable, .subscriptionFailed: status = "Reconnect to check vibration availability"
       case .ready: status = "Connected"
       default: break

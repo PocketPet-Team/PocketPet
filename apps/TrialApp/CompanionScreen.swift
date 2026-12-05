@@ -103,7 +103,7 @@ struct CompanionScreen: View {
               Label("Low battery · vibration paused", systemImage: "battery.25percent")
             }
             if pet.haptics == .powerCycle {
-              Text("Disconnect and reconnect the keychain battery to restore vibration.")
+              Text(HapticAvailability.recoveryInstructions)
                 .font(.subheadline)
             } else if pet.haptics == .subscribing || pet.haptics == .checking {
               Text("Checking vibration availability…").font(.subheadline)

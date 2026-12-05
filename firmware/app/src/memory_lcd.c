@@ -65,6 +65,12 @@ static int send(uint8_t mode, size_t length)
     const struct spi_buf buffer = {.buf = transfer, .len = length};
     const struct spi_buf_set set = {.buffers = &buffer, .count = 1};
     int err = spi_write_dt(&bus, &set);
+    /* The nrfx timeout path can stop EasyDMA without the completion ISR
+     * that normally releases GPIO SCS. Give CLEAR its own rising edge. */
+    if (err && spi_cs_is_gpio(&bus.config)) {
+        k_busy_wait(bus.config.cs.delay);
+        (void)gpio_pin_set_dt(&bus.config.cs.gpio, 0);
+    }
     /* Also separate back-to-back row transfers by the minimum SCS low time. */
     k_busy_wait(6);
     return err;

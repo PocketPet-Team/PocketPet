@@ -30,7 +30,8 @@ Writing `0x01` to Find starts the Find indication if the link is up. Any other l
 
 A motion-disabled revA tag publishes read-only Sensor Sleep in the PocketPet service
 at `d0f8000d-b8bf-4fa6-a92b-fad4ab69a07d`. Its two bytes are version 1 and the
-boot result. `01 01` confirms BMA400 sleep and disabled interrupts. `01 00` marks
+boot result. `01 01` confirms a sleep request, observed sleep in BMA400
+`STATUS[2:1]` and disabled interrupts. `01 00` marks
 this boot invalid for power measurements. The bench recorder reads this characteristic
 at discovery, before the integration window. A separate read-only UUID distinguishes
 the reply from unsolicited State notifications. On a failed boot, State and both
@@ -42,7 +43,10 @@ connectable. Repair the sensor connection and reboot before a new measurement.
 Switched-panel bench images expose read-only Panel Status at
 `d0f8000e-b8bf-4fa6-a92b-fad4ab69a07d`, including images without RQ2 parameters.
 The two bytes are version 1 and availability. `01 01` means the firmware completed
-a frame and commands DISP high on a healthy link. `01 00` covers startup, a battery warning, a failed pixel write and a
+a frame and commands DISP high on a healthy link. The panel has no return data
+line. Formal compact-board runs verify M1 independently at the FPC using the
+[synchronized logic capture](bench-analysis.md#compact-reva-logic-probes).
+`01 00` covers startup, a battery warning, a failed pixel write and a
 COM fault. While the panel is unavailable, State and RQ2 parameter reads return
 `0x82` after passing the sensor sleep check. State notifications and Find remain
 available for diagnostics.
@@ -84,7 +88,13 @@ The original bench profile permits unpaired State and Find. The companion profil
 The gated revA tag also exposes Haptic Status in the original PocketPet service,
 `d0f8000c-b8bf-4fa6-a92b-fad4ab69a07d` (Read, Notify). The two bytes are
 version 1 and the interlock state: 0 permits a fresh request subject to the
-battery warning, 1 requires a full shared-rail power cycle. The iPhone enables
+battery warning, 1 inhibits Find until the tag's local recovery procedure has
+been completed. Current revA firmware stores the last confirmed U5 stop in
+flash. Initial commissioning and recovery of an interrupted effect require a
+discharged shared rail and a deliberate button sequence at power-up.
+[Haptic commissioning and recovery](../firmware/README.md#haptic-commissioning-and-recovery)
+
+The iPhone enables
 Find on a supporting tag after confirming notifications and receiving a ready
 value. Subscription failure or loss disables Find until the subscription and
 status are confirmed again.
