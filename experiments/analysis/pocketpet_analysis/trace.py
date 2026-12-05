@@ -27,6 +27,20 @@ def number(value: Any, name: str) -> float:
     return float(value)
 
 
+def clock_value(capture: dict, field: str, precise_field: str) -> Fraction:
+    """Read a capture bound or period, checking both stored representations."""
+    value = number(capture.get(field), field)
+    if "sample_clock" not in capture:
+        return Fraction(str(value))
+    try:
+        exact = Decimal(capture["sample_clock"][precise_field])
+    except (KeyError, TypeError, InvalidOperation) as error:
+        raise ValueError("invalid decimal sample clock in capture summary") from error
+    if not exact.is_finite() or float(exact) != value:
+        raise ValueError("capture duration disagrees with stored sample clock")
+    return Fraction(exact)
+
+
 def records(section: dict, name: str) -> list[dict]:
     rows = section[name]
     if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
@@ -108,11 +122,11 @@ class LogicProbe:
 class MarkerTrace:
     """Keep one entry per marker change, independent of sample and CSV chunk counts."""
 
-    def __init__(self, markers: MarkerMap, observations: dict):
+    def __init__(self, markers: MarkerMap, observations: dict, *, all_markers: bool = False):
         self.markers = markers
         state_mask = sum(1 << ch for ch in markers.state_channels)
         self.mask = state_mask if "rq3" in observations else 0
-        if "rq4" in observations:
+        if "rq4" in observations or all_markers:
             self.mask = markers.used_mask
         if "responses" in observations:
             channels = {name: ch for ch, name in markers.events.items()}

@@ -14,26 +14,55 @@ For revA RQ2 and RQ4, record DISP at TP11 (or FPC 5 after verifying carrier cont
 logic analyzer synchronized to the PPK2. Use the same probe wiring in both arms. Keep the
 raw logic trace and clock-alignment reference with the run. Place the measured intervals in
 `observations.reva` alongside `observations.rq2` or `observations.rq4`. For example, this
-fragment describes ten milliseconds with a shown panel, one SPI command and an idle motor.
+fragment describes ten milliseconds with a shown panel and an idle motor. The SCS
+edge file is relative to the manifest.
 
 ```json
 {"reva": {
   "panel_disp": {"start_ms": 100, "end_ms": 110, "high_ms": [[100, 110]]},
   "haptic_gate": {"start_ms": 100, "end_ms": 110, "high_ms": []},
-  "lcd_scs": {"start_ms": 100, "end_ms": 110, "high_ms": [[103.200, 103.228]]}
+  "lcd_scs": {"edge_csv": "panel-logic.csv"}
 }}
 ```
 
-Use decimal timestamps on the PPK2 millisecond clock. The observation must cover the
+For DISP and HAPTIC_EN, use decimal timestamps on the PPK2 millisecond clock. The observation must cover the
 first sample through the end of the last sample. List every high interval, including
 ones clipped at either observation boundary. `[]` means the probe was observed low
 throughout. Intervals include their start and exclude their end. A DISP dropout, even
 between sample timestamps, invalidates the power window. A successful BLE read at each
 end cannot establish uninterrupted display operation.
 
+For RQ4 isolated charge, connect the analyzer to the same transfer marker as PPK2 D4
+and to LCD_SCS. Export the two channels together on the aligned PPK2 millisecond
+clock. Include initial levels, both levels at each change and a final exclusive
+timestamp. Keep enough steady-display time on the analyzer to observe at least two
+complete COM commands. This example brackets a D4 pulse from 105 to 106 ms.
+
+```csv
+time_ms,lcd_scs,transfer
+99,0,0
+103.200,1,0
+103.228,0,0
+105,0,1
+106,0,0
+119.200,1,0
+119.228,0,0
+120,0,0
+```
+
+The D4 high intervals must agree with the PPK2 sample bins across the window,
+including the count of complete pulses. The current 1 MHz firmware sends two-byte
+commands and 162-byte row packets with 6 µs setup and 2 µs hold. The analyzer
+accepts complete high pulses of 24–48 µs or 1.304–2.608 ms, at least 6 µs low
+between transactions and a COM period between 1/66 s and 1/57 s. Each complete
+D6 frame must enclose 21 row packets. These bounds screen the waveform for this
+wire format. Verify SCLK, the M1 bit and DISP timing on the fitted board.
+
 A quiet RQ2 window also needs HAPTIC_EN (U9.1) low throughout. A queued Find can still
 raise EN and configure U5 after the phone receives its write acknowledgement. A failed
 start can leave D3 low throughout. Normal serial COM maintenance continues in quiet RQ2.
+Finish the discovery-time Panel Status read before starting a quiet window. A State
+notification cannot complete that read.
 
 ### RQ2 clock and connection interval
 
@@ -139,16 +168,27 @@ sent about every 16 ms while D6 is low. Verify the analyzer can resolve the shor
 and record every assertion, including row transfers. The analyzer excludes samples that
 overlap either probe from quiet background. A D4 pulse overlapping either signal cannot
 contribute to the isolated mean. A probe edge exactly at the end of a sample belongs to
-the following sample.
+the following sample. Characterize analog settling after SCS falls on the fitted board
+before attributing the entire incremental battery-input charge to BLE.
 
 Older manifests may supply `haptic_gate` in `observations.rq4`. Each D3 onset needs gate-high
 evidence in the same sample. D3 may stay high after EN falls. If the evidence conflicts, the
 analyzer drops the gate observation and recalculates background with the remaining signals.
 With either probe unavailable, otherwise isolated pulses have `overlap: null`. The analyzer
 still counts complete transfers and scores receipts. Window incremental charge uses the
-background observed in that run, so every revA run in a charge comparison must use the
-same effective set of background probes. Regenerate older summaries from the original
-PPK2 capture and synchronized probe records.
+background observed in that run. A legacy SCS interval list alone cannot establish
+clock alignment. Missing synchronization, a cropped frame or mismatched D4 leaves
+SCS out of the background calculation. An impossible pulse width or missing
+maintenance invalidates the supplied waveform.
+
+For both transfer-charge metrics, use one PPK2 sample period, marker map and set
+of corroborated probes across all pairs in a condition. Keep the board, supply,
+phone/OS, workload, commands and feedback settings matched across those pairs.
+Identify the physical board with `metadata.board_id` for formal transfer charge.
+Formal RQ4 totals also require continuous sampling and resolved marker levels,
+including manifests with only the RQ label and DISP. Both summary generation and
+comparison of saved summaries check the quality counts. Regenerate incompatible
+summaries from the original acquisition and the joint edge export.
 
 ```json
 {"observations": {"rq4": {"freshness_limit_ms": 500, "updates": [

@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from pocketpet_analysis import __version__, trials
+from pocketpet_analysis import __version__, lcd_scs, trials
 from pocketpet_analysis import schedule as schedules
 from pocketpet_analysis.attribution import attribute_charge
 from pocketpet_analysis.breakeven import break_even
@@ -27,7 +27,12 @@ from pocketpet_analysis.capture_identity import (
     source_evidence,
 )
 from pocketpet_analysis.compare import compare_runs
-from pocketpet_analysis.manifest import RunManifest, is_power_bench, load_manifest
+from pocketpet_analysis.manifest import (
+    RunManifest,
+    check_rq4_quality,
+    is_power_bench,
+    load_manifest,
+)
 from pocketpet_analysis.motion import check_replay, score_motion
 from pocketpet_analysis.output import write_new_files
 from pocketpet_analysis.power import check_load, discharge, mixed_day, positive
@@ -43,7 +48,10 @@ HOURS_PER_DAY = 24.0
 
 
 def _attribute_capture(
-    manifest: RunManifest, chunk_rows: int, probes: dict[str, LogicProbe]
+    manifest: RunManifest,
+    chunk_rows: int,
+    probes: dict[str, LogicProbe],
+    transfer_reference: LogicProbe | None = None,
 ) -> tuple[dict, MarkerTrace | None]:
     obs = manifest.observations
     layout = manifest.markers
@@ -53,7 +61,11 @@ def _attribute_capture(
     layout = replace(
         layout, events=layout.events | {bit: probe.name for bit, probe in external.items()}
     )
-    trace = MarkerTrace(layout, obs) if obs.keys() & {"rq3", "rq4", "responses"} else None
+    trace = (
+        MarkerTrace(layout, obs, all_markers=transfer_reference is not None)
+        if obs.keys() & {"rq3", "rq4", "responses"} or transfer_reference
+        else None
+    )
     with closing(
         read_capture(manifest.capture, chunk_rows, retain_timestamps=bool(external))
     ) as chunks:
@@ -64,6 +76,7 @@ def _attribute_capture(
             trace=trace,
             record_clock="rq2" in obs or "panel_disp" in probes,
             probes=external,
+            transfer_reference=transfer_reference,
         )
     return result, trace
 
@@ -77,7 +90,18 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
         if p is not None
     }
     obs = manifest.observations
-    probes = {name: LogicProbe.parse(name, raw) for name, raw in obs.get("reva", {}).items()}
+    raw_probes = obs.get("reva", {})
+    probes = {
+        name: LogicProbe.parse(name, raw) for name, raw in raw_probes.items() if name != "lcd_scs"
+    }
+    scs = reference = scs_path = None
+    if "lcd_scs" in raw_probes:
+        scs, reference, scs_path = lcd_scs.load(
+            raw_probes["lcd_scs"], manifest_path.parent, versions
+        )
+        if reference is not None:
+            probes["lcd_scs"] = scs
+    rq4 = str(manifest.pairing.get("rq", "")).strip().upper() == "RQ4" or "rq4" in obs
     reva_bench = manifest.metadata["board_rev"].casefold() == "compact-reva" and is_power_bench(
         manifest.pairing.get("rq", ""), obs
     )
@@ -85,30 +109,48 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
         raise ValueError(
             "compact-revA RQ2/RQ4 needs synchronized panel_disp for the entire capture"
         )
-    result, trace = _attribute_capture(manifest, chunk_rows, probes)
-    if "rq4" in obs and "haptic_gate" in probes and not trials.haptic_starts_gated(trace):
-        # Recompute background and pulses using the remaining corroborated signals.
-        del probes["haptic_gate"]
-        result, trace = _attribute_capture(manifest, chunk_rows, probes)
-        result["warnings"].append(
-            "HAPTIC_EN did not corroborate a haptic marker onset; ignoring the external probe. "
-            "Check its wiring and synchronization before measuring isolated transfer charge."
-        )
-    # Only the file name is kept so a committed summary never carries a local path.
-    capture = result["capture"]
+    result, trace = _attribute_capture(manifest, chunk_rows, probes, reference)
+    warnings = []
+    original_probes = set(probes)
+    scs_evidence = None
     if reva_bench:
-        clock = capture["sample_clock"]
+        clock = result["capture"]["sample_clock"]
         start = Fraction(clock["first_ms"])
         end = Fraction(clock["last_ms"]) + Fraction(clock["period_s"]) * 1000
         if probes["panel_disp"].longest_low_ms(start, end):
             raise ValueError("panel DISP went low during the compact-revA power window")
+        if scs is not None:
+            matches = result["capture"].pop("transfer_reference_matches", False)
+            if lcd_scs.corroborated(scs, reference, trace, start, end, matches):
+                scs_evidence = {
+                    "version": lcd_scs.EVIDENCE_VERSION,
+                    "sha256": file_sha256(scs_path),
+                }
+            else:
+                probes.pop("lcd_scs", None)
+                warnings.append(
+                    "LCD_SCS could not be corroborated against the PPK2 markers. "
+                    "Ignoring LCD_SCS for charge attribution."
+                )
+    if "rq4" in obs and "haptic_gate" in probes and not trials.haptic_starts_gated(trace):
+        # Recompute background and pulses using the remaining corroborated signals.
+        del probes["haptic_gate"]
+        warnings.append(
+            "HAPTIC_EN did not corroborate a haptic marker onset; ignoring the external probe. "
+            "Check its wiring and synchronization before measuring isolated transfer charge."
+        )
+    if probes.keys() != original_probes:
+        result, trace = _attribute_capture(manifest, chunk_rows, probes)
+    result["warnings"].extend(warnings)
+    # Only the file name is kept so a committed summary never carries a local path.
+    capture = result["capture"]
+    if rq4 and manifest.metadata["phase"] == "formal-frozen":
+        check_rq4_quality(capture)
+    if scs_evidence:
+        capture["lcd_scs_evidence"] = scs_evidence
+    if reva_bench:
         capture["panel_disp_verified"] = True
-        # A shown revA panel sends M1 within 1/57 s even with a static image.
-        if "lcd_scs" in probes and probes["lcd_scs"].longest_low_ms(start, end) > Fraction(
-            1000, 57
-        ):
-            raise ValueError("LCD_SCS is missing serial maintenance during the shown window")
-    if manifest.metadata["board_rev"].casefold() == "compact-reva":
+    if rq4 or manifest.metadata["board_rev"].casefold() == "compact-reva":
         layout = manifest.markers
         capture["marker_map"] = {
             "state_channels": list(layout.state_channels),

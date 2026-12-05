@@ -70,6 +70,7 @@ def attribute_charge(
     trace: MarkerTrace | None = None,
     record_clock: bool = False,
     probes: dict[int, LogicProbe] | None = None,
+    transfer_reference: LogicProbe | None = None,
 ) -> dict[str, Any]:
     """Return totals, per-state background, and per-event incremental charge.
 
@@ -86,6 +87,8 @@ def attribute_charge(
     sample_count = np.zeros(key_count, dtype=np.int64)
     segment_count = np.zeros(key_count, dtype=np.int64)
     event_starts = dict.fromkeys(markers.events, 0)
+    transfer_bit = next((1 << ch for ch, name in markers.events.items() if name == "transfer"), 0)
+    reference_matches = True
     clock = None
     irregular_steps, gap_count, gap_ms = 0, 0, 0.0
     if isinstance(chunks, CaptureReader) and (
@@ -155,6 +158,9 @@ def attribute_charge(
             for bit, probe in probes.items():
                 active = probe.active_samples(stamps, probe_period_ms)
                 key |= active.astype(np.uint16) << bit
+            if transfer_reference is not None:
+                observed = transfer_reference.active_samples(stamps, probe_period_ms)
+                reference_matches &= np.array_equal(observed, (key & transfer_bit) != 0)
         current_sum += np.bincount(key, weights=chunk.current_ua, minlength=key_count)
         sample_count += np.bincount(key, minlength=key_count)
 
@@ -193,6 +199,8 @@ def attribute_charge(
         "marker_undriven_samples": undriven_samples,
     }
     result["event_counts"] = {markers.events[ch]: n for ch, n in sorted(event_starts.items())}
+    if transfer_reference is not None:
+        result["capture"]["transfer_reference_matches"] = reference_matches
     if used_mask:
         result["capture"]["markers_sha256"] = marker_digest.hexdigest()
     if invert:

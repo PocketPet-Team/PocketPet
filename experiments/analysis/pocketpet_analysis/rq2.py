@@ -4,15 +4,15 @@ import hashlib
 import json
 import math
 from collections import defaultdict
-from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from itertools import pairwise
 
+from pocketpet_analysis import lcd_scs
 from pocketpet_analysis.capture_identity import check_new_capture, file_sha256
 from pocketpet_analysis.manifest import check_reva_capture
 from pocketpet_analysis.ppk2 import SAMPLE_CLOCK_VERSION
 from pocketpet_analysis.stats import MIN_FORMAL_PAIRS, paired_difference_ci
-from pocketpet_analysis.trace import number
+from pocketpet_analysis.trace import clock_value, number
 
 # Fields exported by the Swift LinkParameters codec. The requested interval is
 # in 1.25 ms units; the stack reports the active interval in microseconds.
@@ -27,6 +27,8 @@ FIELDS = {
 
 QUIET_MARKERS = {"button", "haptic", "transfer"}
 PHONE_TRAFFIC = {
+    "panelStatusRequested",
+    "panelStatus",
     "sensorSleepRequested",
     "sensorSleep",
     "hapticSubscriptionRequested",
@@ -100,6 +102,8 @@ def _check_capture(summary: dict, quiet: bool) -> None:
         raise ValueError("RQ2 needs a continuous connected capture with resolved markers")
     if quiet:
         reva = summary["metadata"]["board_rev"].casefold() == "compact-reva"
+        if reva and "lcd_scs" in summary["event_counts"]:
+            lcd_scs.check_cached_evidence(summary["capture"])
         if reva and (
             "haptic_gate" not in summary["event_counts"]
             or summary["event_counts"]["haptic_gate"] != 0
@@ -114,29 +118,15 @@ def _check_capture(summary: dict, quiet: bool) -> None:
             raise ValueError("event marker active during a quiet RQ2 window")
 
 
-def _clock_value(capture: dict, field: str, precise_field: str) -> Fraction:
-    value = number(capture[field], field)
-    if "sample_clock" not in capture:
-        return Fraction(str(value))
-    clock = capture["sample_clock"]
-    try:
-        exact = Decimal(clock[precise_field])
-    except (KeyError, TypeError, InvalidOperation) as error:
-        raise ValueError("invalid decimal sample clock in capture summary") from error
-    if not exact.is_finite() or float(exact) != value:
-        raise ValueError("phone_window duration disagrees with stored sample clock")
-    return Fraction(exact)
-
-
 def _capture_spans_ms(capture: dict, formal: bool) -> tuple[Fraction, Fraction, Fraction]:
     """Return the elapsed and integrated durations and the PPK2 sample period."""
-    period_ms = _clock_value(capture, "sample_period_s", "period_s") * 1000
+    period_ms = clock_value(capture, "sample_period_s", "period_s") * 1000
     samples = capture["samples"]
     if type(samples) is not int or samples < 1 or period_ms <= 0:
         raise ValueError("RQ2 needs a positive sample count and period")
     if "first_sample_ms" in capture and "last_sample_ms" in capture:
-        first = _clock_value(capture, "first_sample_ms", "first_ms")
-        last = _clock_value(capture, "last_sample_ms", "last_ms")
+        first = clock_value(capture, "first_sample_ms", "first_ms")
+        last = clock_value(capture, "last_sample_ms", "last_ms")
         measured_span = last - first + period_ms
     elif not formal and "elapsed_s" in capture:
         measured_span = Fraction(str(number(capture["elapsed_s"], "capture elapsed time"))) * 1000
@@ -435,6 +425,10 @@ def phone_window(
             )
         ):
             raise ValueError("BMA400 sleep was not verified for this power run")
+        if row.get("link_epoch") == epoch and (
+            row["event"] == "panelStatus" and row.get("details", {}).get("available") is not True
+        ):
+            raise ValueError("panel unavailable during the power session")
     invalid = {
         "bluetoothState",
         "serviceInvalidated",
@@ -482,6 +476,10 @@ def phone_window(
                 pending.add("sensorSleep")
             elif event == "sensorSleep":
                 pending.discard("sensorSleep")
+            elif event == "panelStatusRequested":
+                pending.add("panelStatus")
+            elif event == "panelStatus":
+                pending.discard("panelStatus")
             elif event in ("disconnected", "bluetoothState", "serviceInvalidated"):
                 pending.clear()
         if pending:

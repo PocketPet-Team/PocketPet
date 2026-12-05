@@ -317,6 +317,8 @@ def test_phone_log_window(tmp_path, capsys):
         [row(8, "hapticSubscriptionRequested"), row(9, "subscription")],
         [row(20, "hapticSubscription", {"enabled": False})],
         [row(8, "sensorSleepRequested")],
+        [row(8, "panelStatusRequested"), row(9, "stateReceived")],
+        [row(8, "panelStatusRequested"), row(12, "panelStatus", {"available": True})],
         [row(8, "findRequested")],
     ):
         write(start + middle + end)
@@ -327,10 +329,15 @@ def test_phone_log_window(tmp_path, capsys):
         row(5, "sensorSleep", {"verified": False}),
         row(5, "sensorSleepUnverified"),
         row(5, "panelUnavailable"),
+        row(5, "panelStatus", {"available": False}),
     ]:
         write(start + [bad] + end)
         assert cli.main([*args, "--allow-activity"]) == 1
     write(start + [row(5, "sensorSleepRequested"), row(6, "sensorSleep", {"verified": True})] + end)
+    assert cli.main(args) == 0
+    write(
+        start + [row(5, "panelStatusRequested"), row(6, "panelStatus", {"available": True})] + end
+    )
     assert cli.main(args) == 0
 
     packet["parameters"] = packet["parameters"] | {"observedLFClock": "RC"}

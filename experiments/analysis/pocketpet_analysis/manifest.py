@@ -243,6 +243,17 @@ def check_reva_capture(summary: dict) -> None:
         )
 
 
+def check_rq4_quality(capture: dict) -> None:
+    for count in (
+        "gap_count",
+        "irregular_steps",
+        "marker_mixed_samples",
+        "marker_undriven_samples",
+    ):
+        if type(capture.get(count)) is not int or capture[count] != 0:
+            raise ValueError(f"RQ4 needs continuous sampling and resolved marker levels ({count})")
+
+
 def board_marker_map(markers: dict | None, board_rev: str, bench: bool) -> dict | None:
     if bench and board_rev.casefold() == "compact-reva":
         if markers is None:
