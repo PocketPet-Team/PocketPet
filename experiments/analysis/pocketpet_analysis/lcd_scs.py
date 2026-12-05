@@ -4,7 +4,8 @@ import csv
 import hashlib
 import re
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from itertools import pairwise
@@ -14,7 +15,8 @@ from pocketpet_analysis.capture_identity import file_sha256, recording_version
 from pocketpet_analysis.ppk2 import SAMPLE_CLOCK_VERSION
 from pocketpet_analysis.trace import LogicProbe, MarkerTrace, sample_window_ms
 
-EVIDENCE_VERSION = 2
+EVIDENCE_VERSION = 3
+Bounds = tuple[Fraction, Fraction]
 # 1 MHz SPI, 6 us setup and 2 us hold. The two-byte command and the
 # 162-byte, eight-row pixel packet have different wire times. Longer-than-
 # expected assertions cannot establish which packet was sent.
@@ -26,12 +28,13 @@ MAX_PHASE_MS = Fraction(1000, 57)
 PACKETS_PER_FRAME = 168 // 8
 
 
-def check_cached_evidence(capture: dict) -> None:
+def check_cached_evidence(capture: dict) -> dict:
     evidence = capture.get("lcd_scs_evidence")
     clock = capture.get("sample_clock")
     if not (
         isinstance(evidence, dict)
-        and evidence.get("version") == EVIDENCE_VERSION
+        and type(evidence.get("version")) is int
+        and evidence["version"] in (2, EVIDENCE_VERSION)
         and all(
             isinstance(evidence.get(key), str) and re.fullmatch("[0-9a-f]{64}", evidence[key])
             for key in ("sha256", "source_edges_sha256", "samples_sha256")
@@ -41,42 +44,180 @@ def check_cached_evidence(capture: dict) -> None:
         and clock.get("version") == SAMPLE_CLOCK_VERSION
     ):
         raise ValueError("summarize the original capture again to verify LCD_SCS evidence")
+    return evidence
 
 
-def source_evidence(path: Path, scs: LogicProbe, transfer: LogicProbe, samples_sha256: str) -> dict:
-    # The same transitions can be exported with different low padding or CSV formatting.
-    edges = hashlib.sha256()
-    for probe in (scs, transfer):
-        edges.update(f"{probe.name}\n".encode())
-        for rise, fall in zip(probe.rises, probe.falls, strict=True):
-            edges.update(f"{rise} {fall}\n".encode())
+@dataclass
+class JointEdges:
+    scs: LogicProbe
+    transfer: LogicProbe
+    _hashes: dict[Bounds, str] = field(default_factory=dict, init=False)
+
+    @property
+    def bounds(self) -> Bounds:
+        return self.scs.start_ms, self.scs.end_ms
+
+    def hash_over(self, bounds: Bounds) -> str:
+        """Hash both levels on [start, end), retaining the analyzer's clock origin."""
+        if bounds not in self._hashes:
+            start, end = bounds
+            edges = hashlib.sha256()
+            for probe in (self.scs, self.transfer):
+                probe.check_coverage(start, end)
+                edges.update(f"{probe.name}\n".encode())
+                for i in range(bisect_right(probe.falls, start), bisect_left(probe.rises, end)):
+                    rise, fall = max(start, probe.rises[i]), min(end, probe.falls[i])
+                    edges.update(f"{rise} {fall}\n".encode())
+            self._hashes[bounds] = edges.hexdigest()
+        return self._hashes[bounds]
+
+
+def source_evidence(path: Path, scs: LogicProbe, transfer: LogicProbe, capture: dict) -> dict:
+    recording = JointEdges(scs, transfer)
     return {
         "version": EVIDENCE_VERSION,
         "sha256": file_sha256(path),
-        "source_edges_sha256": edges.hexdigest(),
-        "samples_sha256": samples_sha256,
+        "source_edges_sha256": recording.hash_over(recording.bounds),
+        "source_bounds_ms": [str(t) for t in recording.bounds],
+        "window_edges_sha256": recording.hash_over(sample_window_ms(capture)),
+        "samples_sha256": capture["samples_sha256"],
     }
 
 
-def check_independent_windows(runs: list[dict]) -> None:
-    """A shared analyzer acquisition can corroborate disjoint intervals on its original clock."""
-    windows = defaultdict(list)
-    for run in runs:
-        if run["metadata"]["board_rev"].casefold() != "compact-reva" or (
-            "lcd_scs" not in run["event_counts"]
-        ):
-            continue
-        capture = run["capture"]
-        check_cached_evidence(capture)
-        start, end = sample_window_ms(capture)
-        source = capture["lcd_scs_evidence"]["source_edges_sha256"]
-        windows[source].append((start, end, run["run_id"]))
-    for intervals in windows.values():
-        for (_, end, previous), (start, _, current) in pairwise(sorted(intervals)):
-            if start < end:
-                raise ValueError(
-                    f"overlapping or reused LCD_SCS analyzer window in {previous!r} and {current!r}"
+def read_originals(paths: Sequence[Path], runs: list[dict]) -> dict[str, JointEdges]:
+    if not paths:
+        return {}
+    expected = {
+        check_cached_evidence(run["capture"])["sha256"]
+        for run in runs
+        if "lcd_scs_evidence" in run["capture"] and "lcd_scs" in run["event_counts"]
+    }
+    originals = {}
+    for path in paths:
+        before = recording_version(path)
+        digest = file_sha256(path)
+        if digest in expected and digest not in originals:
+            originals[digest] = JointEdges(*_read_edges(path))
+        if recording_version(path) != before:
+            raise ValueError("LCD_SCS source changed while checking the original edge CSV")
+    if not originals:
+        raise ValueError(
+            "no --lcd-scs-source file matches an original edge CSV hash in these summaries"
+        )
+    return originals
+
+
+@dataclass
+class _ScopeWindow:
+    run_id: str
+    measured: Bounds
+    coverage: Bounds
+    source_hash: str
+    ranges: dict[Bounds, str]
+    original: JointEdges | None
+
+    def hash_over(self, bounds: Bounds) -> str | None:
+        if self.original is not None:
+            return self.original.hash_over(bounds)
+        return self.ranges.get(bounds)
+
+
+def _scope_window(run: dict, originals: dict[str, JointEdges]) -> _ScopeWindow:
+    capture = run["capture"]
+    evidence = check_cached_evidence(capture)
+    if evidence["version"] == 2 and run["event_counts"]["pixel_write"]:
+        raise ValueError(
+            "summarize the original PPK2 capture again to verify sampled D6 frame bounds"
+        )
+    measured = sample_window_ms(capture)
+    source_hash = evidence["source_edges_sha256"]
+    original = originals.get(evidence["sha256"])
+    ranges = {}
+    source = measured  # Version 2 proves coverage of at least the measured interval.
+    if evidence["version"] == EVIDENCE_VERSION:
+        try:
+            bounds = evidence["source_bounds_ms"]
+            if not isinstance(bounds, list) or not all(isinstance(t, str) for t in bounds):
+                raise ValueError
+            start, end = map(Fraction, bounds)
+            window_hash = evidence["window_edges_sha256"]
+            if not (
+                start <= measured[0] < measured[1] <= end
+                and isinstance(window_hash, str)
+                and re.fullmatch("[0-9a-f]{64}", window_hash)
+                and ((start, end) != measured or source_hash == window_hash)
+            ):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, ZeroDivisionError) as error:
+            raise ValueError(
+                "summarize the original capture again to verify LCD_SCS evidence"
+            ) from error
+        source = start, end
+        ranges.update({source: source_hash, measured: window_hash})
+    if original is not None:
+        original.scs.check_coverage(*measured)
+        if evidence["version"] == EVIDENCE_VERSION and original.bounds != source:
+            raise ValueError("LCD_SCS source bounds disagree with its original edge CSV")
+        source = original.bounds
+        ranges[source] = source_hash
+        if any(original.hash_over(bounds) != digest for bounds, digest in ranges.items()):
+            raise ValueError("cached LCD_SCS waveform disagrees with its original edge CSV")
+    return _ScopeWindow(run["run_id"], measured, source, source_hash, ranges, original)
+
+
+def _source_difference(left: _ScopeWindow, right: _ScopeWindow) -> bool | None:
+    # Different hashes only prove different acquisitions over the same observed interval.
+    # A longer export may contain additional real commands outside the shorter view.
+    common = max(left.coverage[0], right.coverage[0]), min(left.coverage[1], right.coverage[1])
+    # Start with the entire intersection. Equal levels there cannot distinguish
+    # the views. If its hash is unavailable, a difference on a smaller span suffices.
+    for bounds in (common, left.measured, right.measured):
+        if common[0] <= bounds[0] < bounds[1] <= common[1]:
+            left_hash, right_hash = left.hash_over(bounds), right.hash_over(bounds)
+            if left_hash is not None and right_hash is not None:
+                if left_hash != right_hash:
+                    return True
+                if bounds == common:
+                    return False
+    return None
+
+
+def check_independent_windows(runs: list[dict], originals: dict[str, JointEdges]) -> list[str]:
+    """Check overlapping analyzer coverage within one matched transfer-charge condition."""
+    windows = [
+        _scope_window(run, originals)
+        for run in runs
+        if run["metadata"]["board_rev"].casefold() == "compact-reva"
+        and "lcd_scs" in run["event_counts"]
+    ]
+    windows.sort(key=lambda item: item.measured[0])
+    warnings = []
+    for i, left in enumerate(windows):
+        for j in range(i + 1, len(windows)):
+            right = windows[j]
+            if right.measured[0] >= left.measured[1]:
+                break
+            pair = f"{left.run_id!r} and {right.run_id!r}"
+            if left.source_hash == right.source_hash:
+                raise ValueError(f"overlapping or reused LCD_SCS analyzer window in {pair}")
+            different = _source_difference(left, right)
+            if different:
+                continue
+            message = (
+                f"overlapping LCD_SCS windows in {pair} lack distinguishable acquisition evidence. "
+            )
+            if different is False:
+                message += (
+                    "The joint waveforms agree throughout their shared coverage. "
+                    "Summarize from independently distinguishable original recordings."
                 )
+            else:
+                message += "Supply the hash-matched original joint edge CSVs with --lcd-scs-source."
+            if runs[0]["metadata"]["phase"] == "formal-frozen":
+                raise ValueError(message)
+            if not warnings:
+                warnings.append(message)
+    return warnings
 
 
 def load(
@@ -179,13 +320,14 @@ def _check_waveform(
     pixel = next(ch for ch, name in trace.markers.events.items() if name == "pixel_write")
     if (trace.keys[0] | trace.keys[-1]) & (1 << pixel):
         return False
-    starts, ends = trace.edges["pixel_write", "rise"], trace.edges["pixel_write", "fall"]
-    if len(packets) != PACKETS_PER_FRAME * len(starts):
+    if len(packets) != PACKETS_PER_FRAME * len(trace.pixel_frame_lows):
         return False
-    for i, (rise, fall) in enumerate(zip(starts, ends, strict=True)):
+    for i, (previous_low, next_low) in enumerate(trace.pixel_frame_lows):
         first = packets[i * PACKETS_PER_FRAME][0]
         last = packets[(i + 1) * PACKETS_PER_FRAME - 1][1]
-        if first < Decimal(str(rise)) or last > Decimal(str(fall)):
+        # SCS is high at a packet's rise and low at its exclusive fall.
+        # Both D6 low samples must lie outside the packet train.
+        if first <= previous_low or last > next_low:
             return False
     return True
 

@@ -166,6 +166,11 @@ class MarkerTrace:
         self.last_ms = 0.0
         self.total_uc = 0.0
         self.edges: dict[tuple[str, str], list[float]] = defaultdict(list)
+        # Each complete pixel frame has a sampled low immediately before
+        # the first high and a sampled low immediately after the last high.
+        self.pixel_frame_lows: list[tuple[Decimal, Decimal]] = []
+        self._before_pixel_frame: Decimal | None = None
+        self._last_stamp = None
         trials = records(observations["rq3"], "trials") if "rq3" in observations else []
         self.boundaries = sorted(
             {number(t[field], field) for t in trials for field in ("depart_ms", "return_ms")}
@@ -193,6 +198,7 @@ class MarkerTrace:
             )
 
         prefix = np.concatenate(([0.0], np.cumsum(chunk.current_ua))) * (period_ms / 1000)
+        stamps = chunk.timestamp_text if chunk.timestamp_text is not None else times
         self.last_ms = float(times[-1])
         self.end_ms = self.last_ms + period_ms
         for i in np.flatnonzero(starts):
@@ -205,6 +211,15 @@ class MarkerTrace:
                     if (old ^ new) & (1 << ch):
                         edge = "rise" if new & (1 << ch) else "fall"
                         self.edges[name, edge].append(stamp)
+                        if name == "pixel_write":
+                            if edge == "rise":
+                                prior = stamps[i - 1] if i else self._last_stamp
+                                self._before_pixel_frame = decimal_ms(prior)
+                            elif self._before_pixel_frame is not None:
+                                self.pixel_frame_lows.append(
+                                    (self._before_pixel_frame, decimal_ms(stamps[i]))
+                                )
+                                self._before_pixel_frame = None
             self.times.append(stamp)
             self.keys.append(new)
             self.charge_uc.append(self.total_uc + float(prefix[i]))
@@ -217,6 +232,7 @@ class MarkerTrace:
             partial = chunk.current_ua[i] * (stamp - times[i]) / 1000
             self.apart_charge_at[stamp] = self.total_uc + float(prefix[i] + partial)
         self.total_uc += float(prefix[-1])
+        self._last_stamp = stamps[-1]
 
     def timestamp(self, value: Any, *, markers_allowed: bool = True) -> float:
         """Resolve an aligned timestamp or an explicitly identified, one-based edge."""

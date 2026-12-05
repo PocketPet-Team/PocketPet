@@ -150,6 +150,8 @@ Batch `summarize --output-dir` requires distinct, portable output names and refu
 
 The output carries `board_revs` and both sets of firmware SHAs. Formal RQ2, RQ3 and RQ4 comparisons require at least ten complete pairs per condition. RQ3 and RQ4 also require the original `source_recording` for every run. Repeated acquisitions under different roles, filenames or pair IDs invalidate the comparison. See the [bench analysis guide](../../docs/bench-analysis.md) for clock-window, advertising and transfer checks.
 
+For formal revA transfer charge, overlapping analyzer windows within a condition need distinguishable SCS/D4 waveforms on a shared clock interval. If the compact summaries lack comparable ranges, pass the original analyzer exports to `compare` with `--lcd-scs-source "raw/*.edges.csv"`. [Joint acquisition evidence](../../docs/bench-analysis.md#compact-reva-logic-probes)
+
 For two pairs with different observed effects, the point estimate remains available and the bootstrap-t interval is null. Every resample with nonzero spread contains both original observations.
 
 The interval is studentized because the percentile bootstrap is too narrow at this sample size. In a simulation with normal differences and 10 pairs (4000 trials), the percentile interval covered the true mean 90.7% of the time and the bootstrap-t interval 95.0%. With lognormal differences both fell short, at 81% and 92%, so check the within-pair differences for strong skew before quoting an interval.

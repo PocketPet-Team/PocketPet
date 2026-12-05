@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from pocketpet_analysis import cli, rq3
+from pocketpet_analysis import cli, lcd_scs, rq3
 from pocketpet_analysis.compare import matched_pairs
 from pocketpet_analysis.stats import paired_difference_ci
 
@@ -504,6 +504,177 @@ def test_disjoint_charge_windows_on_one_analyzer_clock(tmp_path, reva_run):
             cli.compare_runs([runs[0], partial, *runs[2:]], metric=metric, seed=1)
 
 
+@pytest.fixture
+def scope_view(tmp_path, reva_run):
+    reva_run.update(rq="RQ4", source_recording="panel.csv", condition="rest", workload="mixed")
+    reva_run["metadata"].update(phase="formal-frozen", board_id="test-board")
+    probes = reva_run["observations"]["reva"]
+    probes["panel_disp"] = {"start_ms": 0, "end_ms": 82, "high_ms": [[0, 82]]}
+    probes["haptic_gate"] = {"start_ms": 0, "end_ms": 82, "high_ms": []}
+    transfers = [(24, 25), (31, 32)]
+
+    def summarize_view(i, tag, phase, *, end, last_shift=0, start_sample=0, condition="rest"):
+        role = "candidate" if i % 2 else "baseline"
+        reva_run.update(
+            run_id=tag, role=role, variant=role, pair_id=str(i // 2), condition=condition
+        )
+        # Separate PPK2 inputs, including the two arms that accidentally select one logic trace.
+        offset = i + 30 * (condition != "rest")
+        write_reva_samples(
+            tmp_path,
+            [
+                (t, 10 + offset + 50 * (t in (24, 31)), "11001001" if t in (24, 31) else "11000001")
+                for t in range(start_sample, start_sample + 64)
+            ],
+        )
+        rises = [Decimal(t) + phase for t in (8, 24, 40, 56)]
+        if end > 73:
+            rises.append(Decimal(72) + phase + last_shift)
+        pulses = [(a, a + Decimal("0.028")) for a in rises]
+        joint_scs(tmp_path, reva_run, transfers, pulses, (0, end))
+        source = tmp_path / f"{tag}.edges.csv"
+        (tmp_path / "logic.csv").rename(source)
+        probes["lcd_scs"] = {"edge_csv": source.name}
+        result = cli.summarize(save(tmp_path / "run.json", reva_run))
+        return json.loads(json.dumps(result))
+
+    return summarize_view
+
+
+@pytest.fixture
+def independent_scopes(scope_view):
+    runs = []
+    for i in range(20):
+        base_phase = Decimal("1.1") + Decimal(i // 2) / 1000
+        phase = Decimal(i) / 1000 if i % 2 else base_phase
+        end = 64 if i % 2 else 82
+        runs.append(scope_view(i, f"run-{i}", phase, end=end))
+    return runs
+
+
+SCOPE_METRICS = ("rq4.mean_isolated_incremental_uc", "rq4.window_incremental_charge_uc")
+
+
+def test_scope_independence_is_checked_within_each_condition(independent_scopes, scope_view):
+    other = []
+    for i in range(20):
+        phase = Decimal(i) / 1000 if i % 2 else Decimal("1.1") + Decimal(i // 2) / 1000
+        other.append(scope_view(i, f"other-{i}", phase, end=64 if i % 2 else 82, condition="idle"))
+    for metric in SCOPE_METRICS:
+        reports = cli.compare_runs(independent_scopes + other, metric=metric, seed=1)
+        assert [r["pairs"] for r in reports] == [10, 10]
+        assert not any(r["warnings"] for r in reports)
+
+
+def test_formal_charge_checks_cropped_views_of_one_recording(
+    tmp_path, independent_scopes, scope_view
+):
+    reused = list(independent_scopes)
+    for i in range(1, 20, 2):
+        base_phase = Decimal("1.1") + Decimal(i // 2) / 1000
+        assert reused[i]["rq4"]["pulses"][0]["overlap"]
+        reused[i] = scope_view(i, f"short-{i}", base_phase, end=64)
+        assert not reused[i]["rq4"]["pulses"][0]["overlap"]
+
+    # The scope phase agrees on [0, 64); only the longer view sees the command after 72 ms.
+    evidence = [r["capture"]["lcd_scs_evidence"] for r in reused]
+    assert len({e["source_edges_sha256"] for e in evidence}) == 20
+    assert len({e["window_edges_sha256"] for e in evidence}) == 10
+    assert len({r["capture"]["source_sha256"] for r in reused}) == 20
+    originals = [tmp_path / f"{r['run_id']}.edges.csv" for r in reused]
+    for metric in SCOPE_METRICS:
+        for sources in ([], originals):
+            with pytest.raises(ValueError, match="distinguishable acquisition evidence"):
+                cli.compare_runs(reused, metric=metric, seed=1, lcd_scs_sources=sources)
+    assert cli.compare_runs(reused, metric="rq4.transfer_count", seed=1)[0]["pairs"] == 10
+    pilot = [r | {"metadata": r["metadata"] | {"phase": "pilot"}} for r in reused[:4]]
+    assert any(
+        "distinguishable acquisition evidence" in warning
+        for warning in cli.compare_runs(pilot, metric="rq4.window_incremental_charge_uc", seed=1)[
+            0
+        ]["warnings"]
+    )
+
+    # Different integration bounds also overlap. The extra post-window command
+    # in the longer export cannot identify the acquisition of the shorter view.
+    partial = scope_view(1, "partial", Decimal("1.1"), end=67, start_sample=2)
+    with pytest.raises(ValueError, match="distinguishable acquisition evidence"):
+        cli.compare_runs(
+            [independent_scopes[0], partial, *independent_scopes[2:]],
+            metric=SCOPE_METRICS[0],
+            seed=1,
+        )
+
+
+def test_compare_uses_hash_matched_originals_to_distinguish_scopes(
+    tmp_path, independent_scopes, scope_view
+):
+    # These two scopes genuinely differ after the PPK2 window, within BOTH
+    # observations. The hash-matched original lets compare check that shared interval.
+    shifted = scope_view(1, "shifted", Decimal("1.1"), end=80, last_shift=Decimal("0.1"))
+    needs_original = [independent_scopes[0], shifted, *independent_scopes[2:]]
+    for metric in SCOPE_METRICS:
+        with pytest.raises(ValueError, match="--lcd-scs-source"):
+            cli.compare_runs(
+                needs_original,
+                metric=metric,
+                seed=1,
+                lcd_scs_sources=[tmp_path / "run-1.edges.csv"],
+            )
+        assert (
+            cli.compare_runs(
+                needs_original,
+                metric=metric,
+                seed=1,
+                lcd_scs_sources=[tmp_path / "run-0.edges.csv"],
+            )[0]["pairs"]
+            == 10
+        )
+    for run in needs_original:
+        save(tmp_path / f"{run['run_id']}.summary.json", run)
+    output = tmp_path / "report.json"
+    assert (
+        cli.main(
+            [
+                "compare",
+                str(tmp_path / "*.summary.json"),
+                "--metric",
+                "rq4.window_incremental_charge_uc",
+                "--lcd-scs-source",
+                str(tmp_path / "run-0.edges.csv"),
+                "-o",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    assert json.loads(output.read_text())[0]["warnings"] == []
+
+
+def test_cached_scope_ranges_and_originals_agree(tmp_path, independent_scopes):
+    # Version 2 has the file and PPK2 bindings, but no equal-range hashes.
+    legacy = json.loads(json.dumps(independent_scopes))
+    for run in legacy:
+        old = run["capture"]["lcd_scs_evidence"]
+        old["version"] = 2
+        del old["window_edges_sha256"], old["source_bounds_ms"]
+    with pytest.raises(ValueError, match="distinguishable acquisition evidence"):
+        cli.compare_runs(legacy, metric=SCOPE_METRICS[0], seed=1)
+    paths = [tmp_path / f"{r['run_id']}.edges.csv" for r in legacy]
+    assert (
+        cli.compare_runs(legacy, metric=SCOPE_METRICS[0], seed=1, lcd_scs_sources=paths)[0]["pairs"]
+        == 10
+    )
+    corrupted = json.loads(json.dumps(independent_scopes))
+    cached = corrupted[0]["capture"]["lcd_scs_evidence"]
+    cached["window_edges_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="disagrees with its original"):
+        cli.compare_runs(corrupted, metric=SCOPE_METRICS[1], seed=1, lcd_scs_sources=paths[:1])
+    cached["source_bounds_ms"] = ["0", "63"]
+    with pytest.raises(ValueError, match="verify LCD_SCS evidence"):
+        cli.compare_runs(corrupted, metric=SCOPE_METRICS[1], seed=1)
+
+
 def test_rq4_formal_total_validates_quality_without_trial_observations(tmp_path, reva_run):
     reva_run["metadata"]["phase"] = "formal-frozen"
     reva_run.update(rq="RQ4", source_recording="panel.csv", condition="retained", workload="mixed")
@@ -644,13 +815,69 @@ def test_scs_must_account_for_all_packets_in_a_d6_frame(tmp_path, reva_run):
     for packets, verified in (
         (rows, True),
         (rows[:-1], False),
+        (rows + [(42, Decimal("43.304"))], False),
         (rows[:-1] + [(38, Decimal("39.304"))], False),
     ):
         joint_scs(tmp_path, reva_run, transfers, commands + packets, (0, 64))
-        result = cli.summarize(save(tmp_path / "run.json", reva_run))["rq4"]
+        summary = cli.summarize(save(tmp_path / "run.json", reva_run))
+        result = summary["rq4"]
         assert result["lcd_scs_observed"] is verified
         assert (result["mean_isolated_incremental_uc"] is not None) is verified
         assert result["transfer_count"] == 1
+        if verified:
+            # Version 2 checked rounded timestamps and did not retain the D6 low samples.
+            evidence = summary["capture"]["lcd_scs_evidence"]
+            evidence["version"] = 2
+            del evidence["source_bounds_ms"], evidence["window_edges_sha256"]
+            with pytest.raises(ValueError, match="sampled D6 frame bounds"):
+                lcd_scs.check_independent_windows([summary], {})
+
+
+@pytest.mark.parametrize("chunk_rows", [901, 6400])
+def test_d6_packet_train_uses_sampled_low_bounds(tmp_path, reva_run, chunk_rows):
+    # At 100 kS/s the physical D6 rise at 9.0005 ms first reads high at
+    # 9.010 ms. The first packet can already be on the wire at that sample.
+    reva_run["sample_period_s"] = 0.00001
+    probes = reva_run["observations"]["reva"]
+    probes["panel_disp"] = {"start_ms": 0, "end_ms": 64, "high_ms": [[0, 64]]}
+    probes["haptic_gate"] = {"start_ms": 0, "end_ms": 64, "high_ms": []}
+    tiny = Decimal("0.000000000000000001")
+    rows = [
+        (
+            Decimal(i) / 100 + (tiny if i in (900, 3900) else 0),
+            110 if 4500 <= i < 4600 else 10,
+            "11001001" if 4500 <= i < 4600 else "11000011" if 901 <= i < 3900 else "11000001",
+        )
+        for i in range(6400)
+    ]
+    write_reva_samples(tmp_path, rows)
+    start = Decimal("9.0095")
+    subsequent = [start + Decimal("1.32") * j for j in range(1, 10)] + [
+        Decimal("24.1") + Decimal("1.32") * j for j in range(10)
+    ]
+    width = Decimal("1.304")
+    commands = [(t, t + Decimal("0.028")) for t in (8, 24, 40, 56)]
+    before, after = rows[900][0], rows[3900][0]
+    for first, last, valid in (
+        (before + tiny, after, True),
+        (before, after, False),
+        (before - tiny, after, False),
+        (start, after + tiny, False),
+        (start, Decimal("38.604"), True),
+    ):
+        starts = [first, *subsequent, last - width]
+        packets = [(t, t + width) for t in starts]
+        assert len(packets) == 21
+        joint_scs(tmp_path, reva_run, [(45, 46)], commands + packets, (0, 64))
+        result = cli.summarize(save(tmp_path / "run.json", reva_run), chunk_rows)["rq4"]
+        assert result["lcd_scs_observed"] is valid
+        assert (result["mean_isolated_incremental_uc"] is not None) is valid
+        assert result["transfer_count"] == 1
+    for unresolved in ("X", "-"):
+        rows[901] = (rows[901][0], 10, f"110000{unresolved}1")
+        write_reva_samples(tmp_path, rows)
+        with pytest.raises(ValueError, match="resolved levels"):
+            cli.summarize(save(tmp_path / "run.json", reva_run), chunk_rows)
 
 
 @pytest.mark.parametrize(

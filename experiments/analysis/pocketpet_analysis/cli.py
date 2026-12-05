@@ -125,9 +125,7 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
                 scs, reference, trace, start, end, matches
             )
             if physical_transfers:
-                scs_evidence = lcd_scs.source_evidence(
-                    scs_path, scs, reference, result["capture"]["samples_sha256"]
-                )
+                scs_evidence = lcd_scs.source_evidence(scs_path, scs, reference, result["capture"])
             else:
                 probes.pop("lcd_scs", None)
                 warnings.append(
@@ -334,6 +332,13 @@ def _parser() -> argparse.ArgumentParser:
     command = add("compare", "paired baseline-candidate comparison with 95%% bootstrap CIs")
     command.add_argument("summaries", type=Path, nargs="+")
     command.add_argument("--metric", default="total.charge_uc")
+    command.add_argument(
+        "--lcd-scs-source",
+        type=Path,
+        action="append",
+        default=[],
+        help="original joint edge CSV for overlapping RQ4 windows (repeat or supply a quoted glob)",
+    )
     add_bootstrap_options(command)
 
     command = add("phone-window", "extract RQ2 observations from a live phone JSONL log")
@@ -459,7 +464,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "compare":
             summaries = [_read_json(path) for path in _expand(args.summaries)]
             result = compare_runs(
-                summaries, metric=args.metric, seed=args.seed, resamples=args.resamples
+                summaries,
+                metric=args.metric,
+                seed=args.seed,
+                resamples=args.resamples,
+                lcd_scs_sources=_expand(args.lcd_scs_source),
             )
             _emit(result, args.output)
         elif args.command == "phone-window":

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from pocketpet_analysis import lcd_scs, rq2, rq3
@@ -44,11 +46,13 @@ def compare_runs(
     metric: str = "total.charge_uc",
     seed: int,
     resamples: int = DEFAULT_RESAMPLES,
+    lcd_scs_sources: Sequence[Path] = (),
 ) -> list[dict[str, Any]]:
     """Return one comparison per (rq, condition), built from complete matched pairs."""
     conditions = matched_pairs(summaries, metric=metric)
-    if metric in RQ4_TRANSFER_CHARGE:
-        lcd_scs.check_independent_windows(summaries)
+    originals = (
+        lcd_scs.read_originals(lcd_scs_sources, summaries) if metric in RQ4_TRANSFER_CHARGE else {}
+    )
     rq2.check_comparison_windows(
         [
             r
@@ -62,7 +66,7 @@ def compare_runs(
         ]
     )
     return [
-        _compare_condition(rq, condition, pairs, metric, seed, resamples)
+        _compare_condition(rq, condition, pairs, metric, seed, resamples, originals)
         for (rq, condition), pairs in conditions.items()
     ]
 
@@ -140,6 +144,7 @@ def _compare_condition(
     metric: str,
     seed: int,
     resamples: int,
+    originals: dict[str, lcd_scs.JointEdges],
 ) -> dict[str, Any]:
     baselines, candidates, warnings = [], [], []
     for pair_id, baseline, candidate in pairs:
@@ -154,6 +159,7 @@ def _compare_condition(
     runs = baselines + candidates
     if metric in RQ4_TRANSFER_CHARGE:
         _check_rq4_backgrounds(runs)
+        warnings.extend(lcd_scs.check_independent_windows(runs, originals))
     all_formal = all(run["metadata"]["phase"] == "formal-frozen" for run in runs)
     if all_formal and len(pairs) < MIN_FORMAL_PAIRS:
         for question in ("RQ2", "RQ3", "RQ4"):

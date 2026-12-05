@@ -51,22 +51,38 @@ time_ms,lcd_scs,transfer
 ```
 
 Use the full joint edge export for each analyzer acquisition and preserve its clock
-origin. The analyzer compares D4 at each PPK2 digital sample timestamp and counts
-all D4 pulses in the window, including ones between samples. For charge attribution,
+origin and timestamp precision. The analyzer compares D4 at each PPK2 digital
+sample timestamp and counts all D4 pulses in the window, including ones between
+samples. For charge attribution,
 any SCS assertion within an integrated sample counts as activity. An SCS or
 HAPTIC_EN assertion during the physical D4 pulse also excludes it from the isolated mean.
 
-Transfer-charge comparisons check the full analyzer waveform and the PPK2 interval
-used from it. Independent PPK2 runs can share a continuous analyzer recording when
-their half-open intervals are disjoint. A renamed or reformatted copy still identifies
-the same analyzer recording. Keep independently distinguishable acquisitions on file.
+Within each matched condition, independent PPK2 runs can use disjoint intervals from
+one continuous analyzer recording. If two PPK2 windows overlap on the analyzer
+clock, formal transfer-charge comparisons require a difference in SCS or D4 on an
+interval observed by both sources. An extra COM command after the shorter export
+ends gives no evidence about the shared interval.
+
+The summary hashes the full joint waveform and the portion used for charge. When
+the cached ranges cannot establish independence, supply the original edge CSVs.
+`compare` matches their byte hashes to the summaries and checks the joint levels
+over their common coverage. A formal comparison stops if the acquisitions remain
+indistinguishable. A pilot report flags insufficient evidence in its warnings.
+
+```sh
+uv run pocketpet-analysis compare "summaries/*.json" --metric rq4.window_incremental_charge_uc \
+  --lcd-scs-source "raw/*.edges.csv"
+```
 
 The current 1 MHz firmware sends two-byte
 commands and 162-byte row packets with 6 µs setup and 2 µs hold. The analyzer
 accepts complete high pulses of 24–48 µs or 1.304–2.608 ms, at least 6 µs low
 between transactions and a COM period between 1/66 s and 1/57 s. Each complete
-D6 frame must enclose 21 row packets. These bounds screen the waveform for this
-wire format. Verify SCLK, the M1 bit and DISP timing on the fitted board.
+D6 frame must account for 21 row packets. The first SCS assertion must follow the
+last sampled D6 low before the frame. The final packet can end at the next sampled
+low. At 100 kS/s, a low at 9.000 ms followed by a high at 9.010 ms is consistent
+with a packet starting at 9.0095 ms. Verify the physical SCLK, M1 and DISP timing
+on the fitted board.
 
 A quiet RQ2 window also needs HAPTIC_EN (U9.1) low throughout. A queued Find can still
 raise EN and configure U5 after the phone receives its write acknowledgement. A failed
@@ -229,9 +245,12 @@ For pulse analysis alone use `"rq4": {}`. Each high pulse reports start, end, ch
 A full snapshot covers every update due at submission. Updates with different first receipt times need distinct transfer starts. The earlier snapshot must have been submitted before the next update became due. This rule also applies when the operator omits a pulse index. Only the final outstanding updates can have a null receipt. An indexed submission needs a connected marker even if delivery failed. Regenerate older RQ4 summaries with `summarize` before comparing freshness or hold metrics. For formal comparisons, record the original `source_recording` for each run and collect at least ten independent matched pairs per condition.
 
 Pilot transfer counts can use older summaries with the required marker evidence.
-For a revA transfer-charge comparison that uses SCS, regenerate summaries that
-predate `lcd_scs_evidence.version` 2 from each PPK2 capture and its full joint
-edge CSV. The summary binds the source transitions to the analyzed PPK2 waveform.
+Version 3 of `lcd_scs_evidence` stores the analyzer coverage and the hash of the
+measured interval. Version 2 retains its PPK2 binding and can verify disjoint
+windows with no pixel writes. For overlapping version 2 windows with no pixel writes,
+supply the hash-matched original edge CSVs or regenerate the summaries. A version 2
+run with pixel writes needs a new summary to check the exact D6 low samples.
+Earlier versions require a new summary from each PPK2 capture and its joint edge CSV.
 
 Use the same update schedule, freshness limit, feedback settings and animation behavior for immediate and batched runs. Use separate conditions for the display policy held fixed in each pair. Repeat the measurement for retention alone and for retention with batching. Example comparison metrics are `rq4.transfer_count`, `rq4.window_incremental_charge_uc`, `rq4.mean_isolated_incremental_uc`, `rq4.max_observed_hold_ms` and `rq4.freshness_failures`.
 
