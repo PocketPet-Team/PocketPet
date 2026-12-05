@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import re
 from collections import defaultdict
 from fractions import Fraction
 from itertools import pairwise
@@ -26,6 +27,7 @@ FIELDS = {
 }
 
 QUIET_MARKERS = {"button", "haptic", "transfer"}
+PHONE_IMPORT_VERSION = 1
 PHONE_TRAFFIC = {
     "panelStatusRequested",
     "panelStatus",
@@ -135,11 +137,16 @@ def _capture_spans_ms(capture: dict, formal: bool) -> tuple[Fraction, Fraction, 
     return measured_span, samples * period_ms, period_ms
 
 
-def _check_phone_window(window: dict | None, summary: dict) -> tuple[int, Fraction] | None:
+def _check_phone_window(
+    window: dict | None, summary: dict, quiet: bool
+) -> tuple[int, Fraction] | None:
     formal = summary["metadata"]["phase"] == "formal-frozen"
     if window is None:
         if formal:
-            raise ValueError("formal RQ2 runs need synchronized phone_window bounds and session")
+            raise ValueError(
+                "formal RQ2 runs need synchronized phone_window bounds and session. "
+                "Import the original phone log with phone-window"
+            )
         return None
     if not isinstance(window, dict):
         raise ValueError("phone_window must be an object")
@@ -165,7 +172,10 @@ def _check_phone_window(window: dict | None, summary: dict) -> tuple[int, Fracti
     if formal or "capture_sha256" in window:
         digest = window.get("capture_sha256")
         if not isinstance(digest, str) or digest.lower() != capture.get("sha256"):
-            raise ValueError("phone_window must be bound to this PPK2 CSV with --capture")
+            raise ValueError(
+                "phone_window must be bound to this PPK2 CSV with --capture. "
+                "Import the original phone log with phone-window"
+            )
     if formal or "phone_at_capture_start_ms" in window:
         anchor = window.get("phone_at_capture_start_ms")
         if type(anchor) is not int or anchor < 0:
@@ -173,6 +183,23 @@ def _check_phone_window(window: dict | None, summary: dict) -> tuple[int, Fracti
         capture_end = anchor + measured_span
         if max(abs(start - anchor), abs(end - capture_end)) > tolerance_ms:
             raise ValueError("phone_window bounds disagree with the synchronized PPK2 start")
+        if formal:
+            evidence = window.get("import_evidence")
+            if not (
+                isinstance(evidence, dict)
+                and type(evidence.get("version")) is int
+                and evidence["version"] == PHONE_IMPORT_VERSION
+                and evidence.get("quiet_checked") is quiet
+                and evidence.get("session_complete") is True
+                and isinstance(evidence.get("log_sha256"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", evidence["log_sha256"])
+                and "clear_after_ms" in window
+                and "clear_before_ms" in window
+            ):
+                raise ValueError(
+                    "import phone-window again from the original phone log after sessionEnded "
+                    "to verify session preflight and traffic for this RQ2 window"
+                )
         if "clear_after_ms" in window or "clear_before_ms" in window:
             before, after = window.get("clear_after_ms"), window.get("clear_before_ms")
             if not (
@@ -181,10 +208,6 @@ def _check_phone_window(window: dict | None, summary: dict) -> tuple[int, Fracti
                 raise ValueError("invalid phone traffic bounds from phone-window")
             if anchor <= before or capture_end > after:
                 raise ValueError("phone traffic overlaps the actual PPK2 capture")
-        elif formal and (anchor < start or capture_end > end):
-            raise ValueError(
-                "import phone-window again to check traffic outside the selected bounds"
-            )
         clock = capture.get("sample_clock", {})
         if formal and (
             clock.get("version") != SAMPLE_CLOCK_VERSION
@@ -199,7 +222,7 @@ def check_window(observation: dict, summary: dict) -> dict:
     quiet = observation.get("quiet", True)
     _check_capture(summary, quiet)
     window = observation.get("phone_window")
-    _check_phone_window(window, summary)
+    _check_phone_window(window, summary, quiet)
     return _check_parameters(observation) | {"quiet": quiet, "phone_window": window}
 
 
@@ -211,9 +234,10 @@ def check_comparison_windows(runs: list[dict]) -> None:
         window = run.get("rq2")
         if not isinstance(window, dict):
             raise ValueError(f"summarize {run['run_id']!r} with its RQ2 window observations")
-        _check_capture(run, window.get("quiet", True))
+        quiet = window.get("quiet", True)
+        _check_capture(run, quiet)
         phone = window.get("phone_window")
-        aligned = _check_phone_window(phone, run)
+        aligned = _check_phone_window(phone, run, quiet)
         if run["metadata"]["phase"] == "formal-frozen":
             check_new_capture(run, captures, require_source=False)
         if phone is not None:
@@ -379,7 +403,7 @@ def phone_window(
             t = row["phone_ms"]
             if type(t) is not int or t < 0 or t < previous:
                 raise ValueError("phone log timestamps must be nonnegative and ordered")
-            if row["event"] == "sessionStarted" and rows:
+            if rows and (row["event"] == "sessionStarted" or rows[-1]["event"] == "sessionEnded"):
                 raise ValueError("select a single phone session")
             rows.append(row)
             previous = t
@@ -417,16 +441,16 @@ def phone_window(
     epoch = rows[first]["link_epoch"]
     if type(epoch) is not int or epoch <= 0:
         raise ValueError("missing established link at initial parameter read")
+    # BenchCentral clears its power-run issue only when a new session begins.
     for row in rows:
-        if row.get("link_epoch") == epoch and (
-            row["event"] == "sensorSleepUnverified"
-            or (
-                row["event"] == "sensorSleep" and row.get("details", {}).get("verified") is not True
-            )
+        event = row["event"]
+        details = row.get("details", {})
+        if event == "sensorSleepUnverified" or (
+            event == "sensorSleep" and details.get("verified") is not True
         ):
             raise ValueError("BMA400 sleep was not verified for this power run")
-        if row.get("link_epoch") == epoch and (
-            row["event"] == "panelStatus" and row.get("details", {}).get("available") is not True
+        if event == "panelUnavailable" or (
+            event == "panelStatus" and details.get("available") is not True
         ):
             raise ValueError("panel unavailable during the power session")
     invalid = {
@@ -440,8 +464,6 @@ def phone_window(
     }
     if any(r["link_epoch"] != epoch or r["event"] in invalid for r in rows[first : subsequent + 1]):
         raise ValueError("the reads must share one uninterrupted link")
-    if any(r["event"] == "panelUnavailable" for r in rows[first : subsequent + 1]):
-        raise ValueError("panel unavailable between the RQ2 bracketing reads")
     if any(
         r["event"] in ("parametersReceived", "parametersRequested")
         for r in rows[first + 1 : request]
@@ -489,9 +511,10 @@ def phone_window(
         if rows[0]["event"] == "sessionStarted"
         else None
     )
+    complete_session = rows[0]["event"] == "sessionStarted" and rows[-1]["event"] == "sessionEnded"
     if recorded_session:
         session_id = recorded_session
-    elif rows[0]["event"] == "sessionStarted" and rows[-1]["event"] == "sessionEnded":
+    elif complete_session:
         # A legacy log has no UUID. Formatting and line endings can change across copies.
         canonical = hashlib.sha256()
         for row in rows:
@@ -533,6 +556,12 @@ def phone_window(
             phone_at_capture_start_ms=phone_at_capture_start_ms,
             clear_after_ms=before,
             clear_before_ms=after,
+            import_evidence={
+                "version": PHONE_IMPORT_VERSION,
+                "log_sha256": digest.hexdigest(),
+                "quiet_checked": quiet,
+                "session_complete": complete_session,
+            },
         )
     observation["observed_lfclk"] = _check_parameters(observation)["observed_lfclk"]
     if not quiet:

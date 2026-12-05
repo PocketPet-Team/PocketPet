@@ -282,11 +282,17 @@ uv run pocketpet-analysis phone-window phone.jsonl --start-ms 15000 --end-ms 250
 
 Place the resulting object at `observations.rq2`. Supply the phone time of the first exported PPK2 sample from the independent synchronization reference and retain that reference with the run. The importer binds the CSV hash to the session, link epoch and selected interval. It records the bracketing reads or nearer quiet-window traffic in `clear_after_ms` and `clear_before_ms`. The measured window starts at the synchronized first sample and ends one period after the last CSV timestamp. Its duration, the integrated sample duration and the selected phone duration must agree within one phone millisecond plus one PPK2 sample period, inclusive. The full measured interval must stay clear of intervening phone traffic. Selected and measured windows in a session may touch at their endpoints and must otherwise be disjoint.
 
-An older bound observation can be reused when the entire measured window fits inside its selected interval. If it extends beyond that interval, run `phone-window` again on the original log. Older pilot observations without bounds remain readable with unverified timing. For a session recorded before the app wrote session IDs, use the complete log from start to end. The importer hashes its normalized JSON rows so copies retain the same identity. Partial legacy logs remain available for pilot timing using their file hash.
+For formal runs, stop the phone recording and import its complete JSONL. The bound
+window's `import_evidence` records the log hash, importer version, session completion
+and quiet-check mode. If an older observation or summary lacks this evidence, run
+`phone-window` on the original log, replace `observations.rq2` and run `summarize`
+again. Devices without Panel Status can use the same procedure. For older logs
+without session IDs, the importer derives the session ID from the normalized
+JSON rows. Partial legacy logs support pilot timing only.
 
 The analyzer counts adjacent decimal timestamp steps across the full CSV. It uses the declared period when supplied and the median step otherwise. Regularity, dropped samples, elapsed time and phone-window bounds are checked on that same decimal clock. The capture summary retains the endpoints, period, method and evidence version in `sample_clock`. Regenerate formal RQ2 summaries that predate this timing evidence from the original CSV, including runs that previously appeared to pass.
 
-A disconnect, service invalidation, changed link epoch, overlapping parameter read or changed parameter count invalidates the window. Supply the configured calibration period for RC. For legacy firmware, add `--lfclk RC` or `--lfclk crystal` from an independent boot observation. A manual label must agree with any packet clock.
+A disconnect, service invalidation, changed link epoch, overlapping parameter read or changed parameter count between the bracketing reads invalidates the window. An unavailable Panel Status, ATT `0x82` or unverified sensor sleep anywhere in the recording invalidates the whole power session, including windows on a reconnected link. After recovery, start a new phone session. Supply the configured calibration period for RC. For legacy firmware, add `--lfclk RC` or `--lfclk crystal` from an independent boot observation. A manual label must agree with any packet clock.
 
 Windows default to quiet. The phone importer rejects Find traffic (including an outstanding write), state notifications and subscription activity in the window. The charge check requires the button, haptic and transfer lines in the marker map and rejects active event samples. For a deliberately active workload, declare it before collection and use `--allow-activity` (`quiet: false` in a manual observation). Compare runs of the same window type. Old summaries with incomplete marker evidence must be regenerated from the capture for quiet comparisons.
 
