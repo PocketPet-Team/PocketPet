@@ -185,6 +185,10 @@ static void check_panel_faults(const struct bt_gatt_attr *state)
 
     k_work_submit(&blocker);
     zassert_ok(k_sem_take(&queue_blocked, K_MSEC(50)));
+    before = rows;
+    k_msleep(CONFIG_POCKETPET_PANEL_REFRESH_S * MSEC_PER_SEC + 100);
+    zassert_equal(rows, before + 168, "a blocked system workqueue delayed the static rewrite");
+    zassert_true(panel_available_for_bench());
     before = inversions;
     zassert_ok(gpio_emul_input_set_dt(&warning, 0));
     k_msleep(80);

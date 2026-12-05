@@ -49,6 +49,13 @@ static int64_t written_at;
 static void redraw(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(redraw_work, redraw);
 
+#if SWITCHED && DT_NODE_HAS_STATUS(DT_ALIAS(pocketpet_battery_warning), okay)
+static struct k_work_q supply_queue;
+#define MAINTENANCE_QUEUE (&supply_queue)
+#else
+#define MAINTENANCE_QUEUE (&k_sys_work_q)
+#endif
+
 #if SERIAL_LINK
 static void recover_link(struct k_work *work);
 static K_WORK_DEFINE(link_fault_work, recover_link);
@@ -165,9 +172,8 @@ static void shut_down(void)
 }
 
 #if DT_NODE_HAS_STATUS(WARNING, okay)
-/* A blocking motor I2C transfer on the system workqueue must not delay
- * removing LCD power. The link thread still owns every SPI transaction. */
-static struct k_work_q supply_queue;
+/* Motor I2C on the system workqueue must not delay a power cut or the
+ * maintenance rewrite. The link thread still owns every SPI transaction. */
 static Z_KERNEL_STACK_DEFINE_IN(supply_stack, 1024, Z_GENERIC_SECTION(.noinit.panel_supply));
 
 static int start_supply_queue(void)
@@ -349,7 +355,7 @@ static int put_frame(void)
     }
     written_at = k_uptime_get();
     if (REFRESH_MS) {
-        (void)k_work_reschedule(&redraw_work, K_MSEC(REFRESH_MS));
+        (void)k_work_reschedule_for_queue(MAINTENANCE_QUEUE, &redraw_work, K_MSEC(REFRESH_MS));
     }
     return 0;
 }

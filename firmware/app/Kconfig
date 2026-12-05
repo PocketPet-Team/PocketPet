@@ -128,15 +128,16 @@ config POCKETPET_MEMORY_LCD
 config POCKETPET_PANEL_REFRESH_S
 	int "Rewrite a held frame after this many seconds"
 	depends on POCKETPET_PANEL
-	range 1 7199 if DT_HAS_POCKETPET_SHARP_MEMORY_LCD_ENABLED
+	range 1 7140 if DT_HAS_POCKETPET_SHARP_MEMORY_LCD_ENABLED
 	range 0 7200
 	default 3600 if DT_HAS_SHARP_LS0XX_ENABLED || DT_HAS_POCKETPET_SHARP_MEMORY_LCD_ENABLED
 	default 0
 	help
 	  A SHARP Memory LCD needs its static image rewritten within two
 	  hours. The panel code rewrites the last frame once this long has
-	  passed without a pixel write, whichever profile drew it. 0 never
-	  rewrites; use it only for panels without that limit.
+	  passed without a pixel write, whichever profile drew it. The serial
+	  SHARP link reserves a minute for LF-clock error and frame delivery.
+	  Use 0 only for panels without a rewrite requirement.
 
 config POCKETPET_INKY
 	def_bool POCKETPET_COMPANION && POCKETPET_PANEL
