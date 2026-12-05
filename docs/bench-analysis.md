@@ -226,7 +226,12 @@ Record each scheduled routine update once. Match it to the first phone receipt c
 
 For pulse analysis alone use `"rq4": {}`. Each high pulse reports start, end, charge above the background of each state traversed, and whether another event was active. The sum over pulse windows includes concurrent activity. The isolated mean uses only pulses with no other marked event. Two submissions sharing one high pulse are indistinguishable. A disconnect or failed submission can also end the pulse. Use the phone record to verify delivery.
 
-A full snapshot covers every update due at submission. Updates with different first receipt times need distinct transfer starts. The earlier snapshot must have been submitted before the next update became due. This rule also applies when the operator omits a pulse index. Only the final outstanding updates can have a null receipt. An indexed submission needs a connected marker even if delivery failed. Regenerate older RQ4 summaries with `summarize` before comparing freshness or hold metrics. For formal comparisons, record the original `source_recording` for each run and collect at least ten independent matched pairs per condition. Older pilot summaries still support pulse and charge comparisons using their recorded CSV hashes.
+A full snapshot covers every update due at submission. Updates with different first receipt times need distinct transfer starts. The earlier snapshot must have been submitted before the next update became due. This rule also applies when the operator omits a pulse index. Only the final outstanding updates can have a null receipt. An indexed submission needs a connected marker even if delivery failed. Regenerate older RQ4 summaries with `summarize` before comparing freshness or hold metrics. For formal comparisons, record the original `source_recording` for each run and collect at least ten independent matched pairs per condition.
+
+Pilot transfer counts can use older summaries with the required marker evidence.
+For a revA transfer-charge comparison that uses SCS, regenerate summaries that
+predate `lcd_scs_evidence.version` 2 from each PPK2 capture and its full joint
+edge CSV. The summary binds the source transitions to the analyzed PPK2 waveform.
 
 Use the same update schedule, freshness limit, feedback settings and animation behavior for immediate and batched runs. Use separate conditions for the display policy held fixed in each pair. Repeat the measurement for retention alone and for retention with batching. Example comparison metrics are `rq4.transfer_count`, `rq4.window_incremental_charge_uc`, `rq4.mean_isolated_incremental_uc`, `rq4.max_observed_hold_ms` and `rq4.freshness_failures`.
 
