@@ -121,6 +121,8 @@ The optional top-level `source_recording` path identifies the original, untrimme
 
 For a CSV crop, each GPIO in the manifest's marker map must be present in the parent and match sample by sample. Packed and separate digital columns are equivalent, including mixed (`X`) and undriven (`-`) levels. If a file includes both packed and individual digital columns, each repeated level must agree on every row. A current-only analysis can use an analog-only source. The capture summary records how it checked the source in `source_check` and keeps the waveform fingerprint independent of the marker layout for duplicate detection.
 
+For formal RQ4 total charge, use the complete source CSV or declare the planned integration interval in `metadata.rq4_charge_window_ms` as `[start_ms, exclusive_end_ms]`. The first sample and the end of the final sample must match those bounds. All runs in a condition must cover the same duration. For formal RQ2, regenerate older phone windows from the original completed session JSONL before summarizing. [Phone-window import](../../docs/bench-analysis.md#import-a-phone-window)
+
 ### Logic markers
 
 The firmware drives PPK2 logic inputs so the analysis can tell what the tag was doing:
@@ -128,7 +130,7 @@ The firmware drives PPK2 logic inputs so the analysis can tell what the tag was 
 - `state_channels` lists the channels that carry a binary state code, least significant first. `states` names each code. With channels `[0, 1]`, code 2 means D1 high and D0 low.
 - `events` maps a channel to an event name. The firmware holds the channel high for as long as the event lasts.
 
-Which GPIO drives which PPK2 channel is not fixed yet, so each manifest states its own mapping. A manifest with no `markers` block treats the capture as one state called `run`.
+For compact-revA RQ2/RQ4, `prepare` and `summarize` default to the packaged eight-channel map. Remapped leads must retain both ordered state bits, all four states, six events and active-low battery warning. Formal fixed-feedback runs need the FPC SCS, SCLK, SI and DISP levels captured with D4, the full PPK2 reference, and the qualified carrier setup. Set `observations.reva.lcd_scs.fpc_edge_csv` to the original joint edge export. Quiet RQ2 also needs a verified low HAPTIC_EN. RQ4 isolated transfer charge needs HAPTIC_EN and the same background probes, sample period and matched conditions throughout the comparison. Formal RQ4 totals require resolved markers and continuous sampling even with no `observations.rq4`. For other runs an omitted `markers` block treats the capture as one state called `run`. [Marker map](pocketpet_analysis/compact-revA-markers.json) · [FPC wiring and manifest examples](../../docs/bench-analysis.md#compact-reva-logic-probes)
 
 ## What `summarize` computes
 
@@ -147,6 +149,8 @@ Batch `summarize --output-dir` requires distinct, portable output names and refu
 `compare` groups summaries by `rq` and `condition`, pairs them by `pair_id`, and refuses a pair whose two runs differ in `board_rev`, `board_id`, `supply_v`, `phone_model`, `os_version` or `workload`. It reports the mean within-pair difference (candidate minus baseline) of `--metric`, which defaults to `total.charge_uc`, and the relative change, each with a 95% bootstrap-t interval that resamples whole pairs.
 
 The output carries `board_revs` and both sets of firmware SHAs. Formal RQ2, RQ3 and RQ4 comparisons require at least ten complete pairs per condition. RQ3 and RQ4 also require the original `source_recording` for every run. Repeated acquisitions under different roles, filenames or pair IDs invalidate the comparison. See the [bench analysis guide](../../docs/bench-analysis.md) for clock-window, advertising and transfer checks.
+
+For formal revA RQ2/RQ4, use the full native analyzer export and set `observations.reva.lcd_scs.ppk2_offset_ms` separately for each run. The comparison checks all five raw levels between shared D4 edges for translated or cropped duplicates. Distinct physical windows may share an original. When compact summaries lack comparable coverage, pass the original exports to `compare` or `clock-savings` with `--lcd-scs-source "raw/*.edges.csv"`. Regenerate older formal summaries to record native timing, idle levels and partial TP11 observations. For RQ2, record the fitted LF network, attach the generated RC application `zephyr/.config` at `observations.rq2.lf_build_config`, and retain any required drift qualification. [Joint acquisition evidence](../../docs/bench-analysis.md#compact-reva-logic-probes) · [Clock assembly and qualification](../../docs/bench-analysis.md#rq2-clock-and-connection-interval)
 
 For two pairs with different observed effects, the point estimate remains available and the bootstrap-t interval is null. Every resample with nonzero spread contains both original observations.
 

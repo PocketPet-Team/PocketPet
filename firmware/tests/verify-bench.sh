@@ -10,21 +10,56 @@ strict=-DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
 
 run_qemu() {
     local image=$1 transcript=$2
-    python3 - "$image" "$transcript" "${3:-lm3s6965evb}" "${4:-5}" <<'PY'
+    python3 - "$image" "$transcript" "${3:-lm3s6965evb}" "${4:-5}" "${5:-PROJECT EXECUTION SUCCESSFUL}" <<'PY'
+import os
+import re
+import selectors
+import signal
 import subprocess
 import sys
 from pathlib import Path
+from time import monotonic
 
 cmd = ["qemu-system-arm", "-machine", sys.argv[3], "-nographic", "-icount",
        "shift=0,align=off,sleep=off", "-kernel", sys.argv[1]]
-try:
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=int(sys.argv[4]))
-    output = result.stdout
-except subprocess.TimeoutExpired as timeout:
-    # A completed Zephyr application remains in its idle thread.
-    output = timeout.stdout or b""
+output = bytearray()
+expected = re.compile(sys.argv[5].encode())
+error = "QEMU replay timed out"
+deadline = monotonic() + int(sys.argv[4])
+with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                      start_new_session=True) as proc, selectors.DefaultSelector() as selector:
+    selector.register(proc.stdout, selectors.EVENT_READ)
+    pending = b""
+    try:
+        while (remaining := deadline - monotonic()) > 0 and selector.select(remaining):
+            chunk = os.read(proc.stdout.fileno(), 8192)
+            if not chunk:
+                error = "QEMU exited before the expected result"
+                break
+            output.extend(chunk)
+            if monotonic() >= deadline:
+                break
+            lines = (pending + chunk).split(b"\n")
+            pending = lines.pop()
+            if any(line.rstrip(b"\r") == b"PROJECT EXECUTION FAILED" for line in lines):
+                error = "Zephyr reported a failed replay"
+                break
+            if any(expected.fullmatch(line.rstrip(b"\r")) for line in lines):
+                error = None
+                break
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # Darwin can report EPERM for an exited group leader awaiting wait().
+            if proc.poll() is None:
+                proc.kill()
 Path(sys.argv[2]).write_bytes(output)
 print(output.decode(errors="replace"))
+if error:
+    sys.exit(error)
 PY
 }
 
@@ -34,6 +69,37 @@ out="$BENCH_BUILD_DIR/inky-replay"
 run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 20
 grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/replay.log"
 grep -q "PASS: all 16 Inky clips" "$out/replay.log"
+
+# The same replay behind the compact board's panel supply and haptic gate,
+# through the application's serial LCD link. The panel model spends bus time on
+# every transfer, so this run takes longer than the others.
+out="$BENCH_BUILD_DIR/inky-gated"
+"${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \
+    "-DBMA400_API_DIR=$BMA400_API_DIR" -DEXTRA_DTC_OVERLAY_FILE=gated.overlay \
+    -DEXTRA_CONF_FILE=gated.conf "$strict"
+run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 180
+grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/replay.log"
+grep -q "PASS: panel held dark through a boot under a battery warning" "$out/replay.log"
+grep -q "PASS: haptic gate start-up retry and veto" "$out/replay.log"
+grep -q "PASS: a battery warning voids the Finds accepted before it" "$out/replay.log"
+grep -q "PASS: [0-9]* COM polarity changes" "$out/replay.log"
+grep -q "PASS: panel supply before the first frame" "$out/replay.log"
+grep -q "PASS: 15 Inky clips on the switched panel" "$out/replay.log"
+grep -q "PASS: missed COM deadlines blank DISP" "$out/replay.log"
+
+out="$BENCH_BUILD_DIR/reva-boot"
+for sensor in ready offline awake; do
+    offline=OFF
+    awake=OFF
+    if [[ $sensor == offline ]]; then offline=ON; fi
+    if [[ $sensor == awake ]]; then awake=ON; fi
+    "${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \
+        "-DBMA400_API_DIR=$BMA400_API_DIR" "$strict" -DEXTRA_DTC_OVERLAY_FILE=gated.overlay \
+        -DCONF_FILE=boot.conf -DEXTRA_CONF_FILE=gated.conf "-DTEST_SENSOR_OFFLINE=$offline" "-DTEST_SENSOR_AWAKE=$awake"
+    run_qemu "$out/zephyr/zephyr.elf" "$out/boot-$sensor.log" mps2-an385 20
+    grep -q "PASS - test_first_frame_and_warm_sensor" "$out/boot-$sensor.log"
+    grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/boot-$sensor.log"
+done
 
 out="$BENCH_BUILD_DIR/inky-poll"
 "${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \
@@ -52,7 +118,8 @@ for poll in n y; do
         "-DEXTRA_CONF_FILE=$repo/firmware/app/rq4-$profile.conf" \
         "-DBMA400_API_DIR=$BMA400_API_DIR" "-DDTC_OVERLAY_FILE=$repo/firmware/app/bench-virtual.overlay" \
         "-DCONFIG_POCKETPET_MOTION_POLL=$poll" "$strict"
-    run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log"
+    run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" lm3s6965evb 5 \
+        'PASS: active sensor, [0-9]+ samples, display updates and motor start/stop'
     grep -q 'PASS: active sensor' "$out/replay.log"
     notifications=2
     if [[ $profile == batched ]]; then notifications=1; fi
@@ -80,7 +147,7 @@ rig="$repo/experiments/replay-controller/zephyr"
 out="$BENCH_BUILD_DIR/rig-qemu"
 "${compile[@]}" -b qemu_cortex_m3 -d "$out" "$rig" -- "-DTRIAL_SOURCE=$TRIAL_SOURCE" \
     -DDTC_OVERLAY_FILE=virtual.overlay -DRIG_EMULATE=ON "$strict"
-run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log"
+run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" lm3s6965evb 5 'Schedule complete; reset to rearm'
 python3 - "$out/replay.log" <<'PY'
 import re
 import sys

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		FB100000000000000000000E /* PetUUID.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC100000000000000000000E /* PetUUID.swift */; };
 		AA0200000000000000000001 /* PetArt.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA0100000000000000000001 /* PetArt.xcassets */; };
 		AA0200000000000000000002 /* ResearchScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0100000000000000000002 /* ResearchScreen.swift */; };
 		FB0000000000000000000003 /* BenchReconnect.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000003 /* BenchReconnect.swift */; };
@@ -28,6 +29,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		FC100000000000000000000E /* PetUUID.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PetUUID.swift; sourceTree = "<group>"; };
 		AA0100000000000000000001 /* PetArt.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = PetArt.xcassets; sourceTree = "<group>"; };
 		AA0100000000000000000002 /* ResearchScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResearchScreen.swift; sourceTree = "<group>"; };
 		FC0000000000000000000003 /* BenchReconnect.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BenchReconnect.swift; sourceTree = "<group>"; };
@@ -114,6 +116,7 @@
 				EC0000000000000000000004 /* CompanionTrace.swift */,
 				EC0000000000000000000003 /* CompanionModel.swift */,
 				EC0000000000000000000002 /* CompanionRadio.swift */,
+				FC100000000000000000000E /* PetUUID.swift */,
 				5841797778433AC23B3086D6 /* TrialApp.swift */,
 				FC0000000000000000000002 /* BenchScreen.swift */,
 				FC0000000000000000000001 /* BenchCentral.swift */,
@@ -204,6 +207,7 @@
 				EB0000000000000000000004 /* CompanionTrace.swift in Sources */,
 				EB0000000000000000000003 /* CompanionModel.swift in Sources */,
 				EB0000000000000000000002 /* CompanionRadio.swift in Sources */,
+				FB100000000000000000000E /* PetUUID.swift in Sources */,
 				EB0000000000000000000001 /* CompanionState.swift in Sources */,
 				FB0000000000000000000002 /* BenchScreen.swift in Sources */,
 				FB0000000000000000000001 /* BenchCentral.swift in Sources */,

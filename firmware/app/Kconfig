@@ -116,6 +116,29 @@ config POCKETPET_PANEL
 	  Updates on boot, button and routine state ticks. Supply a byte-aligned
 	  monochrome panel with driver-managed VCOM in the board overlay.
 
+config POCKETPET_MEMORY_LCD
+	def_bool POCKETPET_PANEL && DT_HAS_POCKETPET_SHARP_MEMORY_LCD_ENABLED
+	select SPI
+	select NRFX_GPPI if BOARD_POCKETPET_COMPACT_REVA
+	help
+	  Drive the panel through the application's serial link, which keeps
+	  COM inversion on a fixed schedule during pixel writes and can stop
+	  its bus traffic before the panel supply is switched off.
+
+config POCKETPET_PANEL_REFRESH_S
+	int "Rewrite a held frame after this many seconds"
+	depends on POCKETPET_PANEL
+	range 1 7140 if DT_HAS_POCKETPET_SHARP_MEMORY_LCD_ENABLED
+	range 0 7200
+	default 3600 if DT_HAS_SHARP_LS0XX_ENABLED || DT_HAS_POCKETPET_SHARP_MEMORY_LCD_ENABLED
+	default 0
+	help
+	  A SHARP Memory LCD needs its static image rewritten within two
+	  hours. The panel code rewrites the last frame once this long has
+	  passed without a pixel write, whichever profile drew it. The serial
+	  SHARP link reserves a minute for LF-clock error and frame delivery.
+	  Use 0 only for panels without a rewrite requirement.
+
 config POCKETPET_INKY
 	def_bool POCKETPET_COMPANION && POCKETPET_PANEL
 	depends on $(dt_node_int_prop_int,pocketpet-panel,width) = 144
@@ -130,6 +153,10 @@ config POCKETPET_DISPLAY_RETAIN
 
 config POCKETPET_MOTION
 	bool "Enable BMA400 acquisition through the pocketpet-motion alias"
+	select I2C
+
+config POCKETPET_MOTION_SLEEP
+	def_bool $(dt_alias_enabled,pocketpet-sensor-irq) && !POCKETPET_MOTION
 	select I2C
 
 if POCKETPET_MOTION
@@ -187,6 +214,14 @@ config POCKETPET_MOTOR
 	bool "Play Find feedback on a DRV2605 ERM actuator"
 	select I2C
 	select HAPTICS
+
+config POCKETPET_HAPTIC_INTERLOCK
+	def_bool POCKETPET_MOTOR && DT_HAS_POCKETPET_HAPTIC_GATE_ENABLED
+	select FLASH
+	select FLASH_MAP
+	select FLASH_PAGE_LAYOUT
+	select NVS
+	select SETTINGS
 
 if POCKETPET_MOTOR
 config POCKETPET_ERM_LIBRARY

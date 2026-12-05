@@ -28,6 +28,17 @@ static void remove_at(struct tag_queue *queue, size_t index)
             (queue->count - index) * sizeof(queue->events[0]));
 }
 
+void tag_queue_discard_finds(struct tag_queue *queue)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < queue->count; ++i) {
+        if (queue->events[i] != TAG_FIND) {
+            queue->events[kept++] = queue->events[i];
+        }
+    }
+    queue->count = kept;
+}
+
 bool tag_queue_push(struct tag_queue *queue, enum tag_event event)
 {
     /* A displayed press must always get its matching tap or hold, even if

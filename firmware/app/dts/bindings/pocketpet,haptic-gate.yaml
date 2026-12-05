@@ -1,0 +1,46 @@
+description: |
+  Latched enable for the pocketpet-motor haptic driver.
+
+  The driver's EN pin is the output of a latch. Raising the enable request
+  releases the latch's clear input, and a rising edge on the arm line then
+  sets EN. Lowering the request clears the latch at once, whatever the
+  driver's registers hold. The firmware opens the gate for each effect and
+  closes it afterwards. With EN high it resets the driver, programs the ERM
+  values of the pocketpet-motor node and reads every register back before it
+  sets GO, because the driver can lose its configuration while the tag keeps
+  running.
+
+  Mark the driver node zephyr,deferred-init. The gate code addresses the chip
+  itself, and Zephyr's driver must not touch it at boot while EN is low.
+
+  The board needs a pocketpet-battery-warning alias. That input is the
+  board's veto: while it is active the latch stays clear, so no effect starts.
+  Any edge on it closes the gate, ends a running effect and cancels every
+  Find accepted before the edge. If GO could still be set behind the closed
+  latch, subsequent ARM pulses require a full tag power cycle.
+
+compatible: "pocketpet,haptic-gate"
+
+properties:
+  enable-gpios:
+    type: phandle-array
+    required: true
+    description: Enable request. Inactive clears the latch.
+
+  arm-gpios:
+    type: phandle-array
+    required: true
+    description: Arm strobe. An inactive-to-active edge sets the latch.
+
+  guard-us:
+    type: int
+    required: true
+    description: |
+      Wait after raising the enable request and length of the arm pulse, in
+      microseconds.
+
+  startup-us:
+    type: int
+    required: true
+    description: |
+      Wait from the arm pulse to the first I2C transfer, in microseconds.

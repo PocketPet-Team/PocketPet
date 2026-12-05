@@ -46,6 +46,27 @@ def definition(tmp_path, **changes):
     return load_definition(write_definition(tmp_path, **changes))
 
 
+@pytest.mark.parametrize("question", ["RQ2", "RQ4"])
+def test_compact_reva_plan_carries_full_marker_wiring(tmp_path, question):
+    path = write_definition(tmp_path, rq=question, markers=None)
+    raw = json.loads(path.read_text())
+    raw["metadata"]["board_rev"] = "compact-revA"
+    path.write_text(json.dumps(raw))
+    markers = load_definition(path).markers
+    assert markers["state_channels"] == [0, 1]
+    assert [markers["events"][str(ch)] for ch in (5, 6, 7)] == [
+        "motion_irq",
+        "pixel_write",
+        "battery_warning",
+    ]
+    assert markers["active_low_events"] == ["battery_warning"]
+
+    raw["markers"] = markers | {"active_low_events": []}
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="active-low battery_warning"):
+        load_definition(path)
+
+
 def test_every_pair_of_every_condition_is_planned_once_with_adjacent_roles(tmp_path):
     runs = planned_runs(definition(tmp_path))
 

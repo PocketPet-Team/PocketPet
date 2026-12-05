@@ -20,12 +20,11 @@ import numpy as np
 
 from pocketpet_analysis.manifest import MarkerMap
 from pocketpet_analysis.ppk2 import SAMPLE_CLOCK_VERSION, CaptureReader, Chunk, median_period_s
-from pocketpet_analysis.trace import MarkerTrace, decimal_ms
+from pocketpet_analysis.trace import LogicProbe, MarkerTrace, decimal_ms
 
 UC_PER_MAH = 3.6e6
 # A timestamp step longer than this many sample periods means the export dropped samples.
 GAP_FACTOR = 1.5
-_KEY_COUNT = 256
 
 
 def _step_quality(counts: Counter[Decimal], period_s: Decimal) -> tuple[int, int, float]:
@@ -70,6 +69,8 @@ def attribute_charge(
     *,
     trace: MarkerTrace | None = None,
     record_clock: bool = False,
+    probes: dict[int, LogicProbe] | None = None,
+    transfer_reference: LogicProbe | None = None,
 ) -> dict[str, Any]:
     """Return totals, per-state background, and per-event incremental charge.
 
@@ -77,11 +78,17 @@ def attribute_charge(
     averages when it records below 100 kHz. Dropped samples therefore add no charge.
     The period comes from the median timestamp step unless ``sample_period_s`` is given.
     """
-    used_mask = markers.used_mask
-    current_sum = np.zeros(_KEY_COUNT)
-    sample_count = np.zeros(_KEY_COUNT, dtype=np.int64)
-    segment_count = np.zeros(_KEY_COUNT, dtype=np.int64)
+    # External signals occupy higher bits. The PPK2 digest covers its eight physical inputs.
+    used_mask = markers.used_mask & 0xFF
+    probes = probes or {}
+    key_count = 1 << (max(probes, default=7) + 1)
+    invert = markers.active_low_mask
+    current_sum = np.zeros(key_count)
+    sample_count = np.zeros(key_count, dtype=np.int64)
+    segment_count = np.zeros(key_count, dtype=np.int64)
     event_starts = dict.fromkeys(markers.events, 0)
+    transfer_bit = next((1 << ch for ch, name in markers.events.items() if name == "transfer"), 0)
+    reference_matches = True
     clock = None
     irregular_steps, gap_count, gap_ms = 0, 0, 0.0
     if isinstance(chunks, CaptureReader) and (
@@ -105,6 +112,7 @@ def attribute_charge(
         sample_period_s, chunks = _capture_period(chunks)
     period_s = float(sample_period_s)
     period_ms = period_s * 1000.0
+    probe_period_ms = Fraction(str(sample_period_s)) * 1000
     previous_time: float | None = None
     first_time: float | None = None
     previous_key = 0
@@ -136,19 +144,32 @@ def attribute_charge(
         if used_mask:
             marker_digest.update(chunk.marker_bytes(used_mask))
             key = chunk.high & used_mask
+            if invert:
+                # X contains both levels and counts as active for either polarity.
+                # An undriven input supplies no assertion, even when active low.
+                key = ((key ^ invert) | (chunk.mixed & invert)) & ~chunk.undriven
             mixed_samples += int(np.count_nonzero(chunk.mixed & used_mask))
             undriven_samples += int(np.count_nonzero(chunk.undriven & used_mask))
         else:
             key = np.zeros(chunk.current_ua.size, dtype=np.uint8)
-        current_sum += np.bincount(key, weights=chunk.current_ua, minlength=_KEY_COUNT)
-        sample_count += np.bincount(key, minlength=_KEY_COUNT)
+        if probes:
+            stamps = chunk.timestamp_text if chunk.timestamp_text is not None else chunk.time_ms
+            key = key.astype(np.uint16)
+            for bit, probe in probes.items():
+                active = probe.active_samples(stamps, probe_period_ms)
+                key |= active.astype(np.uint16) << bit
+            if transfer_reference is not None:
+                observed = transfer_reference.levels_at(stamps)
+                reference_matches &= np.array_equal(observed, (key & transfer_bit) != 0)
+        current_sum += np.bincount(key, weights=chunk.current_ua, minlength=key_count)
+        sample_count += np.bincount(key, minlength=key_count)
 
-        # Count low-to-high transitions, including one that straddles two chunks.
+        # Count event assertions, including one that straddles two chunks.
         with_previous = np.concatenate(([previous_key], key))
         starts = key != with_previous[:-1]
         if previous_time is None:
             starts[0] = True
-        segment_count += np.bincount(key[starts], minlength=_KEY_COUNT)
+        segment_count += np.bincount(key[starts], minlength=key_count)
         if trace is not None:
             trace.observe(chunk, key, starts, period_ms, clock_checked=clock is not None)
         for channel in event_starts:
@@ -178,8 +199,12 @@ def attribute_charge(
         "marker_undriven_samples": undriven_samples,
     }
     result["event_counts"] = {markers.events[ch]: n for ch, n in sorted(event_starts.items())}
+    if transfer_reference is not None:
+        result["capture"]["transfer_reference_matches"] = reference_matches
     if used_mask:
         result["capture"]["markers_sha256"] = marker_digest.hexdigest()
+    if invert:
+        result["capture"]["active_low_events"] = list(markers.active_low_events)
     if clock is not None:
         result["capture"]["sample_clock"] = clock
     return result

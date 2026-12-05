@@ -17,6 +17,10 @@
 #define PET_FIND_UUID_VAL PET_UUID_ENCODE(0x0003)
 #define PET_RQ2_UUID_VAL PET_UUID_ENCODE(0x0004)
 #define PET_RQ2_CLOCK_UUID_VAL PET_UUID_ENCODE(0x0005)
+#define PET_SENSOR_SLEEP_UUID_VAL PET_UUID_ENCODE(0x000d)
+#define PET_PANEL_STATUS_UUID_VAL PET_UUID_ENCODE(0x000e)
+#define PET_ATT_ERR_SENSOR_SLEEP_UNVERIFIED 0x81
+#define PET_ATT_ERR_PANEL_UNAVAILABLE 0x82
 
 struct bt_conn;
 
@@ -32,7 +36,8 @@ struct pet_service_callbacks {
     void (*state_sent)(uintptr_t generation);
 };
 
-void pet_service_init(const struct pet_service_callbacks *callbacks);
+void pet_service_init(const struct pet_service_callbacks *callbacks, bool sensor_sleep_failed);
+void pet_service_haptic_fault(void);
 
 /* Store the mood a peer reads from the state characteristic. */
 void pet_service_set_mood(uint8_t mood);

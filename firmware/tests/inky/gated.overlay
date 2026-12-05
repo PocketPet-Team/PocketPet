@@ -1,0 +1,60 @@
+/*
+ * Puts the Inky replay behind the compact board's switched outputs, all on
+ * emulated pins: a panel supply, a latched haptic gate, and the application's
+ * serial Memory LCD link on an emulated SPI bus in place of the recording
+ * display. Build with gated.conf.
+ */
+&bench_gpio { ngpios = <13>; };
+&bench_motor { zephyr,deferred-init; vib-rated-mv = <3000>; vib-overdrive-mv = <3000>; };
+/* SW1 has an external pull-up on revA. Reconfiguring the MCU input does
+ * not release a physically held switch. */
+&tap { gpios = <&bench_gpio 1 GPIO_ACTIVE_LOW>; };
+/* The board drives BAT_WARN_N push-pull, so the input has no pull-up. */
+&warning { gpios = <&bench_gpio 2 GPIO_ACTIVE_LOW>; };
+/delete-node/ &lcd;
+/ {
+    aliases { pocketpet-panel = &serial_lcd; pocketpet-sensor-irq = &bench_wake; };
+    panel-supply {
+        compatible = "pocketpet,panel-supply";
+        enable-gpios = <&bench_gpio 8 GPIO_ACTIVE_HIGH>;
+        show-gpios = <&bench_gpio 9 GPIO_ACTIVE_HIGH>;
+        settle-ms = <50>;
+        min-off-ms = <50>;
+        blank-us = <30>;
+    };
+    haptic-gate {
+        compatible = "pocketpet,haptic-gate";
+        enable-gpios = <&bench_gpio 10 GPIO_ACTIVE_HIGH>;
+        arm-gpios = <&bench_gpio 11 GPIO_ACTIVE_HIGH>;
+        guard-us = <10>;
+        startup-us = <250>;
+    };
+    spi-emulator@7f001000 {
+        compatible = "zephyr,spi-emul-controller";
+        reg = <0x7f001000 0x1000>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+        clock-frequency = <1000000>;
+        cs-gpios = <&bench_gpio 12 GPIO_ACTIVE_HIGH>;
+        serial_lcd: display@0 {
+            compatible = "pocketpet,sharp-memory-lcd";
+            reg = <0>;
+            spi-max-frequency = <1000000>;
+            spi-cs-setup-delay-ns = <6000>;
+            spi-cs-hold-delay-ns = <2000>;
+            width = <144>;
+            height = <168>;
+            com-inversion-ms = <16>;
+        };
+    };
+};
+
+&flash_sim0 {
+    reg = <0x0 0x8800>;
+    partitions {
+        haptic_witness_partition: partition@8000 {
+            label = "haptic-witness";
+            reg = <0x8000 0x800>;
+        };
+    };
+};

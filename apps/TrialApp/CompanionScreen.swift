@@ -102,6 +102,14 @@ struct CompanionScreen: View {
             if pet.batteryLow {
               Label("Low battery · vibration paused", systemImage: "battery.25percent")
             }
+            if pet.haptics == .powerCycle {
+              Text(HapticAvailability.recoveryInstructions)
+                .font(.subheadline)
+            } else if pet.haptics == .subscribing || pet.haptics == .checking {
+              Text("Checking vibration availability…").font(.subheadline)
+            } else if pet.haptics == .unavailable || pet.haptics == .subscriptionFailed {
+              Text("Reconnect to check vibration availability.").font(.subheadline)
+            }
             VStack(alignment: .leading, spacing: 0) {
               NavigationLink {
                 BagWatchScreen(pet: pet)

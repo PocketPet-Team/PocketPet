@@ -10,6 +10,13 @@ from pocketpet_analysis import cli
 from pocketpet_analysis.rq2 import check_comparison_windows
 
 
+def quiet_probes():
+    return {
+        "panel_disp": {"start_ms": 0, "end_ms": 10, "high_ms": [[0, 10]]},
+        "haptic_gate": {"start_ms": 0, "end_ms": 10, "high_ms": []},
+    }
+
+
 def rq2_run(root, clock, long, block):
     us = 120000 if long else 30000
     packet = dict(
@@ -62,6 +69,125 @@ def rq2_run(root, clock, long, block):
     return run
 
 
+def import_bound_window(
+    root, run, start, end, *, before=(), after=(), epoch=1, quiet=True, complete=True
+):
+    packet = {"parameters": run["observations"]["rq2"]["before"]}
+    rows = [
+        (0, "sessionStarted", 0, {"session_id": run["run_id"]}),
+        *before,
+        (start - 2, "parametersRequested", epoch, {}),
+        (start - 1, "parametersReceived", epoch, packet),
+        (end + 3, "parametersRequested", epoch, {}),
+        (end + 4, "parametersReceived", epoch, packet),
+        *after,
+    ]
+    if complete:
+        rows.append((rows[-1][0] + 1, "sessionEnded", epoch, {}))
+    log = root / "phone.jsonl"
+    log.write_text(
+        "".join(
+            json.dumps(dict(phone_ms=t, event=event, link_epoch=link, details=details)) + "\n"
+            for t, event, link, details in rows
+        )
+    )
+    return cli.phone_window(
+        log,
+        start,
+        end,
+        "crystal",
+        None,
+        capture=root / run["capture"],
+        phone_at_capture_start_ms=start,
+        quiet=quiet,
+    )
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_formal_window_requires_current_phone_import(tmp_path, cached):
+    raw = rq2_run(tmp_path, "crystal", False, "a")
+    raw["metadata"]["phase"] = "formal-frozen"
+    # Older devices have no Panel Status characteristic. Their original log is sufficient.
+    obs = import_bound_window(tmp_path, raw, 10, 20)
+    evidence = obs["phone_window"]["import_evidence"]
+    assert (
+        evidence["log_sha256"]
+        == hashlib.sha256((tmp_path / "phone.jsonl").read_bytes()).hexdigest()
+    )
+    assert evidence["quiet_checked"] is True
+    raw["observations"]["rq2"] = obs
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(raw))
+    valid = cli.summarize(path)
+    check_comparison_windows([valid])
+    window = (valid["rq2"] if cached else obs)["phone_window"]
+    for imported in (None, {**evidence, "version": 0}, {**evidence, "quiet_checked": False}):
+        if imported is None:
+            del window["import_evidence"]
+        else:
+            window["import_evidence"] = imported
+        with pytest.raises(ValueError, match="original phone log"):
+            if cached:
+                check_comparison_windows([valid])
+            else:
+                path.write_text(json.dumps(raw))
+                cli.summarize(path)
+
+
+def test_formal_window_needs_the_finished_phone_session(tmp_path):
+    raw = rq2_run(tmp_path, "crystal", False, "a")
+    raw["observations"]["rq2"] = import_bound_window(tmp_path, raw, 10, 20, complete=False)
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(raw))
+    summary = cli.summarize(path)
+    assert summary["rq2"]["quiet"]
+    summary["metadata"]["phase"] = "formal-frozen"
+    with pytest.raises(ValueError, match="sessionEnded"):
+        check_comparison_windows([summary])
+
+
+@pytest.mark.parametrize(
+    "fault,details",
+    [
+        ("panelStatus", {"available": False}),
+        ("panelUnavailable", {}),
+        ("sensorSleep", {"verified": False}),
+        ("sensorSleepUnverified", {}),
+    ],
+)
+@pytest.mark.parametrize("position", ["earlier epoch", "before reads", "after reads"])
+def test_power_session_stays_invalid_until_new_session(tmp_path, fault, details, position):
+    raw = rq2_run(tmp_path, "crystal", False, "a")
+    raw["metadata"]["phase"] = "formal-frozen"
+    epoch = 2 if position == "earlier epoch" else 1
+    healthy = [(6, "panelStatus", epoch, {"available": True})]
+    before = [(2, fault, 1, details)]
+    if epoch == 2:
+        before += [(3, "disconnected", 1, {}), (4, "connected", 2, {})]
+    after = []
+    if position == "after reads":
+        before, after = [], [(30, fault, 1, details)]
+    for quiet in (False, True):
+        with pytest.raises(ValueError, match="panel unavailable|BMA400 sleep"):
+            import_bound_window(
+                tmp_path,
+                raw,
+                10,
+                20,
+                before=before + healthy,
+                after=after,
+                epoch=epoch,
+                quiet=quiet,
+            )
+    raw["run_id"] = "new-session"
+    raw["observations"]["rq2"] = import_bound_window(
+        tmp_path, raw, 10, 20, before=healthy, epoch=epoch
+    )
+    path = tmp_path / "recovered.json"
+    path.write_text(json.dumps(raw))
+    check_comparison_windows([cli.summarize(path)])
+
+
 def test_complete_clock_comparison(tmp_path, capsys):
     files = []
     for block in ("a", "b"):
@@ -83,6 +209,121 @@ def test_complete_clock_comparison(tmp_path, capsys):
     run["metadata"]["board_id"] = "other-board"
     out.write_text(json.dumps(run))
     assert cli.main(["clock-savings", *files]) == 1
+
+
+@pytest.mark.parametrize("level", ["11000101", "11000011", "11000000", "1100000X", "1100000-"])
+def test_reva_quiet_excludes_irq_pixels_and_active_low_warning(tmp_path, level):
+    run = rq2_run(tmp_path, "crystal", False, "a")
+    run["metadata"]["board_rev"] = "compact-revA"
+    run["observations"]["reva"] = quiet_probes()
+    old_map = run.pop("markers")
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(run))
+    csv = tmp_path / "sim.csv"
+    quiet = csv.read_text().replace("10000000", "11000001")
+    csv.write_text(quiet)
+    assert cli.summarize(path)["rq2"]["quiet"]
+    csv.write_text(quiet.replace("5,100,11000001", f"5,100,{level}"))
+    with pytest.raises(ValueError, match="event marker active|resolved markers"):
+        cli.summarize(path, chunk_rows=2)
+    run["markers"] = old_map
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="full board marker map"):
+        cli.summarize(path)
+
+
+@pytest.mark.parametrize(
+    "state_channels,states",
+    [
+        ([0], {"1": "connected"}),
+        ([0, 1], {"1": "connected"}),
+        ([0, 1], {"0": "idle", "1": "connected", "2": "adv_slow", "3": "adv_fast"}),
+    ],
+)
+def test_reva_rejects_incomplete_or_relabelled_state_bits(tmp_path, state_channels, states):
+    from pocketpet_analysis.manifest import board_marker_map
+
+    raw = rq2_run(tmp_path, "crystal", False, "a")
+    raw["metadata"]["board_rev"] = "compact-revA"
+    raw["markers"] = board_marker_map(None, "compact-revA", True) | {
+        "state_channels": state_channels,
+        "states": states,
+    }
+    run = tmp_path / "run.json"
+    run.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="full board marker map"):
+        cli.summarize(run)
+
+
+def test_remapped_state_bits_survive_summary_round_trip(tmp_path):
+    from pocketpet_analysis.manifest import board_marker_map
+
+    raw = rq2_run(tmp_path, "crystal", False, "a")
+    raw["metadata"]["board_rev"] = "compact-revA"
+    raw["observations"]["reva"] = quiet_probes()
+    wiring = board_marker_map(None, "compact-revA", True)
+    wiring["state_channels"] = [0, 6]
+    wiring["events"]["1"] = wiring["events"].pop("6")
+    raw["markers"] = wiring
+    capture = tmp_path / "sim.csv"
+    capture.write_text(capture.read_text().replace("10000000", "10000011"))
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(raw))
+    result = json.loads(json.dumps(cli.summarize(path)))
+    check_comparison_windows([result])
+    del result["event_counts"]["haptic_gate"]
+    with pytest.raises(ValueError, match="synchronized HAPTIC_EN"):
+        check_comparison_windows([result])
+    del result["capture"]["marker_map"]
+    with pytest.raises(ValueError, match="full board marker map"):
+        check_comparison_windows([result])
+
+
+def test_find_ack_cannot_certify_quiet_while_haptic_gate_opens(tmp_path):
+    run = rq2_run(tmp_path, "crystal", False, "a")
+    run["metadata"]["board_rev"] = "compact-revA"
+    del run["markers"]
+    csv = tmp_path / run["capture"]
+    csv.write_text(csv.read_text().replace("10000000", "11000001"))
+    packet = {"parameters": run["observations"]["rq2"]["before"]}
+    events = [
+        (1, "connected", {}),
+        (2, "findRequested", {}),
+        (3, "findWriteAcknowledged", {}),
+        (4, "parametersRequested", {}),
+        (5, "parametersReceived", packet),
+        (21, "parametersRequested", {}),
+        (22, "parametersReceived", packet),
+    ]
+    phone = tmp_path / "phone.jsonl"
+    phone.write_text(
+        "".join(
+            json.dumps(dict(phone_ms=t, event=name, link_epoch=1, details=detail)) + "\n"
+            for t, name, detail in events
+        )
+    )
+    run["observations"]["rq2"] = cli.phone_window(phone, 10, 20, "crystal", None)
+    probes = quiet_probes()
+    run["observations"]["reva"] = probes
+    path = tmp_path / "run.json"
+    probes["haptic_gate"]["high_ms"] = [["4.9999", 5]]
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="HAPTIC_EN low"):
+        cli.summarize(path)
+    del probes["haptic_gate"]
+    path.write_text(json.dumps(run))
+    with pytest.raises(ValueError, match="synchronized HAPTIC_EN"):
+        cli.summarize(path)
+    run["observations"]["rq2"]["quiet"] = False
+    path.write_text(json.dumps(run))
+    assert cli.summarize(path)["rq2"]["quiet"] is False
+    probes["panel_disp"]["high_ms"] = [[0, 4], [4.01, 10]]
+    path.write_text(json.dumps(run))
+    dropout = cli.summarize(path)
+    assert dropout["capture"]["panel_feedback"]["status"] == "mismatch"
+    assert "DISP went low" in dropout["capture"]["panel_feedback"]["reason"]
+    with pytest.raises(ValueError, match="continuous panel_disp"):
+        check_comparison_windows([dropout])
 
 
 @pytest.mark.parametrize("case", ["counter", "override", "lost", "markers", "calibration", "gap"])
@@ -195,11 +436,31 @@ def test_phone_log_window(tmp_path, capsys):
         [row(10, "stateReceived")],
         [row(40, "subscription")],
         [row(8, "subscriptionRequested")],
+        [row(8, "hapticSubscriptionRequested"), row(9, "subscription")],
+        [row(20, "hapticSubscription", {"enabled": False})],
+        [row(8, "sensorSleepRequested")],
+        [row(8, "panelStatusRequested"), row(9, "stateReceived")],
+        [row(8, "panelStatusRequested"), row(12, "panelStatus", {"available": True})],
         [row(8, "findRequested")],
     ):
         write(start + middle + end)
         assert cli.main(args) == 1
     assert cli.main([*args, "--allow-activity"]) == 0
+
+    for bad in [
+        row(5, "sensorSleep", {"verified": False}),
+        row(5, "sensorSleepUnverified"),
+        row(5, "panelUnavailable"),
+        row(5, "panelStatus", {"available": False}),
+    ]:
+        write(start + [bad] + end)
+        assert cli.main([*args, "--allow-activity"]) == 1
+    write(start + [row(5, "sensorSleepRequested"), row(6, "sensorSleep", {"verified": True})] + end)
+    assert cli.main(args) == 0
+    write(
+        start + [row(5, "panelStatusRequested"), row(6, "panelStatus", {"available": True})] + end
+    )
+    assert cli.main(args) == 0
 
     packet["parameters"] = packet["parameters"] | {"observedLFClock": "RC"}
     write(start + end)
@@ -301,16 +562,7 @@ def test_phone_tolerance_uses_the_integrated_period(
         + "".join(f"{origin + Decimal(i) / 10},30,10000000\n" for i in range(count))
     )
     run["metadata"]["phase"] = "formal-frozen"
-    run["observations"]["rq2"]["phone_window"] = {
-        "start_ms": 100,
-        "end_ms": 100 + phone_span,
-        "link_epoch": 1,
-        "session_id": "session",
-        "capture_sha256": hashlib.sha256(csv.read_bytes()).hexdigest(),
-        "phone_at_capture_start_ms": 100,
-        "clear_after_ms": 90,
-        "clear_before_ms": 300,
-    }
+    run["observations"]["rq2"] = import_bound_window(tmp_path, run, 100, 100 + phone_span)
     path = tmp_path / "window.json"
     run["sample_period_s"] = 0.0001
     path.write_text(json.dumps(run))
@@ -406,6 +658,7 @@ def test_actual_adc_bounds_and_adjacent_phone_traffic(tmp_path):
         (115, "findWriteAcknowledged", {}),
         (120, "parametersRequested", {}),
         (121, "parametersReceived", packet),
+        (122, "sessionEnded", {}),
     ]
     log = tmp_path / "phone.jsonl"
     log.write_text(
@@ -441,7 +694,8 @@ def test_actual_adc_bounds_and_adjacent_phone_traffic(tmp_path):
         cli.summarize(path)
     window.update(phone_at_capture_start_ms=100, end_ms=110)
     path.write_text(json.dumps(raw))
-    assert cli.summarize(path)["rq2"]["quiet"]  # A legacy bound window containing the full capture.
+    with pytest.raises(ValueError, match="original phone log"):
+        cli.summarize(path)
 
 
 def test_formal_clock_windows_are_bound_to_the_csv_and_the_external_clock(tmp_path):
@@ -466,6 +720,7 @@ def test_formal_clock_windows_are_bound_to_the_csv_and_the_external_clock(tmp_pa
                     (start - 1, "parametersReceived", packet),
                     (start + 1010, "parametersRequested", {}),
                     (start + 1011, "parametersReceived", packet),
+                    (start + 1012, "sessionEnded", {}),
                 ]
                 log = tmp_path / "phone.jsonl"
                 log.write_text(

@@ -3,6 +3,39 @@ import Foundation
 enum MealResult: UInt8, Codable { case none, ate, full }
 enum KeychainPower: UInt8, Codable { case unavailable, normal, low }
 
+enum HapticAvailability {
+  static let inhibitATTCode = 0x80
+  static let recoveryInstructions =
+    "Disconnect all tag power and let the rail discharge. Hold the button while reconnecting power. After 2 seconds, release it, hold again for 3 seconds, then release. Keep power connected until the first Find finishes."
+  case legacy, subscribing, checking, ready, unavailable, subscriptionFailed, powerCycle
+
+  var permitsFind: Bool { self == .legacy || self == .ready }
+
+  mutating func discovered(supported: Bool) {
+    if self != .powerCycle { self = supported ? .subscribing : .legacy }
+  }
+
+  // Read the initial value only once Core Bluetooth can deliver later interlocks.
+  mutating func subscriptionChanged(enabled: Bool) -> Bool {
+    guard self != .powerCycle else { return false }
+    self = enabled ? .checking : .subscriptionFailed
+    return enabled
+  }
+
+  mutating func receive(_ bytes: [UInt8], notifying: Bool) {
+    // On a single link, even a late read cannot clear a reported interlock.
+    guard self != .powerCycle else { return }
+    if bytes == [1, 1] {
+      self = .powerCycle
+      return
+    }
+    guard notifying else { self = .subscriptionFailed; return }
+    // A queued read can arrive after subscription loss or rediscovery.
+    guard self == .checking || self == .ready || self == .unavailable else { return }
+    self = bytes == [1, 0] ? .ready : .unavailable
+  }
+}
+
 enum PetPhase: UInt8, Codable, CaseIterable {
   case content, hungry, asleep, attentive, petted, eating, full, exploring, playing
 

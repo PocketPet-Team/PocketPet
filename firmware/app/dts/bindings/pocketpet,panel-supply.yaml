@@ -1,0 +1,48 @@
+description: |
+  Switched supply and blanking control for the pocketpet-panel display.
+
+  The firmware enables the supply before the first frame, waits for the rail,
+  starts the display link and shows the panel once a frame has been written.
+  The panel must use the pocketpet,sharp-memory-lcd link, which sends nothing
+  to an unpowered panel.
+
+  If the board has a pocketpet-battery-warning alias, the supply is enabled
+  only while that input is inactive. When it becomes active the firmware
+  clears the pixel memory, stops the link, blanks the panel and switches the
+  supply off. It starts the panel again and redraws the current frame once the
+  input is inactive.
+
+compatible: "pocketpet,panel-supply"
+
+properties:
+  enable-gpios:
+    type: phandle-array
+    required: true
+    description: Output that switches the panel supply on.
+
+  show-gpios:
+    type: phandle-array
+    required: true
+    description: |
+      Output that takes the panel out of blanking (DISP on a SHARP Memory
+      LCD). It stays inactive until the first frame is in the pixel memory.
+
+  settle-ms:
+    type: int
+    required: true
+    description: |
+      Time from enabling the supply to the first transfer, in milliseconds.
+      Use the measured rise of the panel rails plus the panel's own start-up
+      interval.
+
+  blank-us:
+    type: int
+    required: true
+    description: |
+      Time from blanking the panel to switching the supply off, in
+      microseconds.
+
+  min-off-ms:
+    type: int
+    required: true
+    description: Minimum low time on the regulator enable command before another start, in milliseconds.

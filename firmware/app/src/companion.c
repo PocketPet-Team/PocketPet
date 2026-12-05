@@ -326,10 +326,12 @@ void companion_update_mood(uint8_t mood, bool button)
 
 int companion_start(void)
 {
-    publish(INKY_SNAPSHOT);
 #if DT_NODE_HAS_STATUS(WARNING_INPUT, okay)
     int err = gpio_pin_interrupt_configure_dt(&warning, GPIO_INT_EDGE_BOTH);
     if (err) { return err; }
+#endif
+    publish(INKY_SNAPSHOT);
+#if DT_NODE_HAS_STATUS(WARNING_INPUT, okay)
     k_work_submit(&power_work);
 #endif
     return 0;
