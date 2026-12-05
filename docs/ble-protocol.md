@@ -89,9 +89,12 @@ The gated revA tag also exposes Haptic Status in the original PocketPet service,
 `d0f8000c-b8bf-4fa6-a92b-fad4ab69a07d` (Read, Notify). The two bytes are
 version 1 and the interlock state: 0 permits a fresh request subject to the
 battery warning, 1 inhibits Find until the tag's local recovery procedure has
-been completed. Current revA firmware stores the last confirmed U5 stop in
-flash. Initial commissioning and recovery of an interrupted effect require a
+been completed. Current revA firmware checks two flash logs in separate erase
+regions for the last confirmed U5 stop. Migrating from an image with one
+record, initial commissioning and recovery of an interrupted effect require a
 discharged shared rail and a deliberate button sequence at power-up.
+The sequence permits a Find for this boot. A verified stop after that Find
+restores permission across resets.
 [Haptic commissioning and recovery](../firmware/README.md#haptic-commissioning-and-recovery)
 
 The iPhone enables

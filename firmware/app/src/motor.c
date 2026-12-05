@@ -44,7 +44,7 @@ static K_WORK_DEFINE(cut_work, report_cut);
 /* Owned by the system workqueue, which also runs motor_start() and motor_stop(). */
 static bool playing;
 static uint32_t playing_generation;
-enum go_state { GO_INHIBITED, GO_STOPPED, GO_PENDING };
+enum go_state { GO_INHIBITED, GO_STOPPED, GO_PENDING, GO_COMMISSIONED };
 static atomic_t go_state = ATOMIC_INIT(GO_INHIBITED);
 
 static void inhibit_rearm(void)
@@ -109,7 +109,9 @@ static void warning_changed(const struct device *port, struct gpio_callback *cb,
     /* Both edges count. A Find accepted before a warning must not play after
      * it, even if the warning has cleared again by the time the Find runs. */
     atomic_inc(&warning_generation);
-    (void)atomic_cas(&go_state, GO_PENDING, GO_INHIBITED);
+    if (!atomic_cas(&go_state, GO_PENDING, GO_INHIBITED)) {
+        (void)atomic_cas(&go_state, GO_COMMISSIONED, GO_INHIBITED);
+    }
     (void)close_gate();
     k_work_submit(&cut_work);
 }
@@ -129,7 +131,18 @@ int motor_init(motor_veto_handler handler, void (*inhibited)(void))
     err = err ? err : gpio_add_callback(warning.port, &warning_irq);
     err = err ? err : gpio_pin_interrupt_configure_dt(&warning, GPIO_INT_EDGE_BOTH);
     if (!err) {
-        atomic_set(&go_state, motor_checkpoint_ready(&warning) ? GO_STOPPED : GO_INHIBITED);
+        uint32_t generation = motor_warning_generation();
+        enum haptic_boot_permission permission = motor_checkpoint_ready(&warning);
+        unsigned int key = irq_lock();
+        enum go_state state = GO_INHIBITED;
+        if (permission == HAPTIC_VERIFIED_STOP) {
+            state = GO_STOPPED;
+        } else if (permission == HAPTIC_LOCAL_RECOVERY && generation == motor_warning_generation() &&
+                   gpio_pin_get_dt(&warning) == 0) {
+            state = GO_COMMISSIONED;
+        }
+        atomic_set(&go_state, state);
+        irq_unlock(key);
     }
     return err;
 }
@@ -266,12 +279,11 @@ int motor_start(uint32_t generation)
         (void)close_gate();
         return err;
     }
-    if (motor_can_start(generation)) {
-        atomic_set(&go_state, GO_PENDING);
-        err = i2c_reg_write_byte_dt(&bus, REG_GO, 1);
-    } else {
-        err = -EAGAIN;
-    }
+    unsigned int key = irq_lock();
+    bool allowed = motor_can_start(generation);
+    if (allowed) { atomic_set(&go_state, GO_PENDING); }
+    irq_unlock(key);
+    err = allowed ? i2c_reg_write_byte_dt(&bus, REG_GO, 1) : -EAGAIN;
     if (err || !motor_can_start(generation)) {
         (void)finish_effect(generation);
         return err ? err : -EAGAIN;

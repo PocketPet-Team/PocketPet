@@ -48,3 +48,13 @@
         };
     };
 };
+
+&flash_sim0 {
+    reg = <0x0 0x8800>;
+    partitions {
+        haptic_witness_partition: partition@8000 {
+            label = "haptic-witness";
+            reg = <0x8000 0x800>;
+        };
+    };
+};

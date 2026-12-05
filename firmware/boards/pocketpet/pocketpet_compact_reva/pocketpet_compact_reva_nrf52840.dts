@@ -15,6 +15,20 @@
 #include <nordic/nrf52840_partition.dtsi>
 #include "pocketpet_compact_reva_nrf52840-pinctrl.dtsi"
 
+/* Keep settings at its original address and reserve two separate erase pages
+ * for the haptic witness. The firmware slots retain equal usable sizes. */
+&slot0_partition { reg = <0x0000c000 0x00074000>; };
+&slot1_partition { reg = <0x00082000 0x00074000>; };
+&flash0 {
+	partitions {
+		haptic_witness_partition: partition@f6000 {
+			compatible = "zephyr,mapped-partition";
+			label = "haptic-witness";
+			reg = <0x000f6000 0x00002000>;
+		};
+	};
+};
+
 / {
 	model = "PocketPet compact revA";
 	compatible = "pocketpet,compact-reva";

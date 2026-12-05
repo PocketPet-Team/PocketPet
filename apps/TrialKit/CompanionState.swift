@@ -6,7 +6,7 @@ enum KeychainPower: UInt8, Codable { case unavailable, normal, low }
 enum HapticAvailability {
   static let inhibitATTCode = 0x80
   static let recoveryInstructions =
-    "Disconnect all tag power and let the rail discharge. Hold the button while reconnecting power. After 2 seconds, release it, hold again for 3 seconds, then release."
+    "Disconnect all tag power and let the rail discharge. Hold the button while reconnecting power. After 2 seconds, release it, hold again for 3 seconds, then release. Keep power connected until the first Find finishes."
   case legacy, subscribing, checking, ready, unavailable, subscriptionFailed, powerCycle
 
   var permitsFind: Bool { self == .legacy || self == .ready }

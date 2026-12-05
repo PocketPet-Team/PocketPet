@@ -1,10 +1,13 @@
 /* Exercise the default tag entry point with a warm sensor and a failed first LCD clear. */
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/gatt.h>
+#include <zephyr/drivers/flash/flash_simulator.h>
 #include <zephyr/drivers/gpio/gpio_emul.h>
 #include <zephyr/drivers/i2c_emul.h>
 #include <zephyr/drivers/spi_emul.h>
+#include <zephyr/kvss/nvs.h>
 #include <zephyr/settings/settings.h>
+#include <zephyr/storage/flash_map.h>
 #include <zephyr/ztest.h>
 #include "bench_peripherals.h"
 #include "motor_checkpoint.h"
@@ -36,29 +39,87 @@ static K_SEM_DEFINE(retry_failed, 0, 1);
 static K_SEM_DEFINE(fault_cleared, 0, 1);
 static K_SEM_DEFINE(queue_blocked, 0, 1);
 static K_SEM_DEFINE(release_queue, 0, 1);
+static unsigned gesture_step;
+static bool warn_at_release;
 
 static void recovery_gesture(struct k_timer *timer)
 {
-    static unsigned step;
     const unsigned durations_ms[] = {250, 3250};
-    zassert_ok(gpio_emul_input_set_dt(&button, step != 1));
-    if (step < ARRAY_SIZE(durations_ms)) {
-        k_timer_start(timer, K_MSEC(durations_ms[step]), K_NO_WAIT);
+    zassert_ok(gpio_emul_input_set_dt(&button, gesture_step != 1));
+    if (gesture_step < ARRAY_SIZE(durations_ms)) {
+        k_timer_start(timer, K_MSEC(durations_ms[gesture_step]), K_NO_WAIT);
+    } else if (warn_at_release) {
+        zassert_ok(gpio_emul_input_set_dt(&warning, 0));
     }
-    ++step;
+    ++gesture_step;
 }
 static K_TIMER_DEFINE(gesture, recovery_gesture, NULL);
+
+static void commission(bool warn)
+{
+    gesture_step = 0;
+    warn_at_release = warn;
+    zassert_ok(gpio_emul_input_set_dt(&button, 0));
+    k_timer_start(&gesture, K_MSEC(200), K_NO_WAIT);
+    zassert_ok(motor_init(NULL, NULL));
+}
+
+static void check_rolled_back_stop(struct nvs_fs *log, bool settings)
+{
+    zassert_ok(motor_checkpoint_store(true));
+    zassert_ok(nvs_mount(log));
+    uint32_t next_entry = log->ate_wra;
+    zassert_ok(motor_checkpoint_store(false));
+    size_t bytes;
+    uint8_t *flash = flash_simulator_get_memory(log->flash_device, &bytes);
+    size_t crc = log->offset + (next_entry >> 16) * log->sector_size + (next_entry & 0xffff) + 7;
+    zassert_true(crc < bytes);
+    /* In NCS v3.4.2 the CRC is byte 7 of the allocation entry. Damage
+     * the index after a verified pending write, then mount the log again. */
+    flash[crc] ^= 1;
+    zassert_ok(nvs_mount(log));
+    uint8_t record[3];
+    ssize_t n = settings ? settings_load_one("haptic/go", record, sizeof(record)) :
+                           nvs_read(log, 1, record, sizeof(record));
+    zassert_equal(n, sizeof(record));
+    zassert_mem_equal(record, ((uint8_t[]){1, 0x53, 0xac}), sizeof(record));
+    zassert_false(motor_checkpoint_ready(&warning), "an older stop in one log permitted ARM");
+    flash[crc] ^= 1;
+    zassert_ok(nvs_mount(log));
+}
 
 static void check_haptic_checkpoint(void)
 {
     zassert_false(motor_checkpoint_ready(&warning), "a missing record cannot authorize ARM");
+    zassert_ok(settings_save_one("haptic/go", ((uint8_t[]){1, 0x53, 0xac}), 3));
+    zassert_false(motor_checkpoint_ready(&warning), "a legacy stop has no independent witness");
     const uint8_t damaged[] = {1, 0x53, 0xad};
     zassert_ok(settings_save_one("haptic/go", damaged, sizeof(damaged)));
     zassert_false(motor_checkpoint_ready(&warning), "a damaged record cannot authorize ARM");
-    zassert_ok(gpio_emul_input_set_dt(&button, 0));
-    k_timer_start(&gesture, K_MSEC(200), K_NO_WAIT);
-    zassert_true(motor_checkpoint_ready(&warning), "physical commissioning did not persist");
-    zassert_true(motor_checkpoint_ready(&warning), "clean cold boot needs no gesture");
+    commission(true);
+    zassert_ok(gpio_emul_input_set_dt(&warning, 1));
+    zassert_true(motor_needs_power_cycle());
+    zassert_false(motor_checkpoint_ready(&warning), "an interrupted gesture persisted");
+    commission(false);
+    zassert_false(motor_needs_power_cycle());
+    zassert_false(motor_checkpoint_ready(&warning), "a gesture alone survived a reboot");
+    zassert_ok(gpio_emul_input_set_dt(&warning, 0));
+    zassert_ok(gpio_emul_input_set_dt(&warning, 1));
+    zassert_equal(motor_start(motor_warning_generation()), -EAGAIN);
+    commission(false);
+    zassert_ok(motor_start(motor_warning_generation()));
+    zassert_ok(motor_stop());
+    zassert_equal(motor_checkpoint_ready(&warning), HAPTIC_VERIFIED_STOP);
+    struct nvs_fs *primary;
+    zassert_ok(settings_storage_get((void **)&primary));
+    struct nvs_fs mirror = {
+        .flash_device = PARTITION_DEVICE(haptic_witness_partition),
+        .offset = PARTITION_OFFSET(haptic_witness_partition),
+        .sector_size = PARTITION_SIZE(haptic_witness_partition) / 2,
+        .sector_count = 2,
+    };
+    check_rolled_back_stop(primary, true);
+    check_rolled_back_stop(&mirror, false);
     zassert_ok(motor_checkpoint_store(false)); /* Reset during an unconfirmed GO. */
 }
 

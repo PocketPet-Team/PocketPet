@@ -1,7 +1,9 @@
 #include <errno.h>
 #include <string.h>
 #include <zephyr/kernel.h>
+#include <zephyr/kvss/nvs.h>
 #include <zephyr/settings/settings.h>
+#include <zephyr/storage/flash_map.h>
 #ifdef CONFIG_SOC_NRF52840
 #include <hal/nrf_power.h>
 #endif
@@ -11,23 +13,59 @@
 BUILD_ASSERT(IS_ENABLED(CONFIG_SETTINGS_NVS), "The haptic interlock needs nonvolatile settings");
 
 #define GO_KEY "haptic/go"
+#define WITNESS_KEY 1U
+#define WITNESS_PART haptic_witness_partition
+#define ERASE_SIZE DT_PROP(DT_GPARENT(DT_NODELABEL(haptic_witness_partition)), erase_block_size)
+BUILD_ASSERT(PARTITION_OFFSET(WITNESS_PART) % ERASE_SIZE == 0 &&
+             PARTITION_SIZE(WITNESS_PART) == 2 * ERASE_SIZE);
+BUILD_ASSERT(PARTITION_OFFSET(WITNESS_PART) + PARTITION_SIZE(WITNESS_PART) <=
+             PARTITION_OFFSET(storage_partition) ||
+             PARTITION_OFFSET(storage_partition) + PARTITION_SIZE(storage_partition) <=
+             PARTITION_OFFSET(WITNESS_PART));
+#if defined(CONFIG_BOARD_POCKETPET_COMPACT_REVA) && !defined(CONFIG_USE_DT_CODE_PARTITION)
+BUILD_ASSERT(CONFIG_FLASH_LOAD_SIZE > 0 &&
+             CONFIG_FLASH_LOAD_OFFSET + CONFIG_FLASH_LOAD_SIZE <= PARTITION_OFFSET(WITNESS_PART),
+             "The standalone revA image must end before the haptic witness");
+#endif
+static struct nvs_fs witness = {
+    .flash_device = PARTITION_DEVICE(WITNESS_PART),
+    .offset = PARTITION_OFFSET(WITNESS_PART),
+    .sector_size = ERASE_SIZE,
+    .sector_count = 2,
+};
+
 /* Format version, state byte, and its complement. */
 static const uint8_t stopped_record[] = {1, 0x53, 0xac};
 static const uint8_t pending_record[] = {1, 0x50, 0xaf};
 static const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 
+static int open_witness(void)
+{
+    return witness.ready ? 0 : nvs_mount(&witness);
+}
+
 static bool record_matches(const uint8_t *expected)
 {
     uint8_t value[sizeof(stopped_record) + 1];
     ssize_t size = settings_load_one(GO_KEY, value, sizeof(value));
+    if (size != sizeof(stopped_record) || memcmp(value, expected, sizeof(stopped_record)) != 0) {
+        return false;
+    }
+    size = nvs_read(&witness, WITNESS_KEY, value, sizeof(value));
     return size == sizeof(stopped_record) && memcmp(value, expected, sizeof(stopped_record)) == 0;
 }
 
 int motor_checkpoint_store(bool stopped)
 {
     const uint8_t *record = stopped ? stopped_record : pending_record;
-    int err = settings_save_one(GO_KEY, record, sizeof(stopped_record));
+    int err = open_witness();
     if (err) { return err; }
+    /* NVS can skip a damaged newest allocation entry and return an old value.
+     * A rollback of either log must leave the other pending after a GO. */
+    err = settings_save_one(GO_KEY, record, sizeof(stopped_record));
+    if (err) { return err; }
+    ssize_t written = nvs_write(&witness, WITNESS_KEY, record, sizeof(stopped_record));
+    if (written < 0) { return (int)written; }
     return record_matches(record) ? 0 : -EIO;
 }
 
@@ -53,25 +91,30 @@ static bool wait_button(const struct gpio_dt_spec *warning, uint32_t generation,
     return false;
 }
 
-bool motor_checkpoint_ready(const struct gpio_dt_spec *warning)
+enum haptic_boot_permission motor_checkpoint_ready(const struct gpio_dt_spec *warning)
 {
-    if (settings_subsys_init() != 0) { return false; }
-    if (record_matches(stopped_record)) { return true; }
+    if (settings_subsys_init() != 0 || open_witness() != 0) { return HAPTIC_BLOCKED; }
+    if (record_matches(stopped_record)) { return HAPTIC_VERIFIED_STOP; }
 
     /* U5 has no readable power-on witness while its gate is closed. Only an
      * operator who has discharged the shared rail may commission an unknown
      * record. Ordinary taps, a switch stuck low and a warm reset cannot do it. */
 #ifdef CONFIG_SOC_NRF52840
-    if (nrf_power_resetreas_get(NRF_POWER) != 0) { return false; }
+    if (nrf_power_resetreas_get(NRF_POWER) != 0) { return HAPTIC_BLOCKED; }
 #endif
     uint32_t generation = motor_warning_generation();
     if (!gpio_is_ready_dt(&button) || gpio_pin_configure_dt(&button, GPIO_INPUT) != 0 ||
         gpio_pin_get_dt(&button) != 1 || gpio_pin_get_dt(warning) != 0) {
-        return false;
+        return HAPTIC_BLOCKED;
     }
+    /* Start with both logs pending. Only a later GO=0 read from an enabled
+     * U5 can publish a durable stop. A reset during the gesture stays closed. */
     int64_t deadline = k_uptime_get() + 10000;
-    return wait_button(warning, generation, 0, 100, deadline) &&
-           wait_button(warning, generation, 1, 3000, deadline) &&
-           wait_button(warning, generation, 0, 100, deadline) &&
-           motor_checkpoint_store(true) == 0;
+    if (motor_checkpoint_store(false) != 0 ||
+        !wait_button(warning, generation, 0, 100, deadline) ||
+        !wait_button(warning, generation, 1, 3000, deadline) ||
+        !wait_button(warning, generation, 0, 100, deadline)) {
+        return HAPTIC_BLOCKED;
+    }
+    return HAPTIC_LOCAL_RECOVERY;
 }

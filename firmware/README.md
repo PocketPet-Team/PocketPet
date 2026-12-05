@@ -209,15 +209,17 @@ MOUNT_SENSE_N (P0.02) has no firmware support.
 
 #### Haptic commissioning and recovery
 
-Each gated Find writes and reads back a pending record in NVS before issuing GO. U5 can acknowledge I²C while disabled. The firmware records a clean stop only after it verifies GO is zero, reads the U5 device ID with the latch enabled and checks the warning generation. A later cold or warm boot may use that clean record. Missing, damaged, unreadable and pending records leave the latch closed. The tag continues to offer BLE diagnostics. Include both flash updates, GO polling and any NVS sector rollover in Find charge measurements.
+Each gated Find writes and reads back pending records in two NVS logs before issuing GO. U5 can acknowledge I²C while disabled. The firmware records a clean stop after it verifies GO is zero, reads the U5 device ID with the latch enabled and checks the warning generation. Cold and warm boots require a clean stop in both logs. If NVS skips a damaged allocation entry and returns an older stop in one log, the pending record in the other keeps the latch closed. A missing copy, disagreement or read failure also leaves Find inhibited. The tag continues to offer BLE diagnostics. Include the writes and readbacks in both logs, GO polling and sector rollover in Find charge measurements.
+
+Settings, including bonds and pet state, retain their 32 KiB region at `0xf8000`. The second log occupies two 4 KiB erase pages at `0xf6000`. Both firmware slots keep their previous start addresses and each has 464 KiB usable. A tag upgraded from a single-record image needs local commissioning once.
 
 Use the following procedure for first commissioning, migration from an older image or an uncertain stop.
 
 1. Disconnect the battery and external power, including a debugger or PPK2 source. Disconnect the replay fixture from J3. At bring-up, verify full discharge at U5 VDD and REG and qualify the next supply ramp against TI's requirements. Use the measured discharge time for the fitted assembly.
 2. Hold the tag button while restoring power. After two seconds with the battery warning clear, release it briefly, hold it again for at least three seconds, then release. Complete the sequence within ten seconds of startup. The tag keeps both haptic commands low throughout.
-3. Reconnect the phone and read Haptic Status. A ready value permits a fresh Find. A failed gesture, a warning during recovery or a flash error leaves vibration inhibited. Other functions start normally after the bounded recovery attempt.
+3. Reconnect the phone and read Haptic Status. A successful gesture permits a fresh Find during this boot. Keep power connected until that Find finishes. A warning before its verified stop revokes local authorization, and a reboot before the stop requires the gesture again. A failed gesture or flash error leaves vibration inhibited. BLE diagnostics remain available.
 
-The gesture records the operator's confirmation of a discharged rail. The MCU has no independent U5 power-on witness, and a voltage sag can clear RESETREAS while U5 retains registers. If a warning cuts the latch between ROM completion and the next successful GO read, the tag keeps the pending record. Workqueue and I²C delays can extend the nominal 10 ms poll interval. Qualify the U5 VDD/REG ramp, motor onset and early stop on the fitted board.
+The gesture confirms a discharged rail for the current boot. Both flash logs stay pending until the tag observes GO clear with U5 enabled. The MCU has no independent U5 power-on witness, and a voltage sag can clear RESETREAS while U5 retains registers. If a warning cuts the latch between ROM completion and the next successful GO read, the tag keeps the pending records. Workqueue and I²C delays can extend the nominal 10 ms poll interval. Qualify the U5 VDD/REG ramp, motor onset and early stop on the fitted board.
 
 ### Flash
 
