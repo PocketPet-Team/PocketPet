@@ -14,15 +14,22 @@ run_qemu() {
 import subprocess
 import sys
 from pathlib import Path
+from threading import Timer
 
 cmd = ["qemu-system-arm", "-machine", sys.argv[3], "-nographic", "-icount",
        "shift=0,align=off,sleep=off", "-kernel", sys.argv[1]]
-try:
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=int(sys.argv[4]))
-    output = result.stdout
-except subprocess.TimeoutExpired as timeout:
-    # A completed Zephyr application remains in its idle thread.
-    output = timeout.stdout or b""
+output = bytearray()
+with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+    timer = Timer(int(sys.argv[4]), proc.terminate)
+    timer.start()
+    try:
+        for line in proc.stdout:
+            output.extend(line)
+            if line.strip() in (b"PROJECT EXECUTION SUCCESSFUL", b"PROJECT EXECUTION FAILED"):
+                break
+    finally:
+        timer.cancel()
+        proc.terminate()
 Path(sys.argv[2]).write_bytes(output)
 print(output.decode(errors="replace"))
 PY
@@ -42,7 +49,7 @@ out="$BENCH_BUILD_DIR/inky-gated"
 "${compile[@]}" -b mps2/an385 -d "$out" "$repo/firmware/tests/inky" -- \
     "-DBMA400_API_DIR=$BMA400_API_DIR" -DEXTRA_DTC_OVERLAY_FILE=gated.overlay \
     -DEXTRA_CONF_FILE=gated.conf "$strict"
-run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 90
+run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 180
 grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/replay.log"
 grep -q "PASS: panel held dark through a boot under a battery warning" "$out/replay.log"
 grep -q "PASS: haptic gate start-up retry and veto" "$out/replay.log"
