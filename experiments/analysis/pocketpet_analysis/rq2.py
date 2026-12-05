@@ -7,8 +7,9 @@ import re
 from collections import defaultdict
 from fractions import Fraction
 from itertools import pairwise
+from pathlib import Path
 
-from pocketpet_analysis import lcd_scs
+from pocketpet_analysis import lcd_scs, lf_network, panel_fpc
 from pocketpet_analysis.capture_identity import check_new_capture, file_sha256
 from pocketpet_analysis.manifest import check_reva_capture
 from pocketpet_analysis.ppk2 import SAMPLE_CLOCK_VERSION
@@ -88,8 +89,8 @@ def _check_parameters(observation: dict) -> dict:
     }
 
 
-def _check_capture(summary: dict, quiet: bool) -> None:
-    check_reva_capture(summary)
+def _check_capture(summary: dict, quiet: bool, *, require_disp: bool = True) -> None:
+    check_reva_capture(summary, require_disp=require_disp)
     if type(quiet) is not bool:
         raise ValueError("RQ2 quiet must be a boolean")
     if [row["state"] for row in summary["states"]] != ["connected"] or any(
@@ -218,12 +219,20 @@ def _check_phone_window(
     return None
 
 
-def check_window(observation: dict, summary: dict) -> dict:
+def check_window(observation: dict, summary: dict, directory: Path) -> dict:
     quiet = observation.get("quiet", True)
-    _check_capture(summary, quiet)
+    _check_capture(summary, quiet, require_disp=False)
     window = observation.get("phone_window")
     _check_phone_window(window, summary, quiet)
-    return _check_parameters(observation) | {"quiet": quiet, "phone_window": window}
+    result = _check_parameters(observation) | {"quiet": quiet, "phone_window": window}
+    if lf_network.formal_reva(summary["metadata"]):
+        if "lf_qualification_file" in observation:
+            name = observation["lf_qualification_file"]
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("lf_qualification_file needs the LFRC qualification record path")
+            result["lf_qualification"] = lf_network.read_qualification(directory / name)
+        result["lf_assembly"] = lf_network.assembly(summary["metadata"], result)
+    return result
 
 
 def check_comparison_windows(runs: list[dict]) -> None:
@@ -239,6 +248,12 @@ def check_comparison_windows(runs: list[dict]) -> None:
         phone = window.get("phone_window")
         aligned = _check_phone_window(phone, run, quiet)
         if run["metadata"]["phase"] == "formal-frozen":
+            if lf_network.formal_reva(run["metadata"]):
+                if window.get("lf_assembly") != lf_network.assembly(run["metadata"], window):
+                    raise ValueError(
+                        "summarize the original RQ2 capture with its verified lf_network"
+                    )
+                panel_fpc.check_cached(run)
             check_new_capture(run, captures, require_source=False)
         if phone is not None:
             session = phone["session_id"].strip().casefold()
@@ -265,9 +280,18 @@ def check_matched_controls(runs: list[dict]) -> str:
     )
     reference = None
     rc_periods = set()
+    assemblies = {}
+    drift_limits = set()
     for run in runs:
         window, meta = run["rq2"], run["metadata"]
         params = window["parameters"]
+        if lf_network.formal_reva(meta):
+            assembly = lf_network.check(meta, window)
+            clock = window["observed_lfclk"]
+            if assemblies.setdefault(clock, assembly) != assembly:
+                raise ValueError(f"formal RQ2 must keep the same lf_network within {clock} runs")
+            if clock == "RC" and "lf_qualification" in window:
+                drift_limits.add(window["lf_qualification"]["record"]["limit_ppm"])
         if any(meta.get(k) is None or meta[k] == "" for k in fixed):
             raise ValueError("RQ2 comparison needs complete matched control metadata")
         if meta["phase"] == "formal-frozen":
@@ -290,6 +314,8 @@ def check_matched_controls(runs: list[dict]) -> str:
             raise ValueError("compare charge over equal-duration RQ2 windows")
     if len(rc_periods) > 1:
         raise ValueError("RQ2 runs must share one RC calibration period")
+    if len(drift_limits) > 1:
+        raise ValueError("RQ2 runs must share one frozen LFRC qualification limit")
     conditions = {_clock_condition(run) for run in runs}
     if len(conditions) != 1:
         raise ValueError("RQ2 comparisons need one representative condition across all runs")
@@ -315,7 +341,7 @@ def _clock_condition(run: dict) -> tuple[str, str]:
     return convention, name.strip()
 
 
-def clock_savings(runs: list[dict], seed: int, resamples: int) -> dict:
+def clock_savings(runs: list[dict], seed: int, resamples: int, *, lcd_scs_sources=()) -> dict:
     """Each pair_id is one matched block of four equal-duration charge windows."""
     if (
         not runs
@@ -325,6 +351,7 @@ def clock_savings(runs: list[dict], seed: int, resamples: int) -> dict:
         raise ValueError("supply distinct RQ2 runs")
     check_comparison_windows(runs)
     condition = check_matched_controls(runs)
+    lcd_scs.check_feedback_runs(runs, lcd_scs.read_originals(lcd_scs_sources, runs))
     blocks = defaultdict(dict)
     for run in runs:
         window = run["rq2"]
@@ -369,6 +396,7 @@ def clock_savings(runs: list[dict], seed: int, resamples: int) -> dict:
         "firmware_shas": sorted({r["metadata"]["firmware_sha"] for r in runs}),
         "block_ids": sorted(blocks),
         "short_minus_long_uc": effects,
+        **lf_network.report(runs),
         "rc_minus_crystal_saving_uc": comparison(savings["crystal"], savings["RC"]),
     }
 

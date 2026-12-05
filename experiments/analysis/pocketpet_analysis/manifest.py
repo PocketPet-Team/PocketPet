@@ -234,7 +234,7 @@ def _check_reva_wiring(layout: MarkerMap) -> None:
         )
 
 
-def check_reva_capture(summary: dict) -> None:
+def check_reva_capture(summary: dict, *, require_disp: bool = True) -> None:
     if summary["metadata"]["board_rev"].casefold() != "compact-reva":
         return
     capture = summary["capture"]
@@ -244,10 +244,10 @@ def check_reva_capture(summary: dict) -> None:
         list(layout.active_low_events) != capture.get("active_low_events")
     ):
         raise ValueError("summarize the original capture again to verify the full board marker map")
-    if capture.get("panel_disp_verified") is not True:
+    if require_disp and capture.get("panel_disp_verified") is not True:
         raise ValueError(
             "compact-revA RQ2/RQ4 needs continuous panel_disp evidence. "
-            "Summarize the original capture again"
+            "Summarize the original FPC and PPK2 captures for formal comparisons"
         )
 
 

@@ -319,8 +319,11 @@ def test_find_ack_cannot_certify_quiet_while_haptic_gate_opens(tmp_path):
     assert cli.summarize(path)["rq2"]["quiet"] is False
     probes["panel_disp"]["high_ms"] = [[0, 4], [4.01, 10]]
     path.write_text(json.dumps(run))
-    with pytest.raises(ValueError, match="DISP went low"):
-        cli.summarize(path)
+    dropout = cli.summarize(path)
+    assert dropout["capture"]["panel_feedback"]["status"] == "mismatch"
+    assert "DISP went low" in dropout["capture"]["panel_feedback"]["reason"]
+    with pytest.raises(ValueError, match="continuous panel_disp"):
+        check_comparison_windows([dropout])
 
 
 @pytest.mark.parametrize("case", ["counter", "override", "lost", "markers", "calibration", "gap"])

@@ -3,6 +3,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from fpc_fixture import joint_scs
 
 from pocketpet_analysis import cli, lcd_scs, rq3
 from pocketpet_analysis.compare import matched_pairs
@@ -12,31 +13,6 @@ from pocketpet_analysis.stats import paired_difference_ci
 def save(path, data):
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
-
-
-def joint_scs(root, raw, transfers, pulses=None, bounds=None, *, phase_ms=0):
-    """Export simultaneous analyzer levels, independent of the PPK2 CSV parser."""
-
-    def intervals(values):
-        return [(Decimal(str(a)), Decimal(str(b))) for a, b in values]
-
-    transfers = intervals(transfers)
-    if pulses is None:
-        # The short PPK2 window is between two observed maintenance commands.
-        first = transfers[0][0] - 5 + phase_ms
-        pulses = [(t, t + Decimal("0.028")) for t in (first, first + 16)]
-    pulses = intervals(pulses)
-    stamps = {t for pair in transfers + pulses for t in pair}
-    if bounds is None:
-        bounds = (min(stamps) - 1, max(stamps) + 1)
-    stamps.update(Decimal(str(t)) for t in bounds)
-    lines = ["time_ms,lcd_scs,transfer"]
-    for t in sorted(stamps):
-        scs = int(any(a <= t < b for a, b in pulses))
-        d4 = int(any(a <= t < b for a, b in transfers))
-        lines.append(f"{t},{scs},{d4}")
-    (root / "logic.csv").write_text("\n".join(lines))
-    raw["observations"]["reva"]["lcd_scs"] = {"edge_csv": "logic.csv"}
 
 
 @pytest.fixture
@@ -270,6 +246,19 @@ def test_display_maintenance_overlaps_transfer_even_with_d6_low(tmp_path, reva_r
     assert unobserved["mean_isolated_incremental_uc"] is None
     assert all(p["overlap"] is None for p in unobserved["pulses"])
     joint_scs(tmp_path, reva_run, [(1, 2), (3, 4)], [(1.972, 2)], (0, 6))
+    # Trim the original analyzer record down to a single polarity command.
+    wire = tmp_path / "logic.csv"
+    lines = wire.read_text().splitlines()
+    wire.write_text(
+        "\n".join(
+            [
+                lines[0],
+                "0,0,0,0,1,0",
+                *[r for r in lines[1:] if 0 < Decimal(r.split(",")[0]) < 6],
+                "6,0,0,0,1,0",
+            ]
+        )
+    )
     assert cli.summarize(save(path, reva_run))["rq4"] == unobserved
 
 
@@ -279,13 +268,16 @@ def test_reva_panel_evidence_covers_every_instant(tmp_path, reva_run):
     path = tmp_path / "run.json"
     for high in ([], [[0, "1.000000000000000001"], ["1.000000000000000002", 6]], [[1, 6]]):
         probes["panel_disp"]["high_ms"] = high
-        with pytest.raises(ValueError, match="DISP went low"):
-            cli.summarize(save(path, reva_run), chunk_rows=1)
+        run = cli.summarize(save(path, reva_run), chunk_rows=1)
+        assert run["capture"]["panel_feedback"]["status"] == "mismatch"
+        assert "DISP went low" in run["capture"]["panel_feedback"]["reason"]
+        assert not run["capture"]["panel_disp_verified"]
     probes["panel_disp"]["high_ms"] = [[0, 1], [1, 6]]
     assert cli.summarize(save(path, reva_run))["capture"]["panel_disp_verified"]
     del probes["panel_disp"]
-    with pytest.raises(ValueError, match="needs synchronized panel_disp"):
-        cli.summarize(save(path, reva_run))
+    missing = cli.summarize(save(path, reva_run))
+    assert missing["capture"]["panel_feedback"]["status"] == "unverified"
+    assert missing["total"]["charge_uc"] > 0
 
 
 def test_silent_scs_cannot_certify_a_shown_panel(tmp_path, reva_run):
@@ -293,8 +285,9 @@ def test_silent_scs_cannot_certify_a_shown_panel(tmp_path, reva_run):
     probes = reva_run["observations"]["reva"]
     probes["panel_disp"] = {"start_ms": 0, "end_ms": 20, "high_ms": [[0, 20]]}
     probes["lcd_scs"]["end_ms"] = 20
-    with pytest.raises(ValueError, match="missing serial maintenance"):
-        cli.summarize(save(tmp_path / "run.json", reva_run))
+    result = cli.summarize(save(tmp_path / "run.json", reva_run))
+    assert result["capture"]["panel_feedback"]["status"] == "unverified"
+    assert result["rq4"]["mean_isolated_incremental_uc"] is None
 
 
 def test_scs_clock_and_shape_on_retained_display(tmp_path, reva_run):
@@ -346,17 +339,20 @@ def test_scs_clock_and_shape_on_retained_display(tmp_path, reva_run):
             assert shifted[field] == absent[field]
         assert shifted["rq4"]["transfer_count"] == 2
         assert shifted["rq4"]["mean_isolated_incremental_uc"] is None
-        assert any("LCD_SCS could not be corroborated" in w for w in shifted["warnings"])
+        assert any("FPC feedback" in w for w in shifted["warnings"])
 
-    for bad, error in (
-        ([(a, a + Decimal("0.001")) for a, _ in pulses], "pulse width"),
-        ([(0, 64)], "pulse width"),
-        (pulses[:2] + pulses[3:], "missing serial maintenance"),
-        (pulses[:2] + [(30, Decimal("30.028"))] + pulses[2:], "command spacing"),
+    for bad in (
+        [(a, a + Decimal("0.001")) for a, _ in pulses],
+        [(0, 64)],
+        pulses[:2] + pulses[3:],
+        pulses[:2] + [(30, Decimal("30.028"))] + pulses[2:],
     ):
         joint_scs(tmp_path, reva_run, transfers, bad, (0, 64))
-        with pytest.raises(ValueError, match=error):
-            cli.summarize(save(path, reva_run))
+        run = cli.summarize(save(path, reva_run))
+        assert run["capture"]["panel_feedback"]["status"] != "qualified"
+        assert (
+            run["rq4"]["transfer_count"] == 2 and run["rq4"]["mean_isolated_incremental_uc"] is None
+        )
 
 
 @pytest.mark.parametrize("chunk_rows", [1, 211])
@@ -445,7 +441,7 @@ def test_reusing_joint_analyzer_export_across_formal_runs(tmp_path, reva_run):
         if i == 0:
             (tmp_path / "baseline-logic.csv").write_text((tmp_path / "logic.csv").read_text())
     # A different PPK2 recording has the same D4. The wrong source clears a real collision.
-    reva_run["observations"]["reva"]["lcd_scs"] = {"edge_csv": "baseline-logic.csv"}
+    reva_run["observations"]["reva"]["lcd_scs"]["fpc_edge_csv"] = "baseline-logic.csv"
     source = tmp_path / "baseline-logic.csv"
     source.write_bytes(source.read_bytes().replace(b"-1,0,0", b"-2,0,0").replace(b"\n", b"\r\n"))
     foreign = cli.summarize(save(path, reva_run))
@@ -463,12 +459,11 @@ def test_reusing_joint_analyzer_export_across_formal_runs(tmp_path, reva_run):
             "capture": runs[-1]["capture"]
             | {"lcd_scs_evidence": runs[0]["capture"]["lcd_scs_evidence"]}
         }
-        with pytest.raises(ValueError, match="verify LCD_SCS evidence"):
+        with pytest.raises(ValueError, match="qualified FPC"):
             cli.compare_runs([*runs[:-1], stale], metric=metric, seed=1)
-    assert (
-        cli.compare_runs([*runs[:-1], foreign], metric="rq4.transfer_count", seed=1)[0]["pairs"]
-        == 10
-    )
+    assert foreign["rq4"]["transfer_count"] == 2
+    with pytest.raises(ValueError, match="reused LCD_SCS"):
+        cli.compare_runs([*runs[:-1], foreign], metric="rq4.transfer_count", seed=1)
 
 
 def test_disjoint_charge_windows_on_one_analyzer_clock(tmp_path, reva_run):
@@ -534,7 +529,7 @@ def scope_view(tmp_path, reva_run):
         joint_scs(tmp_path, reva_run, transfers, pulses, (0, end))
         source = tmp_path / f"{tag}.edges.csv"
         (tmp_path / "logic.csv").rename(source)
-        probes["lcd_scs"] = {"edge_csv": source.name}
+        probes["lcd_scs"]["fpc_edge_csv"] = source.name
         result = cli.summarize(save(tmp_path / "run.json", reva_run))
         return json.loads(json.dumps(result))
 
@@ -586,7 +581,9 @@ def test_formal_charge_checks_cropped_views_of_one_recording(
         for sources in ([], originals):
             with pytest.raises(ValueError, match="distinguishable acquisition evidence"):
                 cli.compare_runs(reused, metric=metric, seed=1, lcd_scs_sources=sources)
-    assert cli.compare_runs(reused, metric="rq4.transfer_count", seed=1)[0]["pairs"] == 10
+    assert all(r["rq4"]["transfer_count"] == 2 for r in reused)
+    with pytest.raises(ValueError, match="distinguishable acquisition evidence"):
+        cli.compare_runs(reused, metric="rq4.transfer_count", seed=1)
     pilot = [r | {"metadata": r["metadata"] | {"phase": "pilot"}} for r in reused[:4]]
     assert any(
         "distinguishable acquisition evidence" in warning
@@ -658,20 +655,17 @@ def test_cached_scope_ranges_and_originals_agree(tmp_path, independent_scopes):
         old = run["capture"]["lcd_scs_evidence"]
         old["version"] = 2
         del old["window_edges_sha256"], old["source_bounds_ms"]
-    with pytest.raises(ValueError, match="distinguishable acquisition evidence"):
-        cli.compare_runs(legacy, metric=SCOPE_METRICS[0], seed=1)
     paths = [tmp_path / f"{r['run_id']}.edges.csv" for r in legacy]
-    assert (
-        cli.compare_runs(legacy, metric=SCOPE_METRICS[0], seed=1, lcd_scs_sources=paths)[0]["pairs"]
-        == 10
-    )
+    for supplied in ([], paths):
+        with pytest.raises(ValueError, match="qualified FPC"):
+            cli.compare_runs(legacy, metric=SCOPE_METRICS[0], seed=1, lcd_scs_sources=supplied)
     corrupted = json.loads(json.dumps(independent_scopes))
     cached = corrupted[0]["capture"]["lcd_scs_evidence"]
     cached["window_edges_sha256"] = "0" * 64
     with pytest.raises(ValueError, match="disagrees with its original"):
         cli.compare_runs(corrupted, metric=SCOPE_METRICS[1], seed=1, lcd_scs_sources=paths[:1])
     cached["source_bounds_ms"] = ["0", "63"]
-    with pytest.raises(ValueError, match="verify LCD_SCS evidence"):
+    with pytest.raises(ValueError, match="qualified FPC"):
         cli.compare_runs(corrupted, metric=SCOPE_METRICS[1], seed=1)
 
 
@@ -687,7 +681,8 @@ def test_rq4_formal_total_validates_quality_without_trial_observations(tmp_path,
             reva_run.update(pair_id=str(pair), run_id=f"{pair}-{role}", role=role, variant=role)
             write_reva_samples(tmp_path, [(i, 10 + len(runs), "11000001") for i in range(10)])
             runs.append(cli.summarize(save(path, reva_run)))
-    assert cli.compare_runs(runs, metric="total.charge_uc", seed=1)[0]["phase"] == "formal-frozen"
+    with pytest.raises(ValueError, match="qualified FPC"):
+        cli.compare_runs(runs, metric="total.charge_uc", seed=1)
     for field, stamp, levels in (
         ("gap_count", None, "11000001"),
         ("irregular_steps", 4.5, "11000001"),
@@ -715,12 +710,12 @@ def test_formal_rq4_total_includes_last_sample_and_accepts_a_planned_crop(tmp_pa
         sample_period_s=0.0001,
     )
     del reva_run["observations"]["rq4"]
-    del reva_run["observations"]["reva"]["lcd_scs"]
-    reva_run["observations"]["reva"]["panel_disp"] = {
-        "start_ms": 0,
-        "end_ms": 100,
-        "high_ms": [[0, 100]],
-    }
+    # Test whole-source and crop integrity independently of glass qualification.
+    reva_run["metadata"]["board_rev"] = "fixture-board"
+    reva_run["markers"] = json.loads(
+        (Path(cli.__file__).parent / "compact-revA-markers.json").read_text()
+    )
+    del reva_run["observations"]["reva"]
     meta = reva_run["metadata"]
     meta["phase"] = "formal-frozen"
     path, csv, source = tmp_path / "run.json", tmp_path / "panel.csv", tmp_path / "source.csv"
@@ -796,7 +791,7 @@ def test_scs_must_account_for_all_packets_in_a_d6_frame(tmp_path, reva_run):
     starts = [Decimal("9.01") + Decimal("1.32") * i for i in range(10)] + [
         Decimal("24.10") + Decimal("1.32") * i for i in range(11)
     ]
-    rows = [(t, t + Decimal("1.304")) for t in starts]
+    rows = [(t, t + Decimal("1.308")) for t in starts]
     reva_run["sample_period_s"] = 0.0001
     probes = reva_run["observations"]["reva"]
     probes["panel_disp"] = {"start_ms": 0, "end_ms": 64, "high_ms": [[0, 64]]}
@@ -815,8 +810,8 @@ def test_scs_must_account_for_all_packets_in_a_d6_frame(tmp_path, reva_run):
     for packets, verified in (
         (rows, True),
         (rows[:-1], False),
-        (rows + [(42, Decimal("43.304"))], False),
-        (rows[:-1] + [(38, Decimal("39.304"))], False),
+        (rows + [(42, Decimal("43.308"))], False),
+        (rows[:-1] + [(38, Decimal("39.308"))], False),
     ):
         joint_scs(tmp_path, reva_run, transfers, commands + packets, (0, 64))
         summary = cli.summarize(save(tmp_path / "run.json", reva_run))
@@ -855,7 +850,7 @@ def test_d6_packet_train_uses_sampled_low_bounds(tmp_path, reva_run, chunk_rows)
     subsequent = [start + Decimal("1.32") * j for j in range(1, 10)] + [
         Decimal("24.1") + Decimal("1.32") * j for j in range(10)
     ]
-    width = Decimal("1.304")
+    width = Decimal("1.308")
     commands = [(t, t + Decimal("0.028")) for t in (8, 24, 40, 56)]
     before, after = rows[900][0], rows[3900][0]
     for first, last, valid in (

@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from pocketpet_analysis import lcd_scs, rq2, rq3
+from pocketpet_analysis import lcd_scs, lf_network, rq2, rq3
 from pocketpet_analysis.capture_identity import (
     RQ4_CHARGE_WINDOW_REQUIRED,
     SOURCE_CHECK_VERSION,
@@ -50,9 +50,7 @@ def compare_runs(
 ) -> list[dict[str, Any]]:
     """Return one comparison per (rq, condition), built from complete matched pairs."""
     conditions = matched_pairs(summaries, metric=metric)
-    originals = (
-        lcd_scs.read_originals(lcd_scs_sources, summaries) if metric in RQ4_TRANSFER_CHARGE else {}
-    )
+    originals = lcd_scs.read_originals(lcd_scs_sources, summaries)
     rq2.check_comparison_windows(
         [
             r
@@ -159,7 +157,8 @@ def _compare_condition(
     runs = baselines + candidates
     if metric in RQ4_TRANSFER_CHARGE:
         _check_rq4_backgrounds(runs)
-        warnings.extend(lcd_scs.check_independent_windows(runs, originals))
+        if runs[0]["metadata"]["phase"] != "formal-frozen":
+            warnings.extend(lcd_scs.check_independent_windows(runs, originals))
     all_formal = all(run["metadata"]["phase"] == "formal-frozen" for run in runs)
     if all_formal and len(pairs) < MIN_FORMAL_PAIRS:
         for question in ("RQ2", "RQ3", "RQ4"):
@@ -208,6 +207,8 @@ def _compare_condition(
         limits = {r[section][field] for r in runs if field in r.get(section, {})}
         if len(limits) > 1:
             raise ValueError(f"{condition!r} mixes several frozen {field} values")
+    if any(_uses_question(rq, metric, question) for question in ("RQ2", "RQ4")):
+        lcd_scs.check_feedback_runs(runs, originals)
     result = paired_difference_ci(
         [_metric(run, metric) for run in baselines],
         [_metric(run, metric) for run in candidates],
@@ -219,6 +220,7 @@ def _compare_condition(
         "condition": condition,
         "metric": metric,
         "baseline_variant": single_value(baselines, "variant", condition),
+        **(lf_network.report(runs) if _uses_question(rq, metric, "RQ2") else {}),
         "candidate_variant": single_value(candidates, "variant", condition),
         "phase": "formal-frozen" if all_formal else "pilot",
         "board_revs": sorted({run["metadata"]["board_rev"] for run in runs}),
@@ -356,6 +358,14 @@ def _metric(summary: dict[str, Any], dotted_path: str) -> float:
                 raise ValueError(
                     "summarize the original capture again to verify HAPTIC_EN evidence"
                 )
+        if (
+            rq4["lcd_scs_observed"]
+            and summary["capture"].get("lcd_scs_evidence", {}).get("version")
+            != lcd_scs.EVIDENCE_VERSION
+        ):
+            raise ValueError(
+                "summarize the original FPC and PPK2 captures for SCS-dependent charge"
+            )
         if dotted_path == "rq4.mean_isolated_incremental_uc" and not (
             rq4["haptic_gate_observed"] and rq4["lcd_scs_observed"]
         ):

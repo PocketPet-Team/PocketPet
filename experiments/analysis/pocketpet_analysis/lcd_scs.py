@@ -8,23 +8,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
-from itertools import pairwise
 from pathlib import Path
 
+from pocketpet_analysis import panel_fpc
 from pocketpet_analysis.capture_identity import file_sha256, recording_version
 from pocketpet_analysis.ppk2 import SAMPLE_CLOCK_VERSION
 from pocketpet_analysis.trace import LogicProbe, MarkerTrace, sample_window_ms
 
-EVIDENCE_VERSION = 3
+EVIDENCE_VERSION = panel_fpc.SCOPE_VERSION
 Bounds = tuple[Fraction, Fraction]
-# 1 MHz SPI, 6 us setup and 2 us hold. The two-byte command and the
-# 162-byte, eight-row pixel packet have different wire times. Longer-than-
-# expected assertions cannot establish which packet was sent.
-COMMAND_MIN_MS = Fraction(24, 1000)
-ROW_MIN_MS = Fraction(1304, 1000)
-MIN_LOW_MS = Fraction(6, 1000)
-MIN_PHASE_MS = Fraction(1000, 66)
-MAX_PHASE_MS = Fraction(1000, 57)
 PACKETS_PER_FRAME = 168 // 8
 
 
@@ -34,7 +26,7 @@ def check_cached_evidence(capture: dict) -> dict:
     if not (
         isinstance(evidence, dict)
         and type(evidence.get("version")) is int
-        and evidence["version"] in (2, EVIDENCE_VERSION)
+        and evidence["version"] in (2, 3, EVIDENCE_VERSION)
         and all(
             isinstance(evidence.get(key), str) and re.fullmatch("[0-9a-f]{64}", evidence[key])
             for key in ("sha256", "source_edges_sha256", "samples_sha256")
@@ -51,6 +43,7 @@ def check_cached_evidence(capture: dict) -> dict:
 class JointEdges:
     scs: LogicProbe
     transfer: LogicProbe
+    glass: panel_fpc.Recording | None = None
     _hashes: dict[Bounds, str] = field(default_factory=dict, init=False)
 
     @property
@@ -62,20 +55,27 @@ class JointEdges:
         if bounds not in self._hashes:
             start, end = bounds
             edges = hashlib.sha256()
-            for probe in (self.scs, self.transfer):
+            probes = [self.scs, self.transfer]
+            if self.glass is not None:
+                probes.append(self.glass.disp)
+            for probe in probes:
                 probe.check_coverage(start, end)
                 edges.update(f"{probe.name}\n".encode())
                 for i in range(bisect_right(probe.falls, start), bisect_left(probe.rises, end)):
                     rise, fall = max(start, probe.rises[i]), min(end, probe.falls[i])
                     edges.update(f"{rise} {fall}\n".encode())
+            if self.glass is not None:
+                for packet in self.glass.packets:
+                    if start < packet.rise < packet.fall < end:
+                        edges.update(f"{packet.rise} {packet.fall} {packet.digest}\n".encode())
             self._hashes[bounds] = edges.hexdigest()
         return self._hashes[bounds]
 
 
-def source_evidence(path: Path, scs: LogicProbe, transfer: LogicProbe, capture: dict) -> dict:
-    recording = JointEdges(scs, transfer)
+def source_evidence(path: Path, recording: JointEdges, capture: dict) -> dict:
     return {
         "version": EVIDENCE_VERSION,
+        "sample_rate_hz": recording.glass.sample_rate_hz,
         "sha256": file_sha256(path),
         "source_edges_sha256": recording.hash_over(recording.bounds),
         "source_bounds_ms": [str(t) for t in recording.bounds],
@@ -87,17 +87,25 @@ def source_evidence(path: Path, scs: LogicProbe, transfer: LogicProbe, capture: 
 def read_originals(paths: Sequence[Path], runs: list[dict]) -> dict[str, JointEdges]:
     if not paths:
         return {}
-    expected = {
-        check_cached_evidence(run["capture"])["sha256"]
-        for run in runs
-        if "lcd_scs_evidence" in run["capture"] and "lcd_scs" in run["event_counts"]
-    }
+    expected = {}
+    for run in runs:
+        if "lcd_scs_evidence" in run["capture"]:
+            evidence = check_cached_evidence(run["capture"])
+            digest, rate = evidence["sha256"], evidence.get("sample_rate_hz")
+            if expected.setdefault(digest, rate) != rate:
+                raise ValueError("conflicting analyzer sample rates for the same LCD_SCS source")
     originals = {}
     for path in paths:
         before = recording_version(path)
         digest = file_sha256(path)
         if digest in expected and digest not in originals:
-            originals[digest] = JointEdges(*_read_edges(path))
+            with path.open(encoding="utf-8-sig", newline="") as handle:
+                header = next(csv.reader(handle), None)
+            if header == panel_fpc.HEADER:
+                glass = panel_fpc.read(path, expected[digest])
+                originals[digest] = JointEdges(glass.scs, glass.transfer, glass)
+            else:
+                originals[digest] = JointEdges(*_read_edges(path))
         if recording_version(path) != before:
             raise ValueError("LCD_SCS source changed while checking the original edge CSV")
     if not originals:
@@ -134,7 +142,7 @@ def _scope_window(run: dict, originals: dict[str, JointEdges]) -> _ScopeWindow:
     original = originals.get(evidence["sha256"])
     ranges = {}
     source = measured  # Version 2 proves coverage of at least the measured interval.
-    if evidence["version"] == EVIDENCE_VERSION:
+    if evidence["version"] >= 3:
         try:
             bounds = evidence["source_bounds_ms"]
             if not isinstance(bounds, list) or not all(isinstance(t, str) for t in bounds):
@@ -156,7 +164,7 @@ def _scope_window(run: dict, originals: dict[str, JointEdges]) -> _ScopeWindow:
         ranges.update({source: source_hash, measured: window_hash})
     if original is not None:
         original.scs.check_coverage(*measured)
-        if evidence["version"] == EVIDENCE_VERSION and original.bounds != source:
+        if evidence["version"] >= 3 and original.bounds != source:
             raise ValueError("LCD_SCS source bounds disagree with its original edge CSV")
         source = original.bounds
         ranges[source] = source_hash
@@ -182,13 +190,15 @@ def _source_difference(left: _ScopeWindow, right: _ScopeWindow) -> bool | None:
     return None
 
 
-def check_independent_windows(runs: list[dict], originals: dict[str, JointEdges]) -> list[str]:
+def check_independent_windows(
+    runs: list[dict], originals: dict[str, JointEdges], *, feedback=False
+) -> list[str]:
     """Check overlapping analyzer coverage within one matched transfer-charge condition."""
     windows = [
         _scope_window(run, originals)
         for run in runs
         if run["metadata"]["board_rev"].casefold() == "compact-reva"
-        and "lcd_scs" in run["event_counts"]
+        and (feedback or "lcd_scs" in run["event_counts"])
     ]
     windows.sort(key=lambda item: item.measured[0])
     warnings = []
@@ -220,12 +230,45 @@ def check_independent_windows(runs: list[dict], originals: dict[str, JointEdges]
     return warnings
 
 
+def check_feedback_runs(runs: list[dict], originals: dict[str, JointEdges]) -> None:
+    physical = [
+        r
+        for r in runs
+        if r["metadata"]["phase"] == "formal-frozen"
+        and r["metadata"]["board_rev"].casefold() == "compact-reva"
+    ]
+    if not physical:
+        return
+    for run in physical:
+        panel_fpc.check_cached(run)
+    if (
+        len(
+            {
+                (r["metadata"]["board_id"], r["capture"]["panel_feedback"]["carrier_id"])
+                for r in physical
+            }
+        )
+        != 1
+    ):
+        raise ValueError(
+            "formal fixed display feedback needs the same physical board_id and carrier_id"
+        )
+    parents = [r["capture"]["panel_feedback"]["sync"]["reference_sha256"] for r in physical]
+    if len(parents) != len(set(parents)):
+        raise ValueError("reused original PPK2 sync acquisition in formal feedback comparison")
+    check_independent_windows(physical, originals, feedback=True)
+
+
 def load(
     raw: dict, directory: Path, versions: dict
 ) -> tuple[LogicProbe, LogicProbe | None, Path | None]:
     if not isinstance(raw, dict) or "edge_csv" not in raw:
         return LogicProbe.parse("lcd_scs", raw), None, None
-    if raw.keys() != {"edge_csv"} or not isinstance(raw["edge_csv"], str) or not raw["edge_csv"]:
+    if (
+        raw.keys() - {"edge_csv", "sample_rate_hz"}
+        or not isinstance(raw["edge_csv"], str)
+        or not raw["edge_csv"]
+    ):
         raise ValueError("supply LCD_SCS and its D4 reference together in one edge_csv")
     path = directory / raw["edge_csv"]
     versions[path] = recording_version(path)
@@ -272,75 +315,32 @@ def _read_edges(path: Path) -> tuple[LogicProbe, LogicProbe]:
     )
 
 
-def _check_waveform(
-    scs: LogicProbe, start: Fraction, end: Fraction, trace: MarkerTrace | None
-) -> bool:
-    """Reject impossible transactions. Return False when a crop cannot prove coverage."""
-    scs.check_coverage(start, end)
-    commands, packets = [], []
-    complete = True
-    previous_fall = None
-    for rise, fall in zip(scs.rises, scs.falls, strict=True):
-        if fall <= start - MAX_PHASE_MS or rise >= end + MAX_PHASE_MS:
-            continue
-        width = fall - rise
-        clipped = rise == scs.start_ms or fall == scs.end_ms
-        inside = rise < end and fall > start
-        if inside and previous_fall is not None and rise - previous_fall < MIN_LOW_MS:
-            raise ValueError("LCD_SCS low time is too short for separate transactions")
-        previous_fall = fall
-        if clipped and width <= 2 * ROW_MIN_MS:
-            complete &= not inside
-            continue
-        if COMMAND_MIN_MS <= width <= 2 * COMMAND_MIN_MS:
-            commands.append(rise)
-        elif inside:
-            if not ROW_MIN_MS <= width <= 2 * ROW_MIN_MS:
-                raise ValueError("LCD_SCS pulse width cannot verify a command or eight-row packet")
-            if rise < start or fall > end:
-                complete = False
-            packets.append((rise, fall))
-
-    # The cadence belongs to short COM commands. A stream of pixel packets
-    # cannot fill a missing polarity change, even when the bus looks busy.
-    visible_commands = [t for t in commands if start <= t < end]
-    if any(b - a > MAX_PHASE_MS for a, b in pairwise([start, *visible_commands, end])):
-        raise ValueError("LCD_SCS is missing serial maintenance during the shown window")
-    witnessed_phase = False
-    for a, b in pairwise(commands):
-        if a < end and b > start:
-            if not MIN_PHASE_MS <= b - a <= MAX_PHASE_MS:
-                raise ValueError("LCD_SCS command spacing cannot verify the shown COM cadence")
-            witnessed_phase = True
-    if not witnessed_phase or not complete or trace is None:
-        return False
-
-    # Every completed D6 frame encloses 21 eight-row packets. A retained
-    # image can have zero frames, but it cannot have unmarked row traffic.
+def check_frames(
+    glass: panel_fpc.Recording, trace: MarkerTrace, start: Fraction, end: Fraction
+) -> None:
+    """Match the decoded addresses of 21 complete eight-row writes to each sampled D6 frame."""
     pixel = next(ch for ch, name in trace.markers.events.items() if name == "pixel_write")
     if (trace.keys[0] | trace.keys[-1]) & (1 << pixel):
-        return False
+        raise panel_fpc.MissingEvidence("sampled D6 frame clipped at the PPK2 boundary")
+    packets = [p for p in glass.packets if p.first_row and p.rise < end and p.fall > start]
     if len(packets) != PACKETS_PER_FRAME * len(trace.pixel_frame_lows):
-        return False
+        raise ValueError("FPC row packet count disagrees with complete sampled D6 frames")
     for i, (previous_low, next_low) in enumerate(trace.pixel_frame_lows):
-        first = packets[i * PACKETS_PER_FRAME][0]
-        last = packets[(i + 1) * PACKETS_PER_FRAME - 1][1]
-        # SCS is high at a packet's rise and low at its exclusive fall.
-        # Both D6 low samples must lie outside the packet train.
-        if first <= previous_low or last > next_low:
-            return False
-    return True
+        frame = packets[i * PACKETS_PER_FRAME : (i + 1) * PACKETS_PER_FRAME]
+        if frame[0].rise <= previous_low or frame[-1].fall > next_low:
+            raise ValueError("FPC row packet outside its sampled D6 frame")
+        if [p.first_row for p in frame] != list(range(1, 169, 8)):
+            raise ValueError("FPC row addresses do not cover the D6 frame in order")
 
 
 def verified_transfers(
-    scs: LogicProbe,
-    transfer: LogicProbe | None,
-    trace: MarkerTrace | None,
+    transfer: LogicProbe,
+    trace: MarkerTrace,
     start: Fraction,
     end: Fraction,
     matches: bool,
 ) -> list[tuple[Fraction, Fraction]]:
-    if not _check_waveform(scs, start, end, trace) or not matches or transfer is None:
+    if not matches:
         return []
     # A narrow pulse can fall between digital samples. Count every analyzer
     # pulse touching the window and require both edges on both instruments.

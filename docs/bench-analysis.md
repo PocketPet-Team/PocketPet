@@ -10,85 +10,122 @@ The optional `observations` object accepts `rq2`, `rq3`, `rq4` and `responses` i
 
 ### Compact revA logic probes
 
-For revA RQ2 and RQ4, record DISP at TP11 (or FPC 5 after verifying carrier continuity) on a
-logic analyzer synchronized to the PPK2. Use the same probe wiring in both arms. Keep the
-raw logic trace and clock-alignment reference with the run. Place the measured intervals in
-`observations.reva` alongside `observations.rq2` or `observations.rq4`. For example, this
-fragment describes ten milliseconds with a shown panel and an idle motor. The SCS
-edge file is relative to the manifest.
+Formal compact-revA RQ2 and RQ4 runs need a measurement at the fitted LS013B7DH05.
+On the modified 3502-R1 carrier, probe the panel side of the FPC at pins 1 (SCLK),
+2 (SI), 3 (SCS) and 5 (DISP), with a common ground. Connect a fifth digital
+channel to the transfer marker that also feeds PPK2 D4. Use the same carrier and
+probe placement throughout a matched condition. Record the donor, panel, probe
+placement or powered-off continuity, measured panel supply and analyzer threshold.
+J5.6, TP11 and the BLE Panel Status remain useful host diagnostics. A broken SI
+connection can leave all three looking healthy while the panel receives a constant
+M1. [Compact-revA carrier assembly and pinout](https://github.com/PocketPet-Team/PocketPet/blob/2e41656824b67b541cb68aa044fc1090c0dababb/hardware/pcb/compact-revA/README.md#3502-r1-carrier-assembly)
 
-```json
-{"reva": {
-  "panel_disp": {"start_ms": 100, "end_ms": 110, "high_ms": [[100, 110]]},
-  "haptic_gate": {"start_ms": 100, "end_ms": 110, "high_ms": []},
-  "lcd_scs": {"edge_csv": "panel-logic.csv"}
-}}
-```
-
-For DISP and HAPTIC_EN, use decimal timestamps on the PPK2 millisecond clock. The observation must cover the
-first sample through the end of the last sample. List every high interval, including
-ones clipped at either observation boundary. `[]` means the probe was observed low
-throughout. Intervals include their start and exclude their end. A DISP dropout, even
-between sample timestamps, invalidates the power window. A successful BLE read at each
-end cannot establish uninterrupted display operation.
-
-For RQ4 isolated charge, connect the analyzer to the same transfer marker as PPK2 D4
-and to LCD_SCS. Export the two channels together on the aligned PPK2 millisecond
-clock. Include initial levels, both levels at each change and a final exclusive
-timestamp. Keep enough steady-display time on the analyzer to observe at least two
-complete COM commands. This example brackets a D4 pulse from 105 to 106 ms.
+Record all five channels simultaneously at 20 MS/s or faster. Export an edge
+CSV from that acquisition with this exact header.
 
 ```csv
-time_ms,lcd_scs,transfer
-99,0,0
-103.200,1,0
-103.228,0,0
-105,0,1
-106,0,0
-119.200,1,0
-119.228,0,0
-120,0,0
+time_ms,fpc_scs,fpc_sclk,fpc_si,fpc_disp,transfer
 ```
 
-Use the full joint edge export for each analyzer acquisition and preserve its clock
-origin and timestamp precision. The analyzer compares D4 at each PPK2 digital
-sample timestamp and counts all D4 pulses in the window, including ones between
-samples. For charge attribution,
-any SCS assertion within an integrated sample counts as activity. An SCS or
-HAPTIC_EN assertion during the physical D4 pulse also excludes it from the isolated mean.
+Include initial levels, the simultaneous 0/1 levels at every change, and a final
+exclusive coverage timestamp. Use increasing decimal milliseconds. Align the
+export to the PPK2 clock, preserving its origin, precision and pre/post-roll.
+Keep the original analyzer acquisition, full edge export, full PPK2 recording and
+clock alignment with the run. Generating SPI levels from a firmware log, decoded
+commands, expected display pattern or mainboard probes loses the glass-side
+observation.
 
-Within each matched condition, independent PPK2 runs can use disjoint intervals from
-one continuous analyzer recording. If two PPK2 windows overlap on the analyzer
-clock, formal transfer-charge comparisons require a difference in SCS or D4 on an
-interval observed by both sources. An extra COM command after the shorter export
-ends gives no evidence about the shared interval.
+Acquire a complete D4 pulse before and after the charge window on both
+instruments. For a quiet RQ2 measurement, generate those transfers before the
+opening parameter read and after the closing read. Keep the PPK2 running through
+both transfers and export the selected quiet interval separately. A CSV
+`source_recording` supplies the full synchronization trace. When retaining a
+native `.ppk2` original, also set `lcd_scs.sync_csv` to its full digital CSV
+export. The selected timestamps, current and GPIO levels must match that CSV.
+The analyzer checks every common D4 sample and edge on the full reference. D4
+levels at sample instants establish synchronization. For charge integration, any
+SCS high time in a PPK2 sample excludes that sample from quiet background.
 
-The summary hashes the full joint waveform and the portion used for charge. When
-the cached ranges cannot establish independence, supply the original edge CSVs.
-`compare` matches their byte hashes to the summaries and checks the joint levels
-over their common coverage. A formal comparison stops if the acquisitions remain
-indistinguishable. A pilot report flags insufficient evidence in its warnings.
+For example, these manifest fields describe a planned 64 ms RQ4 crop. The
+HAPTIC_EN observation covers U9.1 on the same clock. Its empty interval list
+records a continuously low measurement.
+
+```json
+{
+  "capture": "run-window.csv",
+  "source_recording": "run-full.csv",
+  "metadata": {"board_id": "board-a", "rq4_charge_window_ms": [100, 164]},
+  "observations": {"reva": {
+    "haptic_gate": {"start_ms": 100, "end_ms": 164, "high_ms": []},
+    "lcd_scs": {
+      "fpc_edge_csv": "run-fpc.edges.csv", "sample_rate_hz": 20000000,
+      "carrier_id": "carrier-a", "setup_file": "probe-setup.json"
+    }
+  }}
+}
+```
+
+Use a setup file for the actual installation. The acquisition and setup paths
+are relative to the manifest, and the probe record path is relative to the setup
+file. These values illustrate the format.
+
+```json
+{
+  "board_id": "board-a", "carrier_id": "carrier-a",
+  "carrier_rev": "3502-R1", "panel_part": "LS013B7DH05",
+  "fpc_pins": {"fpc_sclk": 1, "fpc_si": 2, "fpc_scs": 3, "fpc_disp": 5},
+  "sample_rate_hz": 20000000, "vdd_v": 3.0, "threshold_v": 1.5,
+  "probe_record": "carrier-probe-placement.jpg"
+}
+```
+
+Start the analyzer at least two shown phases before the selected interval and
+continue at least one phase beyond it, until the bracketing polarity changes and
+D4 pulses are complete. For the fixed 1 MHz target, SCS is active high, SCLK
+idles low and SI is sampled LSB first on rising edges. M1 is the second sampled
+bit. A maintenance command has 16 clocks and a zero trailer. An eight-row write
+has 1,296 clocks, eight consecutive row addresses and the row and packet trailers.
+Both ends use the NCS GPIO-CS delay of 6 µs, giving nominal widths of 28 µs and
+1,308 µs respectively. An interrupt can extend the select envelope. The decoder
+checks the clock burst and bytes inside it, including SI setup and hold. A 25 µs
+pulse or a long select without its clocks cannot qualify. Check the analog edge
+rates, threshold margins, waveform loading and panel supply during physical
+setup. [SHARP LD-2023X06, AC characteristics](https://www.sharpsde.com/fileadmin/products/Displays/Specs/LS013B7DH05_25Jan24_Spec_LD-2023X06.pdf#page=26)
+
+During the measured window and its bracketing transitions, DISP must stay high.
+The decoded M1 must change every 1/66 to 1/57 s with sufficient sampling margin.
+A second complete maintenance transaction can carry the same absolute M1 after a
+retry, including at 34 or 41 µs between assertions. It counts as one polarity
+change and does not restart the phase deadline. Each complete D6 frame must contain
+21 ordered eight-row packets. At 100 kS/s, a low at 9.000 ms followed by a high at
+9.010 ms can contain the first select at 9.0095 ms. This digital evidence measures
+commands at the panel inputs. Visible image content, internal VCOM and optical
+response require separate bench observations. [SHARP serial mode](https://www.sharpsde.com/fileadmin/products/Displays/Specs/LS013B7DH05_25Jan24_Spec_LD-2023X06.pdf#page=38)
+
+The summary records `capture.panel_feedback.status`. A qualified run binds
+decoded phase extrema, DISP coverage, setup and source hashes, matched D4 edges,
+and the measured sample window. `unverified` identifies missing or unresolved
+evidence. `mismatch` identifies a contradiction such as stuck SI or an invalid
+packet. Inspect the reason and available PPK2 totals and transfer counts in
+either case. Formal fixed-feedback comparisons require qualification on every
+run, including RQ4 totals with no transfer observations.
+
+Keep independent PPK2 acquisitions for matched runs. They may use disjoint
+windows of one continuous analyzer recording. For overlapping analyzer windows,
+the observed waveforms must be distinguishable on shared coverage. When cached
+ranges are insufficient, pass the original hash-matched edge exports to either
+`compare` or `clock-savings`. An extra command outside the shared coverage
+cannot distinguish the measurements.
 
 ```sh
 uv run pocketpet-analysis compare "summaries/*.json" --metric rq4.window_incremental_charge_uc \
   --lcd-scs-source "raw/*.edges.csv"
 ```
 
-The current 1 MHz firmware sends two-byte
-commands and 162-byte row packets with 6 µs setup and 2 µs hold. The analyzer
-accepts complete high pulses of 24–48 µs or 1.304–2.608 ms, at least 6 µs low
-between transactions and a COM period between 1/66 s and 1/57 s. Each complete
-D6 frame must account for 21 row packets. The first SCS assertion must follow the
-last sampled D6 low before the frame. The final packet can end at the next sampled
-low. At 100 kS/s, a low at 9.000 ms followed by a high at 9.010 ms is consistent
-with a packet starting at 9.0095 ms. Verify the physical SCLK, M1 and DISP timing
-on the fitted board.
-
-A quiet RQ2 window also needs HAPTIC_EN (U9.1) low throughout. A queued Find can still
-raise EN and configure U5 after the phone receives its write acknowledgement. A failed
-start can leave D3 low throughout. Normal serial COM maintenance continues in quiet RQ2.
-Finish the discovery-time Panel Status read before starting a quiet window. A State
-notification cannot complete that read.
+Quiet RQ2 also requires HAPTIC_EN low throughout. A queued Find can raise U9.1
+before D3, and a failed motor start can leave D3 low. Finish the discovery-time
+Panel Status read before the quiet window. Keep the phone log and the independent
+FPC observation for each run.
 
 ### RQ2 clock and connection interval
 
@@ -106,6 +143,41 @@ Supply a capture trimmed to the equal-duration charge window. Read the RQ2 chara
 ```
 
 Use `"crystal"` and omit the calibration period for crystal runs. The packet fields match the companion's decoded `LinkParameters`. The active interval must equal the request in microseconds, both reads must agree (including the update count), and the entire PPK2 window must decode as connected. Keep rejected or renegotiated runs with their original observations for separate review.
+
+For formal compact-revA runs, inspect the assembly with power disconnected and
+record all five component positions in `metadata.lf_network`. Use `"fitted"`
+or `"open"` at each position. This example shows the default crystal assembly.
+
+```json
+{"R12": "fitted", "R13": "fitted", "Y1": "fitted", "C6": "fitted", "C7": "fitted"}
+```
+
+LFXO requires that complete network. For LFRC, open both links to isolate it,
+or remove Y1 and both load capacitors. For any other LFRC population, qualify
+the as-used network with an independent timing reference on the same physical
+board at the same calibration interval. Freeze the drift limit and measurement
+protocol during the pilot. Keep the underlying timing observations and assembly
+record with the run. Quote which hardware condition produced each clock result.
+[Compact-revA clock network and LFRC options](https://github.com/PocketPet-Team/PocketPet/blob/2e41656824b67b541cb68aa044fc1090c0dababb/hardware/pcb/compact-revA/README.md#clock-and-gpio-assignments)
+
+Supply `observations.rq2.lf_qualification_file` when using the qualified-network
+option. This relative JSON file records elapsed seconds as [reference, device]
+pairs. The following numbers illustrate the file shape.
+
+```json
+{
+  "board_id": "board-a",
+  "population": {"R12": "fitted", "R13": "fitted", "Y1": "fitted", "C6": "fitted", "C7": "fitted"},
+  "calibration_period_ms": 4000, "limit_ppm": 100,
+  "elapsed_s": [[1000, 1000.05], [1000, 999.95]]
+}
+```
+
+Every interval, role and block for one observed clock must share that clock's
+population. The two clocks can use their respective documented assemblies.
+Both comparison commands check the evidence retained in each summary. Regenerate
+older compact-revA summaries with the fitted component record and the original
+FPC and PPK2 captures. The DK and pilot inputs retain their existing formats.
 
 Within a workload, use a shared `pair_id` for a randomized block of four runs, one per clock and active interval. Record `rq: RQ2`, `workload`, the common `board_id`, `command_sequence`, `feedback_settings` and the usual metadata. Process one matched condition at a time:
 
@@ -188,33 +260,35 @@ Use the manifest filenames from your own run plan. Compare at least ten randomiz
 
 ### RQ4 transfers and state freshness
 
-For isolated transfer charge on revA, add HAPTIC_EN at U9.1 and LCD_SCS at J5.6 to the
-[synchronized DISP recording](#compact-reva-logic-probes). SCS captures the polarity commands
-sent about every 16 ms while D6 is low. Verify the analyzer can resolve the short SCS pulses
-and record every assertion, including row transfers. The analyzer excludes samples that
-overlap either probe from quiet background. A D4 pulse overlapping either signal cannot
-contribute to the isolated mean. A probe edge exactly at the end of a sample belongs to
-the following sample. Characterize analog settling after SCS falls on the fitted board
-before attributing the entire incremental battery-input charge to BLE.
+For isolated transfer charge on revA, add HAPTIC_EN at U9.1 to the
+synchronized FPC and D4 measurement. Samples containing SCS or HAPTIC_EN activity
+are excluded from quiet background. An observed D4 pulse overlapping either
+signal is excluded from the isolated mean. A probe edge exactly at the end of a
+sample belongs to the following sample. Characterize analog settling after SCS
+falls before interpreting incremental battery-input charge as BLE charge.
+[Probe wiring and export](#compact-reva-logic-probes)
 
 Older manifests may supply `haptic_gate` in `observations.rq4`. Each D3 onset needs gate-high
 evidence in the same sample. D3 may stay high after EN falls. If the evidence conflicts, the
 analyzer drops the gate observation and recalculates background with the remaining signals.
 With either probe unavailable, otherwise isolated pulses have `overlap: null`. The analyzer
 still counts complete transfers and scores receipts. Window incremental charge uses the
-background observed in that run. A legacy SCS interval list alone cannot establish
-clock alignment. Missing synchronization, a cropped frame or mismatched D4 leaves
-SCS out of the background calculation. An impossible pulse width or missing
-maintenance invalidates the supplied waveform.
+background observed in that run. A legacy `edge_csv` can describe host bus
+activity. An optional `sample_rate_hz` lets the analyzer flag an SCS pulse whose
+upper duration bound is shorter than the 28 µs command. An unknown or coarse
+host rate leaves that timing unverified. Missing synchronization, clipped frames
+or contradictory glass-side feedback leave SCS out of the formal background calculation. A qualified FPC
+capture with no HAPTIC_EN still supports total charge, counts and the matched
+window increment. Its isolated BLE mean is unavailable.
 
 For both transfer-charge metrics, use one PPK2 sample period, marker map and set
 of corroborated probes across all pairs in a condition. Keep the board, supply,
 phone/OS, workload, commands and feedback settings matched across those pairs.
 Identify the physical board with `metadata.board_id` for formal transfer charge.
 Formal RQ4 totals also require continuous sampling and resolved marker levels,
-including manifests with only the RQ label and DISP. Both summary generation and
-comparison of saved summaries check the quality counts. Regenerate incompatible
-summaries from the original acquisition and the joint edge export.
+including manifests with only the RQ label. Both summary generation and
+comparison of saved summaries check the quality counts. Each formal compact-revA
+window also needs qualified glass-side feedback.
 
 For a formal `total.charge_uc` or `total.charge_mah` comparison, freeze the
 integration duration for the condition. A complete original CSV supplies both
@@ -245,12 +319,11 @@ For pulse analysis alone use `"rq4": {}`. Each high pulse reports start, end, ch
 A full snapshot covers every update due at submission. Updates with different first receipt times need distinct transfer starts. The earlier snapshot must have been submitted before the next update became due. This rule also applies when the operator omits a pulse index. Only the final outstanding updates can have a null receipt. An indexed submission needs a connected marker even if delivery failed. Regenerate older RQ4 summaries with `summarize` before comparing freshness or hold metrics. For formal comparisons, record the original `source_recording` for each run and collect at least ten independent matched pairs per condition.
 
 Pilot transfer counts can use older summaries with the required marker evidence.
-Version 3 of `lcd_scs_evidence` stores the analyzer coverage and the hash of the
-measured interval. Version 2 retains its PPK2 binding and can verify disjoint
-windows with no pixel writes. For overlapping version 2 windows with no pixel writes,
-supply the hash-matched original edge CSVs or regenerate the summaries. A version 2
-run with pixel writes needs a new summary to check the exact D6 low samples.
-Earlier versions require a new summary from each PPK2 capture and its joint edge CSV.
+Version 4 of `lcd_scs_evidence` binds the FPC waveform and acquisition rate to the
+PPK2 window. Versions 2 and 3 recorded select and D4 only. To compute a formal
+compact-revA result or an SCS-dependent transfer charge, summarize the original
+FPC, PPK2 and setup records. When the original acquisition lacks the required
+channels or coverage, collect a new matched run.
 
 Use the same update schedule, freshness limit, feedback settings and animation behavior for immediate and batched runs. Use separate conditions for the display policy held fixed in each pair. Repeat the measurement for retention alone and for retention with batching. Example comparison metrics are `rq4.transfer_count`, `rq4.window_incremental_charge_uc`, `rq4.mean_isolated_incremental_uc`, `rq4.max_observed_hold_ms` and `rq4.freshness_failures`.
 

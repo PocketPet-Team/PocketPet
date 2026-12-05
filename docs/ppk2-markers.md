@@ -82,7 +82,16 @@ The [board definition](../firmware/boards/pocketpet/pocketpet_compact_reva/pocke
 
 The pixel line is the optional `pixel-gpios` property of the marker node. It is high while the firmware sends a frame to the display, which spans two to three of the 16 ms COM polarity commands. A polarity command outside a frame does not raise it. The hourly rewrite of a held image raises it like any other frame. `CONFIG_POCKETPET_PPK2_MARKERS=n` disables it with the other lines.
 
-Keep all eight PPK2 leads connected. On a synchronized logic analyzer, record panel DISP at TP11 for revA RQ2/RQ4 and HAPTIC_EN at U9.1 for quiet RQ2. For RQ4 isolated transfer charge, record HAPTIC_EN and acquire LCD_SCS at J5.6 together with the transfer marker feeding D4. EN captures preparation before D3, including failed motor starts. SCS captures serial COM maintenance between D6 pulses. The common transfer marker checks alignment with the PPK2. [Probe observation format](bench-analysis.md#compact-reva-logic-probes)
+Keep all eight PPK2 leads connected. For formal revA RQ2/RQ4, connect a logic
+analyzer at the panel side of the modified 3502-R1 carrier. Record FPC pins 1
+(SCLK), 2 (SI), 3 (SCS) and 5 (DISP) together with the physical marker feeding
+D4. Capture complete D4 pulses on both instruments before and after the measured
+window. Use at least 20 MS/s on all analyzer channels. Preserve the original
+recording and the probe-placement or continuity record. J5.6 and TP11 help
+diagnose mainboard operation. The FPC trace supplies the command bytes, M1
+changes and DISP coverage received at the panel connector. Record HAPTIC_EN at
+U9.1 for quiet RQ2 and isolated RQ4 transfer charge, including activation before
+D3 and failed starts. [Probe observation format](bench-analysis.md#compact-reva-logic-probes)
 
 Another board supplies its own lines with a devicetree node:
 
