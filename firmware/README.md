@@ -213,6 +213,8 @@ Each gated Find writes and reads back pending records in two NVS logs before iss
 
 Settings, including bonds and pet state, retain their 32 KiB region at `0xf8000`. The second log occupies two 4 KiB erase pages at `0xf6000`. Both firmware slots keep their previous start addresses and each has 464 KiB usable. A tag upgraded from a single-record image needs local commissioning once.
 
+An older secondary image may have left data in both witness pages. If NVS reports that both pages are closed, the tag records pending in settings and waits for the complete recovery gesture. It then erases just those two pages, initializes the new log and verifies pending in both locations. A fresh Find and confirmed stop complete migration. Other flash errors keep the gate closed.
+
 Use the following procedure for first commissioning, migration from an older image or an uncertain stop.
 
 1. Disconnect the battery and external power, including a debugger or PPK2 source. Disconnect the replay fixture from J3. At bring-up, verify full discharge at U5 VDD and REG and qualify the next supply ramp against TI's requirements. Use the measured discharge time for the fitted assembly.

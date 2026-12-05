@@ -1,6 +1,8 @@
 /* Exercise the default tag entry point with a warm sensor and a failed first LCD clear. */
+#include <string.h>
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/gatt.h>
+#include <zephyr/drivers/flash.h>
 #include <zephyr/drivers/flash/flash_simulator.h>
 #include <zephyr/drivers/gpio/gpio_emul.h>
 #include <zephyr/drivers/i2c_emul.h>
@@ -88,6 +90,37 @@ static void check_rolled_back_stop(struct nvs_fs *log, bool settings)
     zassert_ok(nvs_mount(log));
 }
 
+static void check_old_image_tail(struct nvs_fs *mirror)
+{
+    const uint8_t other[] = {3, 7, 5, 1};
+    zassert_ok(settings_save_one("unit/keep", other, sizeof(other)));
+    zassert_ok(settings_save_one("haptic/go", ((uint8_t[]){1, 0x53, 0xac}), 3));
+    size_t size;
+    uint8_t *flash = flash_simulator_get_memory(mirror->flash_device, &size);
+    size_t bytes = 2 * mirror->sector_size;
+    zassert_true(mirror->offset + bytes <= size);
+    uint8_t *region = flash + mirror->offset;
+    memset(region, flash_get_parameters(mirror->flash_device)->erase_value, bytes);
+    region[mirror->sector_size - 1] = 0x33;
+    region[bytes - 1] = 0x55;
+    zassert_equal(nvs_mount(mirror), -EDEADLK);
+    zassert_false(motor_checkpoint_ready(&warning));
+    commission(true);
+    zassert_ok(gpio_emul_input_set_dt(&warning, 1));
+    zassert_true(motor_needs_power_cycle());
+    zassert_equal(region[mirror->sector_size - 1], 0x33);
+    zassert_equal(region[bytes - 1], 0x55);
+    commission(false);
+    zassert_false(motor_needs_power_cycle());
+    zassert_false(motor_checkpoint_ready(&warning), "rebuilding the log persisted a stop");
+    zassert_ok(motor_start(motor_warning_generation()));
+    zassert_ok(motor_stop());
+    zassert_equal(motor_checkpoint_ready(&warning), HAPTIC_VERIFIED_STOP);
+    uint8_t saved[sizeof(other)];
+    zassert_equal(settings_load_one("unit/keep", saved, sizeof(saved)), sizeof(saved));
+    zassert_mem_equal(saved, other, sizeof(saved));
+}
+
 static void check_haptic_checkpoint(void)
 {
     zassert_false(motor_checkpoint_ready(&warning), "a missing record cannot authorize ARM");
@@ -120,6 +153,7 @@ static void check_haptic_checkpoint(void)
     };
     check_rolled_back_stop(primary, true);
     check_rolled_back_stop(&mirror, false);
+    check_old_image_tail(&mirror);
     zassert_ok(motor_checkpoint_store(false)); /* Reset during an unconfirmed GO. */
 }
 
