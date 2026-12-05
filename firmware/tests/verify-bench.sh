@@ -10,28 +10,56 @@ strict=-DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
 
 run_qemu() {
     local image=$1 transcript=$2
-    python3 - "$image" "$transcript" "${3:-lm3s6965evb}" "${4:-5}" <<'PY'
+    python3 - "$image" "$transcript" "${3:-lm3s6965evb}" "${4:-5}" "${5:-PROJECT EXECUTION SUCCESSFUL}" <<'PY'
+import os
+import re
+import selectors
+import signal
 import subprocess
 import sys
 from pathlib import Path
-from threading import Timer
+from time import monotonic
 
 cmd = ["qemu-system-arm", "-machine", sys.argv[3], "-nographic", "-icount",
        "shift=0,align=off,sleep=off", "-kernel", sys.argv[1]]
 output = bytearray()
-with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-    timer = Timer(int(sys.argv[4]), proc.terminate)
-    timer.start()
+expected = re.compile(sys.argv[5].encode())
+error = "QEMU replay timed out"
+deadline = monotonic() + int(sys.argv[4])
+with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                      start_new_session=True) as proc, selectors.DefaultSelector() as selector:
+    selector.register(proc.stdout, selectors.EVENT_READ)
+    pending = b""
     try:
-        for line in proc.stdout:
-            output.extend(line)
-            if line.strip() in (b"PROJECT EXECUTION SUCCESSFUL", b"PROJECT EXECUTION FAILED"):
+        while (remaining := deadline - monotonic()) > 0 and selector.select(remaining):
+            chunk = os.read(proc.stdout.fileno(), 8192)
+            if not chunk:
+                error = "QEMU exited before the expected result"
+                break
+            output.extend(chunk)
+            if monotonic() >= deadline:
+                break
+            lines = (pending + chunk).split(b"\n")
+            pending = lines.pop()
+            if any(line.rstrip(b"\r") == b"PROJECT EXECUTION FAILED" for line in lines):
+                error = "Zephyr reported a failed replay"
+                break
+            if any(expected.fullmatch(line.rstrip(b"\r")) for line in lines):
+                error = None
                 break
     finally:
-        timer.cancel()
-        proc.terminate()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # Darwin can report EPERM for an exited group leader awaiting wait().
+            if proc.poll() is None:
+                proc.kill()
 Path(sys.argv[2]).write_bytes(output)
 print(output.decode(errors="replace"))
+if error:
+    sys.exit(error)
 PY
 }
 
@@ -90,7 +118,8 @@ for poll in n y; do
         "-DEXTRA_CONF_FILE=$repo/firmware/app/rq4-$profile.conf" \
         "-DBMA400_API_DIR=$BMA400_API_DIR" "-DDTC_OVERLAY_FILE=$repo/firmware/app/bench-virtual.overlay" \
         "-DCONFIG_POCKETPET_MOTION_POLL=$poll" "$strict"
-    run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log"
+    run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" lm3s6965evb 5 \
+        'PASS: active sensor, [0-9]+ samples, display updates and motor start/stop'
     grep -q 'PASS: active sensor' "$out/replay.log"
     notifications=2
     if [[ $profile == batched ]]; then notifications=1; fi
@@ -118,7 +147,7 @@ rig="$repo/experiments/replay-controller/zephyr"
 out="$BENCH_BUILD_DIR/rig-qemu"
 "${compile[@]}" -b qemu_cortex_m3 -d "$out" "$rig" -- "-DTRIAL_SOURCE=$TRIAL_SOURCE" \
     -DDTC_OVERLAY_FILE=virtual.overlay -DRIG_EMULATE=ON "$strict"
-run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log"
+run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" lm3s6965evb 5 'Schedule complete; reset to rearm'
 python3 - "$out/replay.log" <<'PY'
 import re
 import sys
