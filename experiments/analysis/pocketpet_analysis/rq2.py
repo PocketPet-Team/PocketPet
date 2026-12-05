@@ -226,6 +226,15 @@ def check_window(observation: dict, summary: dict, directory: Path) -> dict:
     _check_phone_window(window, summary, quiet)
     result = _check_parameters(observation) | {"quiet": quiet, "phone_window": window}
     if lf_network.formal_reva(summary["metadata"]):
+        if result["observed_lfclk"] == "RC":
+            name = observation.get("lf_build_config")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(
+                    "formal LFRC needs lf_build_config from the flashed firmware build"
+                )
+            result["lf_rc_build"] = lf_network.read_rc_config(
+                directory / name, summary["metadata"]["firmware_sha"]
+            )
         if "lf_qualification_file" in observation:
             name = observation["lf_qualification_file"]
             if not isinstance(name, str) or not name.strip():
@@ -281,6 +290,7 @@ def check_matched_controls(runs: list[dict]) -> str:
     reference = None
     rc_periods = set()
     assemblies = {}
+    rc_builds = set()
     drift_limits = set()
     for run in runs:
         window, meta = run["rq2"], run["metadata"]
@@ -292,6 +302,8 @@ def check_matched_controls(runs: list[dict]) -> str:
                 raise ValueError(f"formal RQ2 must keep the same lf_network within {clock} runs")
             if clock == "RC" and "lf_qualification" in window:
                 drift_limits.add(window["lf_qualification"]["record"]["limit_ppm"])
+            if clock == "RC":
+                rc_builds.add(lf_network.rc_settings(window, meta))
         if any(meta.get(k) is None or meta[k] == "" for k in fixed):
             raise ValueError("RQ2 comparison needs complete matched control metadata")
         if meta["phase"] == "formal-frozen":
@@ -316,6 +328,8 @@ def check_matched_controls(runs: list[dict]) -> str:
         raise ValueError("RQ2 runs must share one RC calibration period")
     if len(drift_limits) > 1:
         raise ValueError("RQ2 runs must share one frozen LFRC qualification limit")
+    if len(rc_builds) > 1:
+        raise ValueError("RQ2 runs must share the LFRC calibration period, maximum skip and SCA")
     conditions = {_clock_condition(run) for run in runs}
     if len(conditions) != 1:
         raise ValueError("RQ2 comparisons need one representative condition across all runs")

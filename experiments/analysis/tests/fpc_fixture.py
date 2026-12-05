@@ -8,6 +8,22 @@ from pathlib import Path
 D = Decimal
 
 
+def rc_config(root, period=4000, skip=1, accuracy=500):
+    path = root / "rq2-rc.config"
+    path.write_text(
+        'CONFIG_BOARD_TARGET="pocketpet_compact_reva/nrf52840"\n'
+        "CONFIG_CLOCK_CONTROL_MPSL=y\n"
+        "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y\n"
+        "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION=y\n"
+        "CONFIG_CLOCK_CONTROL_NRF_CALIBRATION_TEMP_DIFF=2\n"
+        "# CONFIG_MPSL_USE_EXTERNAL_CLOCK_CONTROL is not set\n"
+        f"CONFIG_MPSL_CALIBRATION_PERIOD={period}\n"
+        f"CONFIG_CLOCK_CONTROL_NRF_CALIBRATION_MAX_SKIP={skip}\n"
+        f"CONFIG_CLOCK_CONTROL_NRF_ACCURACY={accuracy}\n"
+    )
+    return path.name
+
+
 def write_wire(path, bounds, transfers, packets, *, disp_low=(), stuck_si=False):
     levels = {}
 

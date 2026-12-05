@@ -5,9 +5,10 @@ import json
 from decimal import Decimal as D
 
 import pytest
-from fpc_fixture import pixel_bytes, setup_file, sync_parent, write_wire
+from fpc_fixture import pixel_bytes, rc_config, setup_file, sync_parent, write_wire
 
 from pocketpet_analysis import cli, panel_fpc
+from pocketpet_analysis.lf_network import record_digest
 from pocketpet_analysis.rq2 import phone_window
 
 FITTED = dict.fromkeys(("R12", "R13", "Y1", "C6", "C7"), "fitted")
@@ -132,6 +133,8 @@ def fixture(root, rq, i, *, clock="crystal", long=False, fault=None):
             capture=root / raw["capture"],
             phone_at_capture_start_ms=10,
         )
+        if clock == "RC":
+            raw["observations"]["rq2"]["lf_build_config"] = rc_config(root)
     else:
         raw["observations"]["rq4"] = {}
     return raw
@@ -329,6 +332,22 @@ def test_formal_feedback_for_totals_and_clock_blocks(tmp_path):
             raw["observations"]["rq2"]["lf_qualification_file"] = path.name
             qualified[i] = sample(tmp_path, raw)
     assert cli.clock_savings(qualified, 19, 100)["lf_network_by_clock"]["RC"] == FITTED
+    for invalid in ("period", "loose-limit", "missing-build"):
+        stale = copy.deepcopy(qualified)
+        for r in stale[1::2]:
+            window = r["rq2"]
+            if invalid == "period":
+                window["lf_rc_build"]["period_ms"] = window["calibration_period_ms"] = 1
+            elif invalid == "loose-limit":
+                q = window["lf_qualification"]
+                q["record"].update(limit_ppm=1000, elapsed_s=[[1000, 1000.9]])
+                q["record_sha256"] = record_digest(q["record"])
+            else:
+                del window["lf_rc_build"]
+        with pytest.raises(ValueError, match="MPSL|SCA|lf_build_config"):
+            cli.clock_savings(stale, 19, 100)
+        with pytest.raises(ValueError, match="MPSL|SCA|lf_build_config"):
+            cli.compare_runs(stale[1::2], seed=3, resamples=100)
     path.write_text(json.dumps(qualification | {"limit_ppm": 200}))
     qualified[-1] = sample(tmp_path, raw)
     with pytest.raises(ValueError, match="frozen LFRC qualification limit"):
@@ -384,3 +403,69 @@ def test_lfrc_fitted_network_needs_qualified_board_and_calibration(tmp_path):
     crystal["metadata"]["lf_network"] = ISOLATED
     with pytest.raises(ValueError, match="LFXO"):
         sample(tmp_path, crystal)
+
+
+@pytest.mark.parametrize(
+    ("period", "skip", "valid"),
+    [
+        (4000, 1, True),
+        (2000, 3, True),
+        (8000, 0, True),
+        (250, 31, True),
+        (1, 1, False),
+        (375, 0, False),
+        (4000, 2, False),
+        (64000, 0, False),
+        (250, -1, False),
+        (250, 255, False),
+    ],
+)
+def test_formal_rc_uses_representable_mpsl_calibration(tmp_path, period, skip, valid):
+    raw = fixture(tmp_path, "RQ2", 0, clock="RC")
+    obs = raw["observations"]["rq2"]
+    obs.update(calibration_period_ms=period, lf_build_config=rc_config(tmp_path, period, skip))
+    if valid:
+        result = sample(tmp_path, raw)["rq2"]["lf_rc_build"]
+        assert (result["period_ms"], result["max_skip"], result["sca_ppm"]) == (period, skip, 500)
+    else:
+        with pytest.raises(ValueError, match="MPSL"):
+            sample(tmp_path, raw)
+
+
+def test_rc_qualification_bounded_by_recorded_sca(tmp_path):
+    raw = fixture(tmp_path, "RQ2", 0, clock="RC")
+    obs = raw["observations"]["rq2"]
+    raw["metadata"]["lf_network"] = FITTED
+    path = tmp_path / "qualification.json"
+    obs["lf_qualification_file"] = path.name
+    for sca, limit, device, valid in [
+        (500, 500, 1000.5, True),
+        (500, 1000, 1000.9, False),
+        (150, 200, 1000.05, False),
+        (150, 100, 1000.05, True),
+    ]:
+        obs["lf_build_config"] = rc_config(tmp_path, accuracy=sca)
+        record = dict(
+            board_id="unit",
+            population=FITTED,
+            calibration_period_ms=4000,
+            limit_ppm=limit,
+            elapsed_s=[[1000, device]],
+        )
+        path.write_text(json.dumps(record))
+        if valid:
+            assert sample(tmp_path, raw)["rq2"]["lf_rc_build"]["sca_ppm"] == sca
+        else:
+            with pytest.raises(ValueError, match="SCA"):
+                sample(tmp_path, raw)
+    for setting in (
+        "CONFIG_MPSL_USE_EXTERNAL_CLOCK_CONTROL=y",
+        "CONFIG_MPSL_CALIBRATION_PERIOD=1000",
+    ):
+        path = tmp_path / rc_config(tmp_path)
+        path.write_text(path.read_text() + setting + "\n")
+        with pytest.raises(ValueError, match="duplicate"):
+            sample(tmp_path, raw)
+    del obs["lf_build_config"]
+    with pytest.raises(ValueError, match="lf_build_config"):
+        sample(tmp_path, raw)

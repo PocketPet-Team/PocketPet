@@ -173,6 +173,24 @@ pairs. The following numbers illustrate the file shape.
 }
 ```
 
+For every formal compact-revA LFRC run, also set
+`observations.rq2.lf_build_config` to the generated application `zephyr/.config`
+from the flashed NCS v3.4.2 build. Keep it with the binary and its firmware SHA.
+After importing the phone window, add the path relative to the run manifest.
+The summary binds the file hash, MPSL period, maximum consecutive skips and
+configured sleep clock accuracy (SCA) to that run.
+
+The target's default 4,000 ms period encodes 16 quarter-seconds. One permitted
+skip gives a maximum of 8 s between calibrations. The configured SCA is 500 ppm.
+For another build, the recorded period must be exactly representable in nonzero
+8-bit quarter-second units, the skip count plus one must fit the MPSL range
+1–33, and their maximum calibration interval must stay within 8 s. Use the same
+settings across RC cells. Each measured drift must stay within a positive
+frozen limit at or below the configured SCA. A build advertising better than
+500 ppm also needs measured drift evidence.
+Regenerate previous formal RC summaries from the original build configuration.
+[NCS clock initialization](https://github.com/nrfconnect/sdk-nrf/blob/f0b8ad4c737745efc407b294d99fbc2279ea09a1/subsys/mpsl/init/mpsl_init.c#L398-L419) · [MPSL clock constraints](https://github.com/nrfconnect/sdk-nrfxlib/blob/43e5c2a78592f917d47b06e56d7df0bce4a87493/mpsl/include/mpsl_clock.h#L48-L105)
+
 Every interval, role and block for one observed clock must share that clock's
 population. The two clocks can use their respective documented assemblies.
 Both comparison commands check the evidence retained in each summary. Regenerate

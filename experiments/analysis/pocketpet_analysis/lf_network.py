@@ -9,10 +9,81 @@ from pathlib import Path
 from pocketpet_analysis.trace import number
 
 PARTS = ("R12", "R13", "Y1", "C6", "C7")
+RC_TARGET = {
+    "CONFIG_BOARD_TARGET": '"pocketpet_compact_reva/nrf52840"',
+    "CONFIG_CLOCK_CONTROL_MPSL": "y",
+    "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC": "y",
+    "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION": "y",
+    "CONFIG_CLOCK_CONTROL_NRF_CALIBRATION_TEMP_DIFF": "2",
+    "CONFIG_MPSL_USE_EXTERNAL_CLOCK_CONTROL": "n",
+}
+RC_FIELDS = (
+    "CONFIG_MPSL_CALIBRATION_PERIOD",
+    "CONFIG_CLOCK_CONTROL_NRF_CALIBRATION_MAX_SKIP",
+    "CONFIG_CLOCK_CONTROL_NRF_ACCURACY",
+)
+SCA_PPM = (20, 30, 50, 75, 100, 150, 250, 500)
 
 
 def formal_reva(meta: dict) -> bool:
     return meta["phase"] == "formal-frozen" and meta["board_rev"].casefold() == "compact-reva"
+
+
+def read_rc_config(path: Path, firmware_sha: str) -> dict:
+    """Extract the effective NCS v3.4.2 MPSL inputs from the built application's .config."""
+    data = path.read_bytes()
+    settings = {}
+    keys = set(RC_TARGET) | set(RC_FIELDS)
+    for line in data.decode().splitlines():
+        if line.startswith("# CONFIG_") and line.endswith(" is not set"):
+            key, value = line[2:-11], "n"
+        else:
+            key, _, value = line.partition("=")
+        if key in keys:
+            if key in settings:
+                raise ValueError(f"duplicate {key} in the LFRC build configuration")
+            settings[key] = value
+    if any(settings.get(key) != value for key, value in RC_TARGET.items()):
+        raise ValueError("LFRC needs the generated compact-revA MPSL RC build configuration")
+    try:
+        period, skip, accuracy = (int(settings[key]) for key in RC_FIELDS)
+    except (ValueError, KeyError) as error:
+        raise ValueError(
+            "missing LFRC period, maximum skip or SCA in the generated build"
+        ) from error
+    return {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "firmware_sha": firmware_sha,
+        "period_ms": period,
+        "max_skip": skip,
+        "sca_ppm": accuracy,
+    }
+
+
+def rc_settings(window: dict, meta: dict) -> tuple[int, int, int]:
+    build = window.get("lf_rc_build")
+    if not (
+        isinstance(build, dict)
+        and build.get("firmware_sha") == meta["firmware_sha"]
+        and isinstance(build.get("sha256"), str)
+        and re.fullmatch("[0-9a-f]{64}", build["sha256"])
+    ):
+        raise ValueError("formal LFRC needs lf_build_config from the flashed firmware build")
+    period, skip, accuracy = (build.get(k) for k in ("period_ms", "max_skip", "sca_ppm"))
+    if (
+        not all(type(v) is int for v in (period, skip, accuracy))
+        or type(window.get("calibration_period_ms")) is not int
+        or period != window["calibration_period_ms"]
+        or period % 250
+        or not 1 <= period // 250 <= 255
+        or not 1 <= skip + 1 <= 33
+        or period * (skip + 1) > 8000
+        or accuracy not in SCA_PPM
+    ):
+        raise ValueError(
+            "LFRC period, calibration skips or SCA disagrees with the supported MPSL build"
+        )
+    return period, skip, accuracy
 
 
 def read_qualification(path: Path) -> dict:
@@ -50,12 +121,14 @@ def check(meta: dict, window: dict) -> tuple[str, ...]:
             raise ValueError("LFXO needs both links, Y1 and both load capacitors fitted")
         if period is not None:
             raise ValueError("RC calibration applies only to RC runs")
-    elif clock != "RC":
+        return fitted
+    if clock != "RC":
         raise ValueError("unknown observed revA LF clock")
-    elif type(period) is not int or period <= 0:
-        raise ValueError("record the RC calibration interval for this lf_network")
-    elif "lf_qualification" in window or (
-        fitted[:2] != ("open", "open") and fitted[2:] != ("open", "open", "open")
+    _, _, accuracy = rc_settings(window, meta)
+    if (
+        "lf_qualification" in window
+        or accuracy < 500
+        or (fitted[:2] != ("open", "open") and fitted[2:] != ("open", "open", "open"))
     ):
         qualification = window.get("lf_qualification", {})
         if not isinstance(qualification, dict):
@@ -76,7 +149,9 @@ def check(meta: dict, window: dict) -> tuple[str, ...]:
             )
         limit = number(record.get("limit_ppm"), "frozen drift limit")
         times = record.get("elapsed_s")
-        if limit <= 0 or not isinstance(times, list) or not times:
+        if not 0 < limit <= accuracy:
+            raise ValueError("LFRC qualification limit must be positive and within the build's SCA")
+        if not isinstance(times, list) or not times:
             raise ValueError(
                 "LFRC qualification needs a positive frozen limit and timing observations"
             )
@@ -93,11 +168,12 @@ def check(meta: dict, window: dict) -> tuple[str, ...]:
 def assembly(meta: dict, window: dict) -> dict:
     check(meta, window)
     return {
-        "version": 1,
+        "version": 2,
         "board_id": meta["board_id"],
         "population": dict(meta["lf_network"]),
         "observed_lfclk": window["observed_lfclk"],
         "calibration_period_ms": window.get("calibration_period_ms"),
+        **({"rc_build": dict(window["lf_rc_build"])} if window["observed_lfclk"] == "RC" else {}),
     }
 
 
