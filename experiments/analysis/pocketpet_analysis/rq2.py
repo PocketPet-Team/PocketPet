@@ -226,14 +226,13 @@ def check_window(observation: dict, summary: dict, directory: Path) -> dict:
     _check_phone_window(window, summary, quiet)
     result = _check_parameters(observation) | {"quiet": quiet, "phone_window": window}
     if lf_network.formal_reva(summary["metadata"]):
-        if result["observed_lfclk"] == "RC":
+        rc = result["observed_lfclk"] == "RC"
+        if rc or "lf_build_config" in observation:
             name = observation.get("lf_build_config")
             if not isinstance(name, str) or not name.strip():
-                raise ValueError(
-                    "formal LFRC needs lf_build_config from the flashed firmware build"
-                )
-            result["lf_rc_build"] = lf_network.read_rc_config(
-                directory / name, summary["metadata"]["firmware_sha"]
+                raise ValueError("formal RQ2 needs lf_build_config from the flashed firmware build")
+            result["lf_rc_build" if rc else "lf_crystal_build"] = lf_network.read_build_config(
+                directory / name, summary["metadata"]["firmware_sha"], result["observed_lfclk"]
             )
         if "lf_qualification_file" in observation:
             name = observation["lf_qualification_file"]
@@ -260,7 +259,8 @@ def check_comparison_windows(runs: list[dict]) -> None:
             if lf_network.formal_reva(run["metadata"]):
                 if window.get("lf_assembly") != lf_network.assembly(run["metadata"], window):
                     raise ValueError(
-                        "summarize the original RQ2 capture with its verified lf_network"
+                        "summarize the original RQ2 capture to verify its lf_network and "
+                        "lf_build_config packet evidence"
                     )
                 panel_fpc.check_cached(run)
             check_new_capture(run, captures, require_source=False)

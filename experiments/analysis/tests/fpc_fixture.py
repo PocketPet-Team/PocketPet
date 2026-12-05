@@ -11,10 +11,18 @@ from pocketpet_analysis.rq2 import phone_window
 D = Decimal
 
 
-def rc_config(root, period=4000, skip=1, accuracy=500):
-    path = root / "rq2-rc.config"
+def rc_config(root, period=4000, skip=1, accuracy=500, *, units=24):
+    path = root / f"rq2-{units}-rc.config"
     path.write_text(
         'CONFIG_BOARD_TARGET="pocketpet_compact_reva/nrf52840"\n'
+        "CONFIG_POCKETPET_RQ2=y\n"
+        "CONFIG_BT_GAP_AUTO_UPDATE_CONN_PARAMS=y\n"
+        "CONFIG_BT_GAP_PERIPHERAL_PREF_PARAMS=y\n"
+        f"CONFIG_BT_PERIPHERAL_PREF_MIN_INT={units}\n"
+        f"CONFIG_BT_PERIPHERAL_PREF_MAX_INT={units}\n"
+        "CONFIG_BT_PERIPHERAL_PREF_LATENCY=0\n"
+        "CONFIG_BT_PERIPHERAL_PREF_TIMEOUT=400\n"
+        "CONFIG_BT_CTLR_TX_PWR_DBM=0\n"
         "CONFIG_CLOCK_CONTROL_MPSL=y\n"
         "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y\n"
         "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION=y\n"
@@ -183,7 +191,7 @@ def sample(root, raw):
     return cli.summarize(path, chunk_rows=107)
 
 
-def fixture(root, rq, i, *, clock="crystal", long=False, fault=None):
+def fixture(root, rq, i, *, clock="crystal", long=False, fault=None, packet=None):
     name = f"{rq}-{i}-{clock}-{long}"
     role = "candidate" if long else "baseline"
     sync = [(D(-5), D(-4)), (D(68), D(69))]
@@ -268,6 +276,8 @@ def fixture(root, rq, i, *, clock="crystal", long=False, fault=None):
             updateCount=2,
             observedLFClock=clock,
         )
+        if packet:
+            p.update(packet)
         log = root / (name + ".jsonl")
         events = [
             (0, "sessionStarted", {"session_id": name}),
@@ -296,7 +306,9 @@ def fixture(root, rq, i, *, clock="crystal", long=False, fault=None):
             phone_at_capture_start_ms=10,
         )
         if clock == "RC":
-            raw["observations"]["rq2"]["lf_build_config"] = rc_config(root)
+            raw["observations"]["rq2"]["lf_build_config"] = rc_config(
+                root, units=96 if long else 24
+            )
     else:
         raw["observations"]["rq4"] = {}
     return raw

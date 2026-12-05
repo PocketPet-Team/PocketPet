@@ -218,7 +218,19 @@ For every formal compact-revA LFRC run, also set
 from the flashed NCS v3.4.2 build. Keep it with the binary and its firmware SHA.
 After importing the phone window, add the path relative to the run manifest.
 The summary binds the file hash, MPSL period, maximum consecutive skips and
-configured sleep clock accuracy (SCA) to that run.
+configured sleep clock accuracy (SCA) to that run. A crystal run may also
+supply its build configuration. Whenever one is supplied, its selected clock
+must agree with the observed source.
+
+Use the build file for the specific interval and TX power of that run.
+The RQ2 GATT characteristics require `CONFIG_POCKETPET_RQ2=y`. Both preferred
+interval limits must select the single interval reported as `requestedUnits`,
+and `CONFIG_BT_CTLR_TX_PWR_DBM` must match the signed `configuredTxDBm`.
+The phone must accept the interval. The active interval, peripheral latency
+and supervision timeout come from the live connection, and `updateCount`
+counts firmware callbacks. Negotiated latency and timeout may differ from the
+build's preferences. Keep their observed values matched across runs.
+[GATT parameter reader](../firmware/app/src/pet_service.c) · [Fixed RQ2 build checks](../firmware/app/src/main.c)
 
 The target's default 4,000 ms period encodes 16 quarter-seconds. One permitted
 skip gives a maximum of 8 s between calibrations. The configured SCA is 500 ppm.
@@ -228,7 +240,10 @@ For another build, the recorded period must be exactly representable in nonzero
 settings across RC cells. Each measured drift must stay within a positive
 frozen limit at or below the configured SCA. A build advertising better than
 500 ppm also needs measured drift evidence.
-Regenerate previous formal RC summaries from the original build configuration.
+Regenerate formal compact-revA RQ2 summaries with `lf_assembly.version` below 3
+from the original manifest. Older RC summaries lack the packet settings, and
+older crystal summaries do not record whether a build configuration was supplied.
+Both comparison commands check the saved build settings against each run's packet.
 [NCS clock initialization](https://github.com/nrfconnect/sdk-nrf/blob/f0b8ad4c737745efc407b294d99fbc2279ea09a1/subsys/mpsl/init/mpsl_init.c#L398-L419) · [MPSL clock constraints](https://github.com/nrfconnect/sdk-nrfxlib/blob/43e5c2a78592f917d47b06e56d7df0bce4a87493/mpsl/include/mpsl_clock.h#L48-L105)
 
 Every interval, role and block for one observed clock must share that clock's
