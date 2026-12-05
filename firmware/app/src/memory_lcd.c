@@ -51,7 +51,10 @@ static K_SEM_DEFINE(job_done, 0, 1);
 static uint8_t transfer[PIXEL_BYTES(CHUNK_ROWS)];
 static bool inverting, polarity;
 static int64_t next_change;
-static atomic_t faulted;
+/* Only the link thread changes this state. STOP acknowledges the failed
+ * transfer. A successful new START restores the link. */
+enum link_fault { HEALTHY, NEEDS_STOP, NEEDS_RESTART };
+static atomic_t fault;
 static struct k_work *report_fault;
 static bool (*power_revoked)(void);
 
@@ -109,7 +112,7 @@ static void serve(void *a, void *b, void *c)
             /* Stopped: the bus carries nothing until a start. */
             (void)k_sem_take(&job_ready, K_FOREVER);
             if (job.kind == JOB_START) {
-                if (atomic_get(&faulted)) {
+                if (atomic_get(&fault) == NEEDS_STOP) {
                     finish(-EIO);
                     continue;
                 }
@@ -120,15 +123,16 @@ static void serve(void *a, void *b, void *c)
                 err = err ? err : command(MODE_CLEAR);
                 if (!err && !panel_guard_renew(issued)) { err = -ETIMEDOUT; }
                 if (!err) {
+                    atomic_set(&fault, HEALTHY);
                     inverting = true;
                     next_change = k_uptime_ticks() + interval;
                 } else {
                     panel_guard_end();
                 }
                 finish(err);
-            } else if (job.kind == JOB_STOP && atomic_get(&faulted)) {
+            } else if (job.kind == JOB_STOP && atomic_get(&fault) == NEEDS_STOP) {
                 int err = command(MODE_CLEAR | (polarity ? MODE_COM : 0U));
-                atomic_clear(&faulted);
+                atomic_set(&fault, NEEDS_RESTART);
                 finish(err);
             } else {
                 finish(job.kind == JOB_STOP ? 0 : -ENOTCONN);
@@ -136,13 +140,15 @@ static void serve(void *a, void *b, void *c)
             continue;
         }
 
-        if (writing && power_revoked && power_revoked()) {
+        if (power_revoked && power_revoked()) {
             /* End the frame at a transaction boundary. Clear while the rail
              * is up, then hand the stopped link back for blanking and power-off. */
             (void)command(MODE_CLEAR | (polarity ? MODE_COM : 0U));
             inverting = false;
-            writing = false;
-            finish(-ECANCELED);
+            if (writing) {
+                writing = false;
+                finish(-ECANCELED);
+            }
             continue;
         }
         int64_t now = k_uptime_ticks();
@@ -162,9 +168,9 @@ static void serve(void *a, void *b, void *c)
             if (err || !panel_guard_renew(first_issue)) {
                 /* The glass may already have accepted the failed command.
                  * Hide it before a recovery CLEAR can carry the old M1. */
-                panel_guard_blank();
+                atomic_set(&fault, NEEDS_STOP);
+                panel_guard_end();
                 inverting = false;
-                atomic_set(&faulted, 1);
                 k_work_submit(report_fault);
                 if (writing) {
                     writing = false;
@@ -203,6 +209,11 @@ static void serve(void *a, void *b, void *c)
         unsigned count = MIN(CHUNK_ROWS, ROWS - row);
         int err = send_rows(job.pixels, row, count);
         row += count;
+        if (err) {
+            /* Some rows may already be on glass. DISP stays low until a
+             * subsequent write completes every row of the replacement frame. */
+            panel_guard_blank();
+        }
         if (err || row == ROWS) {
             writing = false;
             finish(err);
@@ -247,7 +258,7 @@ int memory_lcd_start(struct k_work *fault_work, bool (*cancelled)(void))
 
 bool memory_lcd_faulted(void)
 {
-    return atomic_get(&faulted) != 0;
+    return atomic_get(&fault) != HEALTHY;
 }
 
 int memory_lcd_write(const uint8_t *pixels)

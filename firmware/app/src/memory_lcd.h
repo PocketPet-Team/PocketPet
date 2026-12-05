@@ -15,8 +15,8 @@ struct k_work;
  * Each call blocks until the panel has the data. Call from one thread at a time.
  */
 
-/* Clear the powered panel and start inversion. The optional power_revoked
- * callback cancels a frame at the next chunk boundary. A COM fault submits
+/* Clear the powered panel and start inversion. A revoked supply ends bus
+ * traffic at a transaction boundary, including during retention. A COM fault submits
  * fault_work so a static frame can also be shut down and restored. */
 int memory_lcd_start(struct k_work *fault_work, bool (*power_revoked)(void));
 

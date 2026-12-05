@@ -11,6 +11,9 @@ struct BenchScreen: View {
     List {
       Section("Session") {
         LabeledContent("Bluetooth", value: bench.status)
+        if let preflight = bench.displayPreflight {
+          LabeledContent("Display preflight", value: preflight)
+        }
         if let issue = bench.powerRunIssue {
           Text(issue)
         }

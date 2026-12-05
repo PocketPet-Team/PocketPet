@@ -15,6 +15,8 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   private static let panelUnavailableATTCode = 0x82
   private static let sensorSleepIssue =
     "Discard this power run. Accelerometer sleep could not be verified."
+  private static let panelIssue =
+    "Discard this power run. Start a new session after verifying that the display has recovered."
 
   struct Candidate: Identifiable {
     let peripheral: CBPeripheral
@@ -31,6 +33,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   var canFind: Bool { findWritable && haptics.permitsFind }
   @Published private(set) var canReadParameters = false
   @Published private(set) var powerRunIssue: String?
+  @Published private(set) var displayPreflight: String?
   @Published private(set) var file: URL?
   @Published private(set) var logError: String?
   private var log: FileHandle?
@@ -40,6 +43,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   private var find: CBCharacteristic?
   private var hapticStatus: CBCharacteristic?
   private var sensorSleep: CBCharacteristic?
+  private var panelStatus: CBCharacteristic?
   private var rq2: CBCharacteristic?
   private var epoch = 0
   private var reconnect = BenchReconnect()
@@ -157,6 +161,8 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     findWritable = false
     hapticStatus = nil
     sensorSleep = nil
+    panelStatus = nil
+    displayPreflight = nil
     canReadParameters = false
   }
 
@@ -265,7 +271,10 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       return
     }
     peripheral.discoverCharacteristics(
-      [Self.state, Self.find, PetUUID.hapticStatus, PetUUID.sensorSleep, Self.rq2Clock, Self.rq2],
+      [
+        Self.state, Self.find, PetUUID.hapticStatus, PetUUID.sensorSleep, PetUUID.panelStatus,
+        Self.rq2Clock, Self.rq2,
+      ],
       for: service)
   }
 
@@ -290,6 +299,12 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     canReadParameters = rq2 != nil
     status = haptics == .powerCycle ? "Power-cycle the keychain to restore vibration" : "Connected"
     sensorSleep = chars.first { $0.uuid == PetUUID.sensorSleep }
+    panelStatus = chars.first { $0.uuid == PetUUID.panelStatus }
+    displayPreflight = panelStatus == nil ? "Unsupported by firmware" : "Checking"
+    if let panelStatus {
+      note("panelStatusRequested")
+      peripheral.readValue(for: panelStatus)
+    }
     if let sensorSleep {
       note("sensorSleepRequested")
       peripheral.readValue(for: sensorSleep)
@@ -359,6 +374,14 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     error: Error?
   ) {
     guard active, peripheral === peer else { return }
+    if characteristic.uuid == PetUUID.panelStatus {
+      guard characteristic === panelStatus else { return }
+      let available = error == nil && characteristic.value == Data([1, 1])
+      displayPreflight = available ? "Ready" : "Unavailable"
+      if !available { powerRunIssue = Self.panelIssue }
+      note("panelStatus", details: ["available": available])
+      return
+    }
     if characteristic === sensorSleep {
       let verified = error == nil && characteristic.value == Data([1, 1])
       if !verified { powerRunIssue = Self.sensorSleepIssue }
@@ -386,7 +409,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
           powerRunIssue = Self.sensorSleepIssue
           note("sensorSleepUnverified")
         case Self.panelUnavailableATTCode:
-          powerRunIssue = "Discard this power run. Start a new session after the display recovers."
+          powerRunIssue = Self.panelIssue
           note("panelUnavailable")
         default: break
         }

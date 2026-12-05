@@ -37,11 +37,22 @@ the reply from unsolicited State notifications. On a failed boot, State and both
 RQ2 parameter reads also return ATT application error `0x81`. The tag remains
 connectable. Repair the sensor connection and reboot before a new measurement.
 
-On the switched-panel bench image, State and both RQ2 parameter reads also return
-`0x82` when the panel has yet to show its first frame, the battery warning is active,
-or its COM deadline has failed. A successful redraw restores these reads. State
-notifications and BLE diagnostics remain available. Record DISP across the integration
-window to detect an outage between two successful reads.
+## Panel preflight
+
+Switched-panel bench images expose read-only Panel Status at
+`d0f8000e-b8bf-4fa6-a92b-fad4ab69a07d`, including images without RQ2 parameters.
+The two bytes are version 1 and availability. `01 01` means the firmware completed
+a frame and commands DISP high on a healthy link. `01 00` covers startup, a battery warning, a failed pixel write and a
+COM fault. While the panel is unavailable, State and RQ2 parameter reads return
+`0x82` after passing the sensor sleep check. State notifications and Find remain
+available for diagnostics.
+
+The recorder reads Panel Status on discovery. It logs `panelStatusRequested` and
+the `panelStatus` reply, separately from routine State notifications. A failed or
+invalid reply marks the session unsuitable for power measurements. Start a new
+session after recovery. A successful read records availability at that instant.
+Probe DISP throughout the window to catch a failed frame followed by a successful
+redraw. Older firmware can still send State and accept Find when Panel Status is absent.
 
 ## RQ2 connection parameters
 

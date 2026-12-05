@@ -36,11 +36,23 @@ static bool sleep_unverified;
 /* Written by the application work item, read by the Bluetooth RX thread. */
 static atomic_t stored_mood;
 
+#define BENCH_PANEL (IS_ENABLED(CONFIG_POCKETPET_PANEL) && !IS_ENABLED(CONFIG_POCKETPET_COMPANION) && \
+                     DT_HAS_COMPAT_STATUS_OKAY(pocketpet_panel_supply))
+#if BENCH_PANEL
+static const struct bt_uuid_128 panel_status_uuid = BT_UUID_INIT_128(PET_PANEL_STATUS_UUID_VAL);
+
+static ssize_t read_panel_status(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+                                 void *buf, uint16_t len, uint16_t offset)
+{
+    const uint8_t value[] = {1, panel_available_for_bench()};
+    return bt_gatt_attr_read(conn, attr, buf, len, offset, value, sizeof(value));
+}
+#endif
+
 static int bench_preflight(void)
 {
     if (sleep_unverified) { return BT_GATT_ERR(PET_ATT_ERR_SENSOR_SLEEP_UNVERIFIED); }
-#if defined(CONFIG_POCKETPET_PANEL) && !defined(CONFIG_POCKETPET_COMPANION) && \
-    DT_HAS_COMPAT_STATUS_OKAY(pocketpet_panel_supply)
+#if BENCH_PANEL
     if (!panel_available_for_bench()) { return BT_GATT_ERR(PET_ATT_ERR_PANEL_UNAVAILABLE); }
 #endif
     return 0;
@@ -176,6 +188,10 @@ BT_GATT_SERVICE_DEFINE(pet_service,
 #ifdef CONFIG_POCKETPET_MOTION_SLEEP
     BT_GATT_CHARACTERISTIC(&sleep_uuid.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ,
                            read_sensor_sleep, NULL, NULL),
+#endif
+#if BENCH_PANEL
+    BT_GATT_CHARACTERISTIC(&panel_status_uuid.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ,
+                           read_panel_status, NULL, NULL),
 #endif
 );
 

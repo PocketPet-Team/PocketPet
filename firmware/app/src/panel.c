@@ -89,7 +89,6 @@ static int link_write(void)
 static const struct gpio_dt_spec supply_enable = GPIO_DT_SPEC_GET(SUPPLY, enable_gpios);
 static const struct gpio_dt_spec supply_show = GPIO_DT_SPEC_GET(SUPPLY, show_gpios);
 static bool prepared;
-static atomic_t shown;
 static atomic_t warning_edges;
 static atomic_t power_epoch;
 
@@ -117,7 +116,7 @@ static bool power_revoked(void)
 
 bool panel_available_for_bench(void)
 {
-    return atomic_get(&shown) && !power_revoked() && !panel_guard_expired() && !memory_lcd_faulted();
+    return panel_guard_visible() && !power_revoked() && !memory_lcd_faulted();
 }
 
 /* Start the hold at the physical GPIO transition. The extra tick allows for
@@ -156,9 +155,7 @@ static void shut_down(void)
     if (!started) {
         return;
     }
-    atomic_clear(&shown);
     (void)memory_lcd_stop();
-    panel_guard_blank();
     panel_guard_end();
     k_busy_wait(DT_PROP(SUPPLY, blank_us));
     drop_supply();
@@ -167,6 +164,19 @@ static void shut_down(void)
 }
 
 #if DT_NODE_HAS_STATUS(WARNING, okay)
+/* A blocking motor I2C transfer on the system workqueue must not delay
+ * removing LCD power. The link thread still owns every SPI transaction. */
+static struct k_work_q supply_queue;
+static Z_KERNEL_STACK_DEFINE_IN(supply_stack, 1024, Z_GENERIC_SECTION(.noinit.panel_supply));
+
+static int start_supply_queue(void)
+{
+    k_work_queue_start(&supply_queue, supply_stack, K_KERNEL_STACK_SIZEOF(supply_stack),
+                       K_PRIO_COOP(2), NULL);
+    return 0;
+}
+SYS_INIT(start_supply_queue, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
+
 static void supply_changed(struct k_work *work)
 {
     ARG_UNUSED(work);
@@ -175,8 +185,7 @@ static void supply_changed(struct k_work *work)
         shut_down();
     }
     if (!held_dark() && deferred) {
-        /* Queued behind the work that the same edge already submitted. An
-         * owner that draws a fresh frame there makes this redraw a no-op. */
+        /* An owner that draws a fresh frame first makes this redraw a no-op. */
         (void)k_work_reschedule(&redraw_work, K_NO_WAIT);
     }
     k_mutex_unlock(&lock);
@@ -189,7 +198,7 @@ static void warning_changed(const struct device *port, struct gpio_callback *cb,
     ARG_UNUSED(cb);
     ARG_UNUSED(pins);
     atomic_inc(&warning_edges);
-    k_work_submit(&supply_work);
+    k_work_submit_to_queue(&supply_queue, &supply_work);
 }
 
 static int watch_warning(void)
@@ -235,7 +244,7 @@ static void recover_link(struct k_work *work)
 {
     ARG_UNUSED(work);
     k_mutex_lock(&lock, K_FOREVER);
-    if (memory_lcd_faulted()) {
+    if (started && memory_lcd_faulted()) {
 #if SWITCHED
         shut_down();
 #else
@@ -322,10 +331,9 @@ static int put_frame(void)
     err = link_write();
     markers_set_pixel(false);
 #if SWITCHED
-    if (!err && !atomic_get(&shown)) {
+    if (!err && !panel_guard_visible()) {
         /* The first frame is in the pixel memory, so nothing stale shows. */
         err = raise_if_healthy(&supply_show);
-        atomic_set(&shown, !err);
     }
     if (err == -ECANCELED || power_revoked()) {
         shut_down();

@@ -5,6 +5,7 @@
 #include <zephyr/drivers/i2c_emul.h>
 #include <zephyr/drivers/spi_emul.h>
 #include <zephyr/ztest.h>
+#include "panel.h"
 #include "pet_service.h"
 #include "wire.h"
 
@@ -13,9 +14,39 @@ extern int boot_tag(void);
 extern void fixture_leave_sensor_running(void);
 extern bool fixture_sensor_active(void);
 extern const struct bt_gatt_service_static pet_service;
+extern void __real_markers_set_pixel(bool writing);
+static const struct gpio_dt_spec show =
+    GPIO_DT_SPEC_GET(DT_COMPAT_GET_ANY_STATUS_OKAY(pocketpet_panel_supply), show_gpios);
+static const struct gpio_dt_spec supply =
+    GPIO_DT_SPEC_GET(DT_COMPAT_GET_ANY_STATUS_OKAY(pocketpet_panel_supply), enable_gpios);
+static const struct gpio_dt_spec warning = GPIO_DT_SPEC_GET(DT_ALIAS(pocketpet_battery_warning), gpios);
 static unsigned attempts, rows, advertisements;
 static unsigned chip_id_reads;
 static K_SEM_DEFINE(first_clear_failed, 0, 1);
+static atomic_t pause_first_show;
+static unsigned fail_com, failed_m1, inversions, fail_row;
+static bool expect_fault_clear;
+static K_SEM_DEFINE(retry_failed, 0, 1);
+static K_SEM_DEFINE(fault_cleared, 0, 1);
+static K_SEM_DEFINE(queue_blocked, 0, 1);
+static K_SEM_DEFINE(release_queue, 0, 1);
+
+void __wrap_markers_set_pixel(bool writing)
+{
+    __real_markers_set_pixel(writing);
+    if (!writing && atomic_cas(&pause_first_show, 1, 0)) {
+        /* All pixel bytes arrived. Delay only the presenter before SHOW. */
+        fail_com = 2;
+        zassert_ok(k_sem_take(&retry_failed, K_MSEC(50)));
+    }
+}
+
+static void block_system_queue(struct k_work *work)
+{
+    k_sem_give(&queue_blocked);
+    k_sem_take(&release_queue, K_FOREVER);
+}
+static K_WORK_DEFINE(blocker, block_system_queue);
 
 static int sensor_io(const struct emul *target, struct i2c_msg *msgs, int count, int addr)
 {
@@ -35,7 +66,33 @@ static int panel_io(const struct emul *target, const struct spi_config *config,
         return -EIO;
     }
     const uint8_t *bytes = tx->buffers[0].buf;
-    if (bytes[0] & BIT(0)) { rows += (tx->buffers[0].len - 2) / 20; }
+    if (bytes[0] & BIT(0)) {
+        if (bytes[1] == fail_row) {
+            fail_row = 0;
+            return -EIO;
+        }
+        rows += (tx->buffers[0].len - 2) / 20;
+    } else if (bytes[0] & BIT(2)) {
+        if (expect_fault_clear) {
+            expect_fault_clear = false;
+            zassert_not_equal(bytes[0] & BIT(1), failed_m1);
+            zassert_equal(gpio_emul_output_get_dt(&show), 0,
+                          "pending first SHOW exposed a reversal in recovery CLEAR");
+            k_sem_give(&fault_cleared);
+        }
+    } else {
+        ++inversions;
+        if (fail_com) {
+            if (--fail_com) {
+                failed_m1 = bytes[0] & BIT(1); /* Applied before returning the bus error. */
+            } else {
+                zassert_equal(bytes[0] & BIT(1), failed_m1);
+                expect_fault_clear = true;
+                k_sem_give(&retry_failed);
+            }
+            return -EIO;
+        }
+    }
     return 0;
 }
 static const struct spi_emul_api api = {.io = panel_io};
@@ -52,10 +109,59 @@ int __wrap_bt_le_adv_start(const struct bt_le_adv_param *param, const struct bt_
     return 0;
 }
 
+static const struct bt_gatt_attr *attribute(const struct bt_uuid_128 *uuid)
+{
+    /* bt_enable is stubbed, so the static service has no registered handles. */
+    for (size_t i = 0; i < pet_service.attr_count; ++i) {
+        if (!bt_uuid_cmp(pet_service.attrs[i].uuid, &uuid->uuid)) {
+            return &pet_service.attrs[i];
+        }
+    }
+    return NULL;
+}
+
+static void check_panel_faults(const struct bt_gatt_attr *state)
+{
+    const struct bt_uuid_128 status_uuid = BT_UUID_INIT_128(PET_PANEL_STATUS_UUID_VAL);
+    const struct bt_gatt_attr *status = attribute(&status_uuid);
+    uint8_t value[STATE_BYTES];
+    zassert_not_null(status);
+    unsigned before = rows;
+    fail_row = 9;
+    zassert_equal(panel_present(27, true), -EIO);
+    k_msleep(250);
+    zassert_equal(rows, before + 8);
+    zassert_equal(gpio_emul_output_get_dt(&show), 0);
+    zassert_equal(state->read(NULL, state, value, sizeof(value), 0),
+                  BT_GATT_ERR(PET_ATT_ERR_PANEL_UNAVAILABLE));
+    zassert_equal(status->read(NULL, status, value, sizeof(value), 0), 2);
+    zassert_mem_equal(value, ((uint8_t[]){1, 0}), 2);
+    zassert_ok(panel_present(27, false));
+    zassert_equal(rows, before + 8 + 168);
+    zassert_equal(gpio_emul_output_get_dt(&show), 1);
+    zassert_equal(status->read(NULL, status, value, sizeof(value), 0), 2);
+    zassert_mem_equal(value, ((uint8_t[]){1, 1}), 2);
+
+    k_work_submit(&blocker);
+    zassert_ok(k_sem_take(&queue_blocked, K_MSEC(50)));
+    before = inversions;
+    zassert_ok(gpio_emul_input_set_dt(&warning, 0));
+    k_msleep(80);
+    zassert_equal(inversions, before);
+    zassert_equal(gpio_emul_output_get_dt(&show), 0);
+    zassert_equal(gpio_emul_output_get_dt(&supply), 0);
+    atomic_set(&pause_first_show, 1);
+    zassert_ok(gpio_emul_input_set_dt(&warning, 1));
+    k_sem_give(&release_queue);
+    zassert_ok(k_sem_take(&fault_cleared, K_SECONDS(1)));
+    k_msleep(250);
+    zassert_false(panel_available_for_bench());
+    k_msleep(30500);
+    zassert_true(panel_available_for_bench());
+}
+
 ZTEST(boot, test_first_frame_and_warm_sensor)
 {
-    const struct gpio_dt_spec warning = GPIO_DT_SPEC_GET(DT_ALIAS(pocketpet_battery_warning), gpios);
-    const struct gpio_dt_spec show = GPIO_DT_SPEC_GET(DT_COMPAT_GET_ANY_STATUS_OKAY(pocketpet_panel_supply), show_gpios);
     zassert_ok(gpio_pin_configure_dt(&warning, GPIO_INPUT));
     zassert_ok(gpio_emul_input_set_dt(&warning, 1));
     fixture_leave_sensor_running();
@@ -70,13 +176,7 @@ ZTEST(boot, test_first_frame_and_warm_sensor)
     uint8_t value[STATE_BYTES];
     ssize_t result = state->read(NULL, state, value, sizeof(value), 0);
     const struct bt_uuid_128 sleep_uuid = BT_UUID_INIT_128(PET_SENSOR_SLEEP_UUID_VAL);
-    const struct bt_gatt_attr *preflight = NULL;
-    for (size_t i = 0; i < pet_service.attr_count; ++i) {
-        if (!bt_uuid_cmp(pet_service.attrs[i].uuid, &sleep_uuid.uuid)) {
-            preflight = &pet_service.attrs[i];
-            break;
-        }
-    }
+    const struct bt_gatt_attr *preflight = attribute(&sleep_uuid);
     uint8_t sleep_status[2];
     zassert_not_null(preflight);
     zassert_equal(preflight->read(NULL, preflight, sleep_status, sizeof(sleep_status), 0), 2);
@@ -102,6 +202,7 @@ ZTEST(boot, test_first_frame_and_warm_sensor)
     zassert_ok(gpio_emul_input_set_dt(&button, 0));
     k_msleep(200);
     zassert_true(rows >= before_press + 168, "button did not draw a new frame after recovery");
+    if (!IS_ENABLED(TEST_SENSOR_OFFLINE)) { check_panel_faults(state); }
     printk("PASS: BMA400 preflight after %u reads; BLE advertises and LCD redraws\n", chip_id_reads);
 }
 ZTEST_SUITE(boot, NULL, NULL, NULL, NULL, NULL);

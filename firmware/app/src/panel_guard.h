@@ -11,6 +11,7 @@ void panel_guard_begin(void);
 uint32_t panel_guard_now(void);
 bool panel_guard_renew(uint32_t command_start);
 bool panel_guard_expired(void);
+bool panel_guard_visible(void);
 int panel_guard_show(void);
 void panel_guard_blank(void);
 void panel_guard_end(void);

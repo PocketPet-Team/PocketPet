@@ -7,6 +7,31 @@
  * the 1/57 s maximum shown phase. Nominal inversion is every 16 ms. */
 #define GUARD_US 17300U
 #define SUPPLY DT_COMPAT_GET_ANY_STATUS_OKAY(pocketpet_panel_supply)
+enum display_state { DISARMED, BLANK, SHOWN };
+static atomic_t display_state;
+static int set_disp(void);
+static void clear_disp(void);
+
+bool panel_guard_visible(void)
+{
+    return atomic_get(&display_state) == SHOWN && !panel_guard_expired();
+}
+
+/* The caller excludes warning interrupts through the SHOW request. The
+ * hardware deadline can still revoke the SET route while the CPU stalls. */
+int panel_guard_show(void)
+{
+    if (atomic_get(&display_state) == DISARMED) { return -EIO; }
+    int err = set_disp();
+    if (!err) { atomic_set(&display_state, SHOWN); }
+    return err;
+}
+
+void panel_guard_blank(void)
+{
+    atomic_cas(&display_state, SHOWN, BLANK);
+    clear_disp();
+}
 
 #ifdef CONFIG_BOARD_POCKETPET_COMPACT_REVA
 #include <gpiote_nrfx.h>
@@ -91,6 +116,7 @@ void panel_guard_begin(void)
     nrf_egu_event_clear(NRF_EGU4, NRF_EGU_EVENT_TRIGGERED0);
     nrfx_gppi_group_enable(show_group);
     nrf_rtc_task_trigger(NRF_RTC2, NRF_RTC_TASK_START);
+    atomic_set(&display_state, BLANK);
 }
 
 uint32_t panel_guard_now(void) { return nrf_rtc_counter_get(NRF_RTC2); }
@@ -108,23 +134,28 @@ bool panel_guard_renew(uint32_t command_start)
     return !panel_guard_expired() && ((panel_guard_now() - command_start) & RTC_MASK) < GUARD_TICKS - 2;
 }
 
-void panel_guard_blank(void) { nrfx_gpiote_clr_task_trigger(gpiote, SHOW_PIN); }
+static void clear_disp(void)
+{
+    nrfx_gpiote_clr_task_trigger(gpiote, SHOW_PIN);
+}
 
-int panel_guard_show(void)
+static int set_disp(void)
 {
     if (!panel_guard_expired()) {
         /* A stall between the level check and this task cannot relight DISP:
          * the RTC event both clears the output and disables the SET route. */
         nrf_egu_task_trigger(NRF_EGU4, NRF_EGU_TASK_TRIGGER0);
         if (!panel_guard_expired()) { return 0; }
-        panel_guard_blank();
+        clear_disp();
     }
     return -ETIMEDOUT;
 }
 
 void panel_guard_end(void)
 {
+    atomic_set(&display_state, DISARMED);
     nrfx_gppi_group_disable(show_group);
+    clear_disp();
     nrf_rtc_event_disable(NRF_RTC2, NRF_RTC_INT_COMPARE0_MASK);
     nrf_rtc_task_trigger(NRF_RTC2, NRF_RTC_TASK_STOP);
 }
@@ -145,7 +176,7 @@ int panel_guard_init(void)
 #endif
 }
 
-void panel_guard_blank(void)
+static void clear_disp(void)
 {
 #if DT_NODE_EXISTS(SUPPLY)
     (void)gpio_pin_set_dt(&show, 0);
@@ -158,7 +189,11 @@ static void expire(struct k_timer *timer)
     panel_guard_blank();
 }
 static K_TIMER_DEFINE(deadline, expire, NULL);
-void panel_guard_begin(void) { atomic_clear(&expired); }
+void panel_guard_begin(void)
+{
+    atomic_clear(&expired);
+    atomic_set(&display_state, BLANK);
+}
 uint32_t panel_guard_now(void) { return k_uptime_ticks(); }
 bool panel_guard_expired(void) { return atomic_get(&expired) != 0; }
 bool panel_guard_renew(uint32_t command_start)
@@ -170,7 +205,7 @@ bool panel_guard_renew(uint32_t command_start)
     k_timer_start(&deadline, K_TIMEOUT_ABS_TICKS(now - elapsed + limit - 1), K_NO_WAIT);
     return !panel_guard_expired();
 }
-int panel_guard_show(void)
+static int set_disp(void)
 {
     if (panel_guard_expired()) { return -ETIMEDOUT; }
 #if DT_NODE_EXISTS(SUPPLY)
@@ -179,5 +214,10 @@ int panel_guard_show(void)
     return 0;
 #endif
 }
-void panel_guard_end(void) { k_timer_stop(&deadline); }
+void panel_guard_end(void)
+{
+    atomic_set(&display_state, DISARMED);
+    clear_disp();
+    k_timer_stop(&deadline);
+}
 #endif
