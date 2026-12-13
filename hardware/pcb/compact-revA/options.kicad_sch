@@ -1168,7 +1168,7 @@
   (property "Footprint" "Resistor_SMD:R_0603_1608Metric" (at 186.69 137.16 0) (effects (font (size 1.27 1.27)) (hide yes)))
   (property "Datasheet" "~" (at 186.69 137.16 0) (effects (font (size 1.27 1.27)) (hide yes)))
   (property "Description" "Resistor" (at 186.69 137.16 0) (effects (font (size 1.27 1.27)) (hide yes)))
-  (property "MPN" "RC0603FR-0718R2L" (at 186.69 137.16 0) (effects (font (size 1.27 1.27)) (hide yes)))
+  (property "MPN" "WR06X18R2FTL" (at 186.69 137.16 0) (effects (font (size 1.27 1.27)) (hide yes)))
   (property "Specification" "1% series damping" (at 186.69 137.16 0) (effects (font (size 1.27 1.27)) (hide yes)))
   (property "Assembly" "Fit for 3502-R1." (at 186.69 137.16 0) (effects (font (size 1.27 1.27)) (hide yes)))
   (pin "1" (uuid ef6a77e8-3ba0-5377-af11-44ca4c64438e))

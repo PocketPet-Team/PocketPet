@@ -20,6 +20,22 @@ The current local DFM package is `build/deliverables/PocketPet-compact-revA-JLC-
 3. Match **U3** to Raytac MDBT50Q-1MV2 **C5118826** (tray), **U4** to Bosch BMA400 **C437655** (tape), and **U9** to TI SN74AUP1G08DBVR **C139409**. For customer-supplied parts, confirm factory acceptance, packaging, loss allowance and receipt into the ordering account's private inventory. Confirm allocation for this order. Match the six uncoded rows by exact manufacturer and MPN. Confirm a feeder-compatible presentation or agreed manual placement for the half-shrouded Adafruit 4048 at J2. SW1 is the KMR221NG ULC LFS variant, Y78B22124FP. [U3](https://www.jlc-smt.com/lcsc/detail/C5118826.html) · [U4](https://www.jlc-smt.com/lcsc/detail/C437655.html) · [U9](https://www.jlc-smt.com/lcsc/detail/C139409.html) · [Consignment guide](https://www.jlc.com/portal/q6i20260.html) · [J2](https://www.adafruit.com/product/4048)
 4. Match the three rail marks in the DFM preview. J1.1 is PACK+. The J2 notch faces the odd-numbered row. Compare the actual pin 1 on U1, U3 and U4 with CPL Pad X/Y and page 1 of the drawing. Page 2 shows which headers enter from the bottom. The order should show 56 top SMT positions and four through-hole positions per panel. [BOM fields](https://www.jlc.com/portal/server_guide_19337.html) · [Placement fields](https://www.jlc.com/portal/q7i53182.html) · [Standard SMT capability](https://www.jlc-smt.com/vtechnology)
 
+### Part substitutions
+
+On 2026-12-12 the release parts below had no JLC stock, and the BOM, placement file, [sourcing table](assembly-parts.csv) and schematic MPN fields now name the replacements. Designators, footprints, coordinates, layers and rotations did not change.
+
+| Ref | Release part | Fitted part | Catalog ID | Basis |
+| --- | --- | --- | --- | --- |
+| C1 | TDK C2012X5R1A226M125AB | Murata GRM21BR61A226ME51L | C77074 | 22 µF ±20%, X5R, 10 V, same 0805 case and thickness. Typical 9.1 µF at 4.2 V. |
+| C2 | TDK C3216X5R1A476M160AB | Murata GRM31CR61A476ME15L | C94034 | 47 µF ±20%, X5R, 10 V, same 1206 case and thickness. Typical 27.8 µF at 3.3 V. |
+| C6, C7 | Murata GRM1885C1H120JA01D | Murata GCM1885C1H120JA16D | C126546 | Same 12 pF ±5% C0G 50 V specification; AEC-Q200 version. No DC-bias change. |
+| C10, C12 | Murata GRM188R71C105KA12D | Murata GCM188R71C105KA64D | C161212 | Same 1 µF ±10% X7R 16 V specification. Typical 0.987 µF at 3.28 V against 0.967 µF for the release part. |
+| R20 | Yageo RC0603FR-0718R2L | Walsin WR06X18R2FTL | C170498 | Same 18.2 Ω ±1%, 0603, 1/10 W, ±100 ppm/°C. The 3.3 V edge time constant and current limit are unchanged. |
+
+Capacitor values are Murata typical curves at 25 °C, read on 2026-12-12. The bench measurement of C1 and C2 in the [power notes](../README.md) applies to the Murata parts. R20 stock was low (78) on 2026-12-12. FOJAN FRC0603F18R2TS (C49196921) lists the same ratings, but only distributor data was checked, so it is not an approved substitution. The DNP C18 position still names the TDK 47 µF part.
+
+A full [rebuild](#rebuild) with KiCad 9.0.2+dfsg-1 and KiKit 1.8.1 on 2026-12-12 passed every check with these parts and reproduced the committed SMT-BOM.csv, SMT-CPL.csv and schematic BOM byte for byte. The substitution does not touch the board, so the Gerber, panel and PDF files from the original release were kept. Their bytes change on every export (creation dates and aperture numbering). `verification.json` therefore still records the original release build, including its BOM, CPL and schematic hashes.
+
 ### Placement orientation
 
 J1, J2, J5 and JP1 have filled triangles pointing to land 1 on top. J3, J4 and the unpopulated J6 carry the same cue on the bottom insertion face. At J1 the triangle and + identify PACK+ and 0V identifies land 2. Use the keyed SWD mating drawing for J2 and confirm continuity on the Samtec harnesses. J1 and J2 retain their specified rectangular SMT land patterns. The through-hole headers use a square land 1 and round numbered lands of the same nominal width. Confirm these land patterns and the external triangles in the factory proof against JLC's enlarged-square convention. Preserve the connector manufacturer's copper and bore dimensions. [JLC polarity marking guide](https://www.jlc.com/portal/q7i62705.html)
