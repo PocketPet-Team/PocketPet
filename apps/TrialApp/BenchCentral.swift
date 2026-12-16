@@ -20,8 +20,33 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
 
   @Published private(set) var candidates: [Candidate] = []
   @Published private(set) var active = false
-  @Published private(set) var status = "Ready"
-  @Published private(set) var lastEvent = ""
+  /// Where the session stands. The raw value is the text shown to the operator.
+  enum Phase: String {
+    case ready = "Ready"
+    case checking = "Checking Bluetooth"
+    case scanning = "Scanning"
+    case connecting = "Connecting"
+    case reconnecting = "Reconnecting"
+    case discovering = "Discovering service"
+    case connected = "Connected"
+    case ended = "Session ended"
+    case unauthorized = "Bluetooth permission required"
+    case unavailable = "Bluetooth unavailable"
+    case serviceUnavailable = "Service unavailable"
+    case discoveryFailed = "Discovery failed"
+  }
+
+  @Published private(set) var phase = Phase.ready
+  var status: String { phase.rawValue }
+  struct Entry: Identifiable {
+    let id: Int
+    let ms: Int64
+    let event: String
+  }
+
+  /// The newest logged rows, for the operator. The file keeps the full session.
+  @Published private(set) var recent: [Entry] = []
+  private var logged = 0
   @Published private(set) var canFind = false
   @Published private(set) var canReadParameters = false
   @Published private(set) var file: URL?
@@ -58,11 +83,12 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       return
     }
     logError = nil
+    recent = []
     active = true
     epoch = 0
     lastLinkLossMs = nil
     start = .now
-    status = "Checking Bluetooth"
+    phase = .checking
     note("sessionStarted", details: ["scene": scene, "session_id": sessionID])
     central = CBCentralManager(delegate: self, queue: .main)
   }
@@ -83,7 +109,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     note("sessionEnded")
     do { try log?.close() } catch { logError = error.localizedDescription }
     log = nil
-    status = "Session ended"
+    phase = .ended
   }
 
   func note(_ event: String, details: [String: Any] = [:]) {
@@ -97,7 +123,9 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       var row = try JSONSerialization.data(withJSONObject: record, options: .sortedKeys)
       row.append(10)
       try log.write(contentsOf: row)
-      lastEvent = "\(ms) ms · \(event)"
+      logged += 1
+      recent.insert(Entry(id: logged, ms: ms, event: event), at: 0)
+      if recent.count > 40 { recent.removeLast() }
     } catch {
       logError = error.localizedDescription
     }
@@ -120,7 +148,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     peripheral.delegate = self
     candidates.removeAll()
     let retrying = reconnect.establishedID == peripheral.identifier
-    status = retrying ? "Reconnecting" : "Connecting"
+    phase = retrying ? .reconnecting : .connecting
     note(retrying ? "reconnectionRequested" : "connectionRequested")
     central?.connect(peripheral)
   }
@@ -156,7 +184,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       {
         requestConnection(known)
       } else {
-        status = "Scanning"
+        phase = .scanning
         manager.scanForPeripherals(withServices: [Self.service])
       }
     } else {
@@ -165,8 +193,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       candidates.removeAll()
       peer?.delegate = nil
       peer = nil
-      status =
-        manager.state == .unauthorized ? "Bluetooth permission required" : "Bluetooth unavailable"
+      phase = manager.state == .unauthorized ? .unauthorized : .unavailable
     }
     note("bluetoothState", details: ["value": manager.state.rawValue])
   }
@@ -190,7 +217,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     cancelRetry()
     reconnect.connected(peripheral.identifier)
     epoch += 1
-    status = "Discovering service"
+    phase = .discovering
     note("connected")
     peripheral.discoverServices([Self.service])
   }
@@ -203,7 +230,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     note("connectionFailed", details: ["code": (error as NSError?)?.code ?? 0])
     cancelRetry()
     if let delay = reconnect.retryDelay(for: peripheral.identifier) {
-      status = "Reconnecting"
+      phase = .reconnecting
       if central.state == .poweredOn {
         let next = DispatchWorkItem { [weak self, weak central, weak peripheral] in
           guard let self, self.active, central === self.central, central?.state == .poweredOn,
@@ -218,7 +245,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     }
     peripheral.delegate = nil
     peer = nil
-    status = "Scanning"
+    phase = .scanning
     if central.state == .poweredOn { central.scanForPeripherals(withServices: [Self.service]) }
   }
 
@@ -228,7 +255,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   ) {
     guard active, central === self.central, peripheral === peer else { return }
     resetCharacteristics()
-    status = "Reconnecting"
+    phase = .reconnecting
     lastLinkLossMs = elapsedMs
     note("disconnected", details: ["code": (error as NSError?)?.code ?? 0])
     if central.state == .poweredOn { requestConnection(peripheral) }
@@ -247,7 +274,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     guard active, peripheral === peer else { return }
     guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == Self.service })
     else {
-      status = "Service unavailable"
+      phase = .serviceUnavailable
       note("serviceDiscoveryFailed")
       return
     }
@@ -261,7 +288,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   ) {
     guard active, peripheral === peer else { return }
     guard error == nil else {
-      status = "Discovery failed"
+      phase = .discoveryFailed
       note("characteristicDiscoveryFailed")
       return
     }
@@ -272,7 +299,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       ?? chars.first { $0.uuid == Self.rq2 && $0.properties.contains(.read) }
     canFind = find != nil
     canReadParameters = rq2 != nil
-    status = "Connected"
+    phase = .connected
     if let state = chars.first(where: { $0.uuid == Self.state && $0.properties.contains(.notify) })
     {
       note("subscriptionRequested")

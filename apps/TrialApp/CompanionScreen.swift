@@ -1,31 +1,6 @@
 import MapKit
 import SwiftUI
 
-enum PetStyle {
-  static let tint = Color(
-    uiColor: UIColor { trait in
-      trait.userInterfaceStyle == .dark
-        ? UIColor(red: 0.55, green: 0.86, blue: 0.73, alpha: 1)
-        : UIColor(red: 0.10, green: 0.36, blue: 0.27, alpha: 1)
-    })
-  static let page = Color(
-    uiColor: UIColor { trait in
-      trait.userInterfaceStyle == .dark
-        ? UIColor(red: 0.06, green: 0.09, blue: 0.08, alpha: 1)
-        : UIColor(red: 0.95, green: 0.96, blue: 0.93, alpha: 1)
-    })
-  static let surface = Color(uiColor: .secondarySystemGroupedBackground)
-  static let secondaryText = Color(
-    uiColor: UIColor { trait in
-      trait.userInterfaceStyle == .dark
-        ? UIColor(white: 0.74, alpha: 1) : UIColor(white: 0.36, alpha: 1)
-    })
-  static let onTint = Color(
-    uiColor: UIColor { trait in
-      trait.userInterfaceStyle == .dark ? .black : .white
-    })
-}
-
 struct CompanionScreen: View {
   @ObservedObject var pet: CompanionModel
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -33,44 +8,10 @@ struct CompanionScreen: View {
   var body: some View {
     NavigationStack {
       ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 16) {
           VStack(alignment: .leading, spacing: 0) {
             clearing
-            VStack(alignment: .leading, spacing: 8) {
-              HStack(alignment: .firstTextBaseline) {
-                Text(pet.tag == nil ? "Meet Inky" : "Inky")
-                  .font(.system(.largeTitle, design: .rounded).bold())
-                Spacer(minLength: 4)
-                if pet.simulated {
-                  Label("Simulator", systemImage: "iphone").font(.subheadline)
-                    .foregroundStyle(PetStyle.secondaryText)
-                }
-              }
-              if pet.tag == nil {
-                Text("Keep your PocketPet keychain close to connect with Inky.")
-                  .foregroundStyle(PetStyle.secondaryText)
-                pairing
-              } else {
-                Text(pet.reading?.phase.title ?? pet.status)
-                  .font(.headline).foregroundStyle(PetStyle.tint)
-                if let reading = pet.reading {
-                  Divider().padding(.vertical, 5)
-                  let layout =
-                    typeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
-                    : AnyLayout(HStackLayout(spacing: 24))
-                  layout {
-                    meter("Fullness", icon: "leaf", value: reading.fullness, color: PetStyle.tint)
-                    meter(
-                      "Mood", icon: "heart", value: reading.mood,
-                      color: Color(uiColor: .systemOrange))
-                  }
-                } else if let last = pet.tag?.lastSeen, !pet.linked {
-                  Text("Last seen \(last.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.subheadline).foregroundStyle(PetStyle.secondaryText)
-                }
-              }
-            }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            summary.padding(20).frame(maxWidth: .infinity, alignment: .leading)
           }
           .background(PetStyle.surface, in: RoundedRectangle(cornerRadius: 22))
           .clipShape(RoundedRectangle(cornerRadius: 22))
@@ -85,50 +26,71 @@ struct CompanionScreen: View {
                   pet.waitingForMeal
                     ? "Waiting…" : tag.pendingMeal == nil ? "Feed a bite" : "Retry meal",
                   systemImage: "carrot.fill"
-                ).foregroundStyle(PetStyle.onTint).frame(maxWidth: .infinity, minHeight: 32)
+                ).foregroundStyle(PetStyle.onTint).frame(maxWidth: .infinity)
               }
               .buttonStyle(.borderedProminent)
               .disabled(
                 !pet.linked || pet.reading == nil || pet.reading?.phase == .attentive
                   || pet.waitingForMeal)
               Button(action: pet.findKeys) {
-                Label("Find keys", systemImage: "wave.3.right").frame(
-                  maxWidth: .infinity, minHeight: 32)
+                Label("Find keys", systemImage: "wave.3.right").frame(maxWidth: .infinity)
               }
               .buttonStyle(.bordered).disabled(!pet.canFind)
             }
-            .font(.headline)
-            if let message = pet.message { Text(message).font(.subheadline) }
-            if pet.batteryLow {
-              Label("Low battery · vibration paused", systemImage: "battery.25percent")
+            .font(.headline).controlSize(.large)
+
+            if let message = pet.message {
+              Notice(
+                text: message.text,
+                symbol: message.problem ? "exclamationmark.triangle" : "info.circle",
+                color: message.problem ? Color(uiColor: .systemOrange) : PetStyle.secondaryText
+              ).transition(.opacity)
             }
+            if pet.batteryLow {
+              Notice(
+                text: "Low battery · vibration paused", symbol: lowBatterySymbol,
+                color: Color(uiColor: .systemOrange)
+              ).transition(.opacity)
+            }
+
             VStack(alignment: .leading, spacing: 0) {
               NavigationLink {
                 BagWatchScreen(pet: pet)
               } label: {
-                homeRow("Bag watch", detail: pet.bagStatusText, icon: "bag")
+                NavRow(title: "Bag watch", detail: pet.bagStatusText, symbol: pet.bagSymbol)
               }
-              Divider().padding(.leading, 54)
+              Divider().padding(.leading, 66)
               NavigationLink {
                 KeychainSettings(pet: pet, trace: pet.trace)
               } label: {
-                homeRow("Keychain settings", detail: pet.status, icon: "key")
+                NavRow(
+                  title: "Keychain settings", detail: "Alerts and last iPhone location",
+                  symbol: "key")
               }
-              Divider().padding(.leading, 54)
+              Divider().padding(.leading, 66)
               NavigationLink {
                 GestureGuide()
               } label: {
-                homeRow("Keychain gestures", detail: "Pet, feed and play", icon: "hand.tap")
+                NavRow(
+                  title: "Keychain gestures", detail: "Pet, feed and play", symbol: "hand.tap")
               }
             }
             .buttonStyle(.plain)
             .background(PetStyle.surface, in: RoundedRectangle(cornerRadius: 18))
+
             if pet.linked && !pet.careAvailable {
-              Button("Retry discovery", action: pet.rediscover).frame(minHeight: 44)
+              Button(action: pet.rediscover) {
+                Label("Retry discovery", systemImage: "arrow.triangle.2.circlepath")
+                  .frame(maxWidth: .infinity)
+              }.buttonStyle(.bordered).controlSize(.large)
             }
           }
-        }.frame(maxWidth: 560).padding(.horizontal, 18).padding(.vertical, 12)
-          .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: 560).padding(.horizontal, 18).padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .animation(.easeOut(duration: 0.25), value: pet.message)
+        .animation(.easeOut(duration: 0.25), value: pet.batteryLow)
+        .animation(.easeOut(duration: 0.3), value: pet.reading == nil)
       }
       .background(PetStyle.page.ignoresSafeArea())
       .navigationTitle("PocketPet")
@@ -146,68 +108,153 @@ struct CompanionScreen: View {
     }.tint(PetStyle.tint)
   }
 
+  private var lowBatterySymbol: String {
+    if #available(iOS 17, *) { return "battery.25percent" }
+    return "battery.25"
+  }
+
   private var clearing: some View {
-    Color.clear.frame(height: 158).overlay {
+    Color.clear.frame(height: 172).overlay {
       Image("woodland").interpolation(.none).resizable().scaledToFill()
     }.overlay(alignment: .bottom) {
       if pet.tag == nil || pet.reading != nil {
-        Image("inky-" + (pet.reading?.phase.assetName ?? "content"))
+        let pose = pet.reading?.phase.assetName ?? "content"
+        Image("inky-" + pose)
           .interpolation(.none).resizable().scaledToFit()
-          .frame(width: 148, height: 111).padding(.bottom, 10)
+          .frame(width: 160, height: 120).padding(.bottom, 10)
+          .id(pose).transition(.opacity)
       }
     }
     .clipped()
+    .animation(.easeOut(duration: 0.3), value: pet.reading?.phase)
     .accessibilityHidden(true)
+  }
+
+  private var summary: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      let name = Text(pet.tag == nil ? "Meet Inky" : "Inky")
+        .font(.system(.largeTitle, design: .rounded).bold())
+      if pet.tag == nil {
+        name
+        Text("Keep your PocketPet keychain close to connect with Inky.")
+          .foregroundStyle(PetStyle.secondaryText)
+        pairing
+      } else {
+        let link = StatusBadge(text: pet.status, tone: pet.linkTone)
+          .font(.subheadline.weight(.medium)).foregroundStyle(PetStyle.secondaryText)
+        ViewThatFits(in: .horizontal) {
+          HStack(alignment: .firstTextBaseline) {
+            name
+            Spacer(minLength: 12)
+            link
+          }
+          VStack(alignment: .leading, spacing: 4) {
+            name
+            link
+          }
+        }
+        let metadata = typeSize.isAccessibilitySize
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+          : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+        metadata {
+          if let reading = pet.reading {
+            Text(reading.phase.title).font(.headline).foregroundStyle(PetStyle.tint)
+          } else if !pet.linked, let last = pet.tag?.lastSeen {
+            Text("Last seen \(last.formatted(date: .abbreviated, time: .shortened))")
+              .font(.subheadline).foregroundStyle(PetStyle.secondaryText)
+          }
+          if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+          if pet.simulated {
+            Label("Simulator", systemImage: "iphone").font(.subheadline)
+              .foregroundStyle(PetStyle.secondaryText)
+          }
+        }
+        if let reading = pet.reading {
+          Divider().padding(.vertical, 5)
+          let layout =
+            typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(spacing: 24))
+          layout {
+            Meter(label: "Fullness", icon: "leaf", value: reading.fullness, color: PetStyle.tint)
+            Meter(
+              label: "Mood", icon: "heart", value: reading.mood,
+              color: Color(uiColor: .systemOrange))
+          }
+        }
+      }
+    }
   }
 
   @ViewBuilder private var pairing: some View {
     if pet.searching {
-      Label(pet.status, systemImage: "antenna.radiowaves.left.and.right").font(.subheadline)
+      StatusBadge(text: pet.status, tone: pet.linkTone).font(.subheadline).padding(.top, 8)
       ForEach(pet.candidates, id: \.self) { id in
-        Button("Connect PocketPet · " + id.uuidString.prefix(6)) { pet.remember(id) }
-          .frame(minHeight: 44)
+        Button {
+          pet.remember(id)
+        } label: {
+          Label("Connect PocketPet · " + id.uuidString.prefix(6), systemImage: "key.fill")
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }.buttonStyle(.bordered).controlSize(.large)
       }
-      Button("Stop searching", action: pet.stopSearch).frame(minHeight: 44)
+      Button(action: pet.stopSearch) {
+        Text("Stop searching")
+          .frame(maxWidth: .infinity, minHeight: 44)
+          .contentShape(Rectangle())
+      }
     } else {
-      if pet.status != "Choose your keychain" {
-        Text(pet.status).foregroundStyle(PetStyle.secondaryText).font(.subheadline)
+      if pet.link != .unpaired {
+        StatusBadge(text: pet.status, tone: pet.linkTone)
+          .foregroundStyle(PetStyle.secondaryText).font(.subheadline)
       }
       Button(action: pet.search) {
         Label("Search for a keychain", systemImage: "magnifyingglass")
-          .foregroundStyle(PetStyle.onTint)
-          .frame(maxWidth: .infinity, minHeight: 32)
+          .font(.headline).foregroundStyle(PetStyle.onTint).frame(maxWidth: .infinity)
       }
-      .buttonStyle(.borderedProminent).disabled(pet.benchPaused).padding(.top, 8)
+      .buttonStyle(.borderedProminent).controlSize(.large)
+      .disabled(pet.benchPaused).padding(.top, 8)
       #if targetEnvironment(simulator)
-        Button("Try a simulated keychain", action: pet.useSimulatedKeychain)
-          .frame(maxWidth: .infinity, minHeight: 44).disabled(pet.benchPaused)
+        Button(action: pet.useSimulatedKeychain) {
+          Text("Try a simulated keychain")
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }.disabled(pet.benchPaused)
       #endif
     }
   }
+}
 
-  private func meter(_ label: String, icon: String, value: UInt8, color: Color) -> some View {
-    VStack(spacing: 7) {
-      HStack {
-        Label(label, systemImage: icon)
-        Spacer(minLength: 3)
-        Text("\(value)").monospacedDigit().bold()
-      }.font(.subheadline)
-      ProgressView(value: Double(value), total: 100).tint(color)
-    }.accessibilityElement(children: .ignore)
-      .accessibilityLabel(label).accessibilityValue("\(value) out of 100")
-  }
+private struct Meter: View {
+  let label: String
+  let icon: String
+  let value: UInt8
+  let color: Color
 
-  private func homeRow(_ title: String, detail: String, icon: String) -> some View {
-    HStack(spacing: 12) {
-      Image(systemName: icon).foregroundStyle(PetStyle.tint).frame(width: 26)
-      VStack(alignment: .leading, spacing: 3) {
-        Text(title).font(.headline)
-        Text(detail).foregroundStyle(PetStyle.secondaryText).font(.subheadline)
+  var body: some View {
+    VStack(spacing: 8) {
+      let title = Label(label, systemImage: icon)
+      let number = Text("\(value)").monospacedDigit().bold().contentTransition(.numericText())
+      ViewThatFits(in: .horizontal) {
+        HStack {
+          title
+          Spacer(minLength: 3)
+          number
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          title
+          number
+        }.frame(maxWidth: .infinity, alignment: .leading)
       }
-      Spacer()
-      Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(
-        PetStyle.secondaryText)
-    }.padding(16).contentShape(Rectangle())
+      .font(.subheadline)
+      GeometryReader { track in
+        Capsule().fill(Color(uiColor: .tertiarySystemFill))
+        Capsule().fill(color)
+          .frame(width: track.size.width * CGFloat(value) / 100)
+      }.frame(height: 8)
+    }
+    .animation(.easeOut(duration: 0.45), value: value)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(label).accessibilityValue("\(value) out of 100")
   }
 }
 
@@ -243,6 +290,16 @@ extension CompanionModel {
     case nil: return bagMessage == nil ? "Checking keychain…" : "Unavailable"
     }
   }
+
+  fileprivate var bagSymbol: String {
+    guard linked, let bag, tag?.monitors(bag) == true else { return "bag" }
+    switch bag.phase {
+    case .off: return "bag"
+    case .settling: return "hourglass"
+    case .watching: return "eye"
+    case .moved: return "exclamationmark.triangle"
+    }
+  }
 }
 
 private struct BagWatchScreen: View {
@@ -252,7 +309,7 @@ private struct BagWatchScreen: View {
   var body: some View {
     Form {
       Section {
-        Label(pet.bagStatusText, systemImage: "bag").font(.headline)
+        Label(pet.bagStatusText, systemImage: pet.bagSymbol).font(.headline)
         if let bag = pet.bag {
           if bag.phase != .off && pet.tag?.monitors(bag) != true {
             Text("Stop the existing watch and start a new one to receive alerts here.")
@@ -269,17 +326,28 @@ private struct BagWatchScreen: View {
             }
             .disabled(pet.bagBusy)
             if pet.notificationPermission != .denied {
-              Button(bag.phase == .moved ? "Watch again" : "Start bag watch") {
+              Button {
                 pet.startBagWatch(quietSeconds: UInt8(clamping: quietSeconds))
+              } label: {
+                Label(
+                  bag.phase == .moved ? "Watch again" : "Start bag watch", systemImage: "play.fill")
               }.disabled(pet.bagBusy)
             }
           }
           if bag.phase != .off {
-            Button("Stop bag watch", action: pet.stopBagWatch).disabled(pet.bagBusy)
+            Button(action: pet.stopBagWatch) {
+              Label("Stop bag watch", systemImage: "stop.fill")
+            }.disabled(pet.bagBusy)
           }
         }
-        if let message = pet.bagMessage { Text(message).font(.subheadline) }
-        if pet.canRetryBag { Button("Retry bag watch connection", action: pet.rediscover) }
+        if let message = pet.bagMessage {
+          Label(message, systemImage: "info.circle").font(.subheadline)
+        }
+        if pet.canRetryBag {
+          Button(action: pet.rediscover) {
+            Label("Retry bag watch connection", systemImage: "arrow.triangle.2.circlepath")
+          }
+        }
         if pet.bag != nil && pet.notificationPermission == .denied { NotificationSettingsLink() }
       } footer: {
         Text(
@@ -291,7 +359,9 @@ private struct BagWatchScreen: View {
           "Allow PocketPet notifications in the Watch app. Lock your iPhone and wear your unlocked Apple Watch to receive mirrored alerts."
         )
       }
-    }.navigationTitle("Bag watch").navigationBarTitleDisplayMode(.inline)
+    }
+    .navigationTitle("Bag watch").navigationBarTitleDisplayMode(.inline)
+    .animation(.easeOut(duration: 0.25), value: pet.bag?.phase)
   }
 }
 
@@ -299,14 +369,22 @@ private struct GestureGuide: View {
   var body: some View {
     List {
       Section("Button") {
-        LabeledContent("Tap", value: "Pet")
-        LabeledContent("Hold, then release", value: "Feed")
+        gesture("Tap", result: "Pet", symbol: "hand.tap")
+        gesture("Hold, then release", result: "Feed", symbol: "hand.point.up.left")
       }
       Section("With motion sensing") {
-        LabeledContent("Pick up", value: "Look around")
-        LabeledContent("Tilt left, then right", value: "Play")
+        gesture("Pick up", result: "Look around", symbol: "arrow.up")
+        gesture("Tilt left, then right", result: "Play", symbol: "arrow.left.arrow.right")
       }
     }.navigationTitle("Keychain gestures").navigationBarTitleDisplayMode(.inline)
+  }
+
+  private func gesture(_ input: String, result: String, symbol: String) -> some View {
+    LabeledContent {
+      Text(result)
+    } label: {
+      Label(input, systemImage: symbol)
+    }
   }
 }
 
@@ -319,7 +397,7 @@ private struct KeychainSettings: View {
   var body: some View {
     Form {
       Section("Connection") {
-        LabeledContent("Keychain", value: pet.status)
+        LabeledContent("Keychain") { StatusBadge(text: pet.status, tone: pet.linkTone) }
         if !pet.linked, let last = pet.tag?.lastSeen {
           LabeledContent("Last seen", value: last.formatted(date: .abbreviated, time: .shortened))
         }
@@ -354,8 +432,14 @@ private struct KeychainSettings: View {
       } footer: {
         Text("Save the iPhone’s position when connected. The sample stays on this iPhone.")
       }
-      if trace.recording { Text("Finish the companion recording in Research to change settings.") }
-      Button("Forget keychain", role: .destructive) { confirming = true }.disabled(trace.recording)
+      Section {
+        Button("Forget keychain", role: .destructive) { confirming = true }
+          .disabled(trace.recording)
+      } footer: {
+        if trace.recording {
+          Text("Finish the companion recording in Research to change settings.")
+        }
+      }
     }
     .navigationTitle("Keychain settings").navigationBarTitleDisplayMode(.inline)
     .confirmationDialog(
@@ -373,8 +457,10 @@ private struct KeychainSettings: View {
 private struct NotificationSettingsLink: View {
   @Environment(\.openURL) private var openURL
   var body: some View {
-    Button("Allow notifications in Settings") {
+    Button {
       if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+    } label: {
+      Label("Allow notifications in Settings", systemImage: "bell.badge")
     }
   }
 }
@@ -410,6 +496,8 @@ struct CompanionSettings: View {
           }
         }
         NavigationLink("Enter exact intervals") { TimingEditor(pet: pet) }
+      } header: {
+        Text("Timing")
       } footer: {
         Text(
           "Pet interactions send updates even with polling off. Reconnecting during the delay cancels the alert."
@@ -425,26 +513,43 @@ struct CompanionSettings: View {
           if let ms = profile.values["hold_ms"] {
             LabeledContent("Hold to feed", value: "\(ms) ms")
           }
-        }
+        }.monospacedDigit()
       }
       Section {
         LabeledContent("Source", value: pet.measurementSource)
+        LabeledContent("Trace") {
+          StatusBadge(
+            text: trace.recording ? "Recording" : "Idle", tone: trace.recording ? .recording : .idle)
+        }
         if trace.recording {
-          Button("Finish recording") { trace.stop() }
+          Button {
+            trace.stop()
+          } label: {
+            Label("Finish recording", systemImage: "stop.circle")
+          }
         } else {
-          Button("Record companion run") {
+          Button {
             trace.start(
               tuning: pet.tuning, alerts: pet.alerts, places: pet.places,
               simulated: pet.simulated, foreground: pet.foreground, linked: pet.linked)
             if let profile = pet.profile { trace.note("tagConfiguration", profile.values) }
+          } label: {
+            Label("Record companion run", systemImage: "record.circle")
           }.disabled(pet.tag == nil || pet.benchPaused)
           if let file = trace.file {
-            ShareLink(
-              trace.fileIsSimulated ? "Export simulator log" : "Export physical tag log", item: file
-            )
+            ShareLink(item: file) {
+              Label(
+                trace.fileIsSimulated ? "Export simulator log" : "Export physical tag log",
+                systemImage: "square.and.arrow.up")
+            }
           }
         }
-        if let error = trace.error { Text(error) }
+        if let error = trace.error {
+          Label(error, systemImage: "exclamationmark.triangle.fill")
+            .foregroundStyle(Color(uiColor: .systemRed))
+        }
+      } header: {
+        Text("Recording")
       } footer: {
         if pet.tag == nil { Text("Pair a keychain in My pet to record a companion run.") }
         Text(
@@ -454,6 +559,7 @@ struct CompanionSettings: View {
     }
     .navigationTitle("Companion measurements")
     .navigationBarTitleDisplayMode(.inline)
+    .animation(.easeOut(duration: 0.25), value: trace.recording)
   }
 }
 

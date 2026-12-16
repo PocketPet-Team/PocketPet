@@ -5,6 +5,14 @@ import Testing
 @testable import TrialKit
 
 struct CompanionTests {
+  @Test func linkStatesShowTheirTitleAndPassAFailureReasonThrough() {
+    #expect(CompanionLink.unpaired.title == "Choose your keychain")
+    #expect(CompanionLink.reconnecting.title == "Reconnecting…")
+    #expect(CompanionLink.paused.title == "Paused for live bench session")
+    #expect(CompanionLink.unavailable("Bluetooth is unavailable.").title == "Bluetooth is unavailable.")
+    #expect(CompanionLink.unavailable("a") != CompanionLink.unavailable("b"))
+  }
+
   @Test func bagAlertRequiresAnExplicitLiveWatchAndIsClaimedOnceAcrossRestoration() throws {
     var bag = bag_watch()
     var phone = RememberedKeychain(id: UUID())
@@ -73,6 +81,18 @@ struct CompanionTests {
     invalid[8] = 200
     #expect(throws: PacketError.value) { try CareReading(bytes: invalid) }
     #expect(throws: PacketError.length) { try CareReading(bytes: [1, 80]) }
+  }
+
+  @Test func careTracePreservesWarningAndRecoveryOnBothDeliveryPaths() throws {
+    for source in [CareDelivery.read, .notification] {
+      for power in [KeychainPower.unavailable, .low, .normal] {
+        let fields = try sample(power: power).traceFields(source: source)
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        let row = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(row["source"] as? String == source.rawValue)
+        #expect(row["power"] as? Int == Int(power.rawValue))
+      }
+    }
   }
 
   @Test func delayedReadCannotOverwriteANewerNotification() throws {
