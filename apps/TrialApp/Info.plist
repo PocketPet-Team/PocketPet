@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>Connect to your selected PocketPet tag to record bench trials and send Find requests.</string>
+    <string>Connect to your keychain to feed your pet, find nearby keys, and alert you after a lost connection.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Optionally save where this iPhone last saw your connected keychain.</string>
     <key>UIBackgroundModes</key>
     <array><string>bluetooth-central</string></array>
     <key>UIFileSharingEnabled</key>

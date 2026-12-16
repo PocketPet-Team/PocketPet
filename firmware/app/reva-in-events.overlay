@@ -1,0 +1,5 @@
+/* Pilot control for measuring the cost of dedicated GPIOTE IN events on
+ * the same pins and assembly as the default latched PORT/SENSE profile. */
+&gpio0 {
+	sense-edge-mask = <0>;
+};

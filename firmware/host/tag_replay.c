@@ -90,9 +90,62 @@ static bool reconnect_when_full(void)
     return true;
 }
 
+static bool release_when_full(void)
+{
+    struct tag_queue queue = {0};
+    CHECK(tag_queue_push(&queue, TAG_TOUCH_DOWN));
+    for (int i = 1; i < TAG_QUEUE_NORMAL_LIMIT; ++i) {
+        CHECK(tag_queue_push(&queue, TAG_UPDATE_DUE));
+    }
+    CHECK(tag_queue_push(&queue, TAG_CONNECTED));
+    CHECK(tag_queue_push(&queue, TAG_SUBSCRIBED));
+    CHECK(tag_queue_push(&queue, TAG_DISCONNECTED));
+    CHECK(tag_queue_push(&queue, TAG_CAN_ADVERTISE));
+    for (int i = 0; i < 2; ++i) {
+        CHECK(tag_queue_push(&queue, TAG_SWITCH_TIMER));
+        CHECK(tag_queue_push(&queue, TAG_HOLD_TIMER));
+    }
+    CHECK(tag_queue_push(&queue, TAG_LOCAL_MEAL));
+    CHECK(queue.count == sizeof(queue.events) / sizeof(queue.events[0]));
+    CHECK(!tag_queue_push(&queue, TAG_TOUCH_DOWN));
+    CHECK(!tag_queue_push(&queue, TAG_LOCAL_MEAL));
+    enum tag_event event;
+    unsigned int switches = 0, flushes = 0;
+    while (tag_queue_pop(&queue, &event)) {
+        switches += event == TAG_SWITCH_TIMER;
+        flushes += event == TAG_HOLD_TIMER;
+    }
+    CHECK(switches == 1 && flushes == 1);
+    return true;
+}
+
+/* A battery warning voids the Finds accepted before it. Everything else in
+ * the queue keeps its place and order, and a held press keeps its release. */
+static bool finds_discarded(void)
+{
+    struct tag_queue queue = {0};
+    const enum tag_event queued[] = {TAG_FIND, TAG_TOUCH_DOWN, TAG_FIND, TAG_CONNECTED, TAG_FIND};
+    for (size_t i = 0; i < sizeof(queued) / sizeof(queued[0]); ++i) {
+        CHECK(tag_queue_push(&queue, queued[i]));
+    }
+    tag_queue_discard_finds(&queue);
+    CHECK(queue.count == 2 && queue.button_release_reserved);
+    CHECK(tag_queue_push(&queue, TAG_FIND));
+    const enum tag_event expected[] = {TAG_TOUCH_DOWN, TAG_CONNECTED, TAG_FIND};
+    enum tag_event event;
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+        CHECK(tag_queue_pop(&queue, &event) && event == expected[i]);
+    }
+    CHECK(!tag_queue_pop(&queue, &event));
+    tag_queue_discard_finds(&queue);
+    CHECK(queue.count == 0);
+    return true;
+}
+
 int main(void)
 {
-    if (!separation(false) || !separation(true) || !reconnect_when_full()) {
+    if (!separation(false) || !separation(true) || !reconnect_when_full() || !release_when_full() ||
+        !finds_discarded()) {
         return EXIT_FAILURE;
     }
     puts("Both reconnect/timer orderings passed, including resubscription and Find.");

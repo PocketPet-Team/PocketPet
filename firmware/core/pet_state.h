@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+enum { PET_MOOD_DECAY_MS = 5 * 60 * 1000 };
+
 enum pet_event {
     PET_EVENT_BUTTON,
     PET_EVENT_LINK_CONNECTED,

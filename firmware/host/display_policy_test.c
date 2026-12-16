@@ -6,7 +6,8 @@ static int replay(bool retain)
 {
     struct display_cache cache = {0};
     const struct display_frame frames[] = {
-        {100, false}, {100, false}, {100, true}, {100, true}, {99, true}, {99, true}
+        {.mood = 100}, {.mood = 100}, {.mood = 100, .alternate = true},
+        {.mood = 100, .alternate = true}, {.mood = 99, .alternate = true}, {.mood = 99, .alternate = true}
     };
     int writes = 0;
     for (size_t i = 0; i < sizeof(frames) / sizeof(frames[0]); ++i) {

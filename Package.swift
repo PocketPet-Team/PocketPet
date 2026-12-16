@@ -12,8 +12,9 @@ let package = Package(
     .target(name: "TrialKit", path: "apps/TrialKit"),
     .executableTarget(name: "TrialReplay", dependencies: ["TrialKit"], path: "apps/TrialCLI"),
     .target(name: "FirmwareWire", path: "firmware/core/wire"),
+    .target(name: "FirmwareCare", path: "firmware/core/care"),
     .testTarget(
-      name: "TrialKitTests", dependencies: ["TrialKit", "FirmwareWire"],
+      name: "TrialKitTests", dependencies: ["TrialKit", "FirmwareWire", "FirmwareCare"],
       path: "apps/TrialKitTests", resources: [.copy("Fixtures")]),
   ]
 )
