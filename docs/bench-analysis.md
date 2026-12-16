@@ -189,7 +189,7 @@ uv run pytest -q tests/test_bench.py tests/test_power.py
 
 ### Import a phone window
 
-The live bench screen writes one JSON object per line in a new file for each session. Identify the PPK2 integration boundaries on the phone's elapsed clock using a shared timing reference. Read parameters once before and once after the window, then extract the observation from the phone log:
+The live bench screen writes one JSON object per line in a new file for each session. Identify the PPK2 integration boundaries on the phone's elapsed clock using a shared timing reference. Read parameters once before and once after the window, then extract the observation from the phone log. The [desktop BLE client](../experiments/ble-client/README.md#log-format) writes the same format for pilot windows. Its observations carry `"central": "desktop"`, and `summarize` rejects them in `formal-frozen` runs.
 
 ```sh
 uv run pocketpet-analysis phone-window phone.jsonl --start-ms 15000 --end-ms 25000 \

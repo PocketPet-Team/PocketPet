@@ -9,12 +9,17 @@ experiments/
 ├── replay-controller/   # C11 wake pulse cursor and host preview for the STM32F103 rig
 ├── workloads/           # Planned: trace definitions (desk, graded bag-carry, pickup, active-use, 24h mixed-use, wake-rate sweep schedules)
 ├── analysis/            # Python package for PPK2 charge integration, event attribution, and 95% CIs
+├── ble-client/          # Desktop BLE central for bring-up, regression and pilot Find sessions
 └── data/                # Planned: compact processed CSV/JSON summaries (data/raw/ is gitignored)
 ```
 
 ## Analysis Pipeline
 
 [`analysis/`](analysis/README.md) reads a Power Profiler CSV export and a run manifest, integrates charge, splits it into per-state background and per-event increments, and compares matched baseline and candidate runs with bootstrap confidence intervals. It also plans the run order of an experiment and writes its manifest skeletons, writes the trigger schedules for a wake-rate sweep, and fits the RQ1 break-even rate from the sweep's runs. Its README covers setup, the manifest and schedule formats, and the checks to run.
+
+## Desktop BLE Client
+
+[`ble-client/`](ble-client/README.md) connects to the tag from a computer, reads State and the RQ2 connection parameters, and sends Find requests on a seeded schedule. It writes logs in the iPhone app's live bench format. It is meant for firmware bring-up, regression checks and pilot sessions. Formal runs use the [iPhone app](../apps/README.md#live-bench-session) as the central.
 
 ## Measurement & Validation Protocol
 
