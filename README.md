@@ -3,9 +3,11 @@
 An embedded virtual pet in keychain and fridge-magnet form factor with companion mobile experiences and low-power hardware/firmware co-design research at UC Irvine (UCI UROP Research Experience Fellowship, 2026–2027).
 
 > **Project Status: Early setup (pre-prototype).**
-> This repository has been initialized with documentation and module scaffolds. Production firmware, KiCad schematics/layouts, companion app code, and measured power datasets are not yet committed. Hardware choices, research protocols, and timelines described below reflect working engineering plans subject to faculty-mentor review and pilot calibration.
+> The portable C pet state machine, advertising policy, and sync policy run on a Mac with scripted replays and unit tests. A Zephyr application that uses them builds for the nRF52840 DK but has not run on hardware yet. The [compact-revA schematic and pinout](hardware/pcb/compact-revA/README.md), routed PCB and [China-site manufacturing files](hardware/pcb/compact-revA/manufacturing/README.md) are available for pilot fabrication. Hardware bring-up and measured power datasets are pending. Hardware choices, research protocols, and timelines described below reflect working engineering plans subject to faculty-mentor review and pilot calibration.
 
 ## Overview & Engineering Targets
+
+PocketPet's sole engineering proposal is the battery-life hardware and firmware co-design study. The research questions and measurement plan are summarized in [System & Measurement Architecture](docs/architecture.md).
 
 PocketPet aims to combine responsive physical interactions (button presses, motion wakeup, haptic alerts, and a persistent low-power display) with multi-week battery autonomy on a tiny LiPo cell:
 
@@ -17,12 +19,14 @@ PocketPet aims to combine responsive physical interactions (button presses, moti
 
 ## Software Stack
 
+The [daily companion](docs/companion.md) adds one-button care, motion gestures, synchronized pet state, nearby Find and delayed separation alerts. Its optional firmware profile and iPhone settings support matched polling and interrupt experiments.
+
 This stack is the starting point for the first prototype.
 
 | Component | Stack | Role |
 | --- | --- | --- |
 | [Tag firmware](firmware/README.md) | C, Nordic nRF Connect SDK (NCS), and its bundled Zephyr RTOS | Zephyr provides BLE, timers, GPIO interrupts, and power management. Keep the pet state machine portable C so it can be tested on a Mac and built into the nRF52840 firmware. Pin the NCS and toolchain versions when setting up the firmware build. |
-| [iPhone test app](apps/README.md) | Swift, Core Bluetooth, and SwiftUI | Discover and connect to the tag, send Find requests, receive events, and export trial logs. Record the negotiated BLE connection interval on the tag for power comparisons. |
+| [iPhone test app](apps/README.md) | Swift, Core Bluetooth, and SwiftUI | Replay synthetic trials or record a live bench session with service discovery, reconnection, State notifications, Find writes and RQ2 reads. Real-link acceptance is pending. |
 | [Experiment tooling](experiments/README.md) | Python and CSV | Replay timestamped workloads, integrate current traces exported from the Nordic PPK2, and compare charge use and response times across firmware configurations. |
 
 Use event-driven updates so the tag can idle between interactions. Compute time-dependent pet state from elapsed time and schedule a timer when a state change must happen at a specific time. Prioritize button feedback and Find requests, batch routine BLE transfers within the state-freshness limit, and maintain the LCD's required VCOM inversion when retaining a resting image.
@@ -45,7 +49,7 @@ Evaluate power policies on the same board with matched workloads. Compare charge
 | **Compute & BLE** | Nordic nRF52840 DK | Raytac MDBT50Q-1MV2 | Primary BLE SoC; DK also serves as debugger-isolated fallback |
 | **LF Clock** | On-DK 32.768 kHz XTAL / RC | Abracon ABS07-32.768KHZ-9-T | External crystal vs. calibrated internal RC evaluation (RQ2) |
 | **Accelerometer** | SparkFun SEN-21208 (BMA400) | Bosch BMA400 (12-LGA) | Motion sensing and programmable interrupt wakeup (RQ1) |
-| **Display** | Adafruit 3502 SHARP Memory LCD (1.3") | Adafruit 3502 (via 2.54 mm headers) | Low-power reflective display with polarity inversion and resting-image retention |
+| **Display** | Adafruit 3502 SHARP Memory LCD (1.3") | Modified 3502-R1 on J5, with host 3.0 V supply and DISP driver | Low-power reflective display with polarity inversion and resting-image retention |
 | **Haptics** | Adafruit 2305 (DRV2605L) + ERM | TI DRV2605L + Vybronics VCLP1020B002L | Tactile vibration for nearby find requests and feedback |
 | **Power & Cell** | TI TPS63900EVM + Adafruit 1570 (100 mAh LiPo) | TI TPS63900 (3.3 V) + 100 mAh LiPo | High-efficiency regulation; battery-side profiling upstream of regulator |
 | **Bench Rig** | Nordic PPK2, STM32F103 + LTV-817, PCT2075, 0.1% resistors, LEDs | — | Upstream power integration, isolated workload replay, ambient temp, and video timing calibration |
@@ -63,13 +67,16 @@ PocketPet/
 ├── docs/                     # System architecture and technical specifications
 │   ├── README.md
 │   └── architecture.md
-├── firmware/                 # nRF52840 embedded firmware (Zephyr / nRF Connect SDK)
+├── firmware/                 # Portable pet state machine, host replay, and planned nRF52840 firmware
+│   ├── app/                  # Zephyr application for the nRF52840 DK
+│   ├── core/                 # Portable C pet state machine, advertising policy, and sync policy
+│   ├── host/                 # CMake replays and tests
 │   └── README.md
 ├── hardware/                 # KiCad schematics/PCBs, 3D-printed enclosure CAD, bench wiring
 │   └── README.md
 ├── apps/                     # iOS / macOS companion and BLE test harness applications
 │   └── README.md
-└── experiments/              # Workload traces, STM32 replay triggers, PPK2 analysis scripts
+└── experiments/              # Workload traces, STM32 replay triggers, PPK2 analysis scripts, desktop BLE client
     └── README.md
 ```
 

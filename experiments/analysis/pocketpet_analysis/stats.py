@@ -34,11 +34,24 @@ def paired_difference_ci(
         raise ValueError("baseline and candidate must be equal-length sequences")
     if base.size < 2:
         raise ValueError("at least two pairs are needed for a confidence interval")
+    if resamples < 1 or not np.isfinite(base).all() or not np.isfinite(cand).all():
+        raise ValueError("paired comparisons need finite values and a positive resample count")
 
     draws = np.random.default_rng(seed).integers(0, base.size, size=(resamples, base.size))
     base_draws, cand_draws = base[draws], cand[draws]
-    ratio = cand.mean() / base.mean()
-    ratio_draws = cand_draws.mean(axis=1) / base_draws.mean(axis=1)
+    # Zero baseline timeouts or zero transfers are valid for the absolute comparison.
+    ratio = cand.mean() / base.mean() if base.mean() != 0 else None
+    draw_means = base_draws.mean(axis=1)
+    relative_ci = None
+    if ratio is not None and np.all(draw_means != 0):
+        ratio_draws = cand_draws.mean(axis=1) / draw_means
+        relative_ci = _studentized_interval(
+            (cand - ratio * base) / base.mean() + ratio - 1.0,
+            (cand_draws - ratio_draws[:, None] * base_draws) / draw_means[:, None]
+            + ratio_draws[:, None]
+            - 1.0,
+            confidence,
+        )
     return {
         "pairs": int(base.size),
         "meets_min_pairs": bool(base.size >= MIN_FORMAL_PAIRS),
@@ -48,15 +61,8 @@ def paired_difference_ci(
         "mean_difference_ci": _studentized_interval(
             cand - base, cand_draws - base_draws, confidence
         ),
-        "relative_change": float(ratio - 1.0),
-        # Each pair's first-order contribution to the ratio, shifted so the mean is the ratio.
-        "relative_change_ci": _studentized_interval(
-            (cand - ratio * base) / base.mean() + ratio - 1.0,
-            (cand_draws - ratio_draws[:, None] * base_draws) / base_draws.mean(axis=1)[:, None]
-            + ratio_draws[:, None]
-            - 1.0,
-            confidence,
-        ),
+        "relative_change": float(ratio - 1) if ratio is not None else None,
+        "relative_change_ci": relative_ci,
         "method": "bootstrap-t over whole pairs",
         "confidence": confidence,
         "resamples": resamples,
@@ -75,23 +81,28 @@ def success_rate_ci(
     """Percentile bootstrap of a pooled success rate, resampling whole runs.
 
     The percentile form keeps the interval inside [0, 1]. It is approximate with few runs
-    and collapses to a point when every run has the same rate.
+    and requires at least two independent runs to estimate between-run variability.
     """
     successes = np.asarray(successes_per_run, dtype=float)
     trials = np.asarray(trials_per_run, dtype=float)
+    if resamples < 1:
+        raise ValueError("resamples must be positive")
     if successes.shape != trials.shape or successes.ndim != 1 or successes.size == 0:
         raise ValueError("successes and trials must be equal-length, non-empty sequences")
     if (trials <= 0).any() or (successes > trials).any() or (successes < 0).any():
         raise ValueError("each run needs at least one trial and 0 <= successes <= trials")
 
-    draws = np.random.default_rng(seed).integers(0, trials.size, size=(resamples, trials.size))
-    rates = successes[draws].sum(axis=1) / trials[draws].sum(axis=1)
+    interval = None
+    if trials.size > 1:
+        draws = np.random.default_rng(seed).integers(0, trials.size, size=(resamples, trials.size))
+        rates = successes[draws].sum(axis=1) / trials[draws].sum(axis=1)
+        interval = _percentile_interval(rates, confidence)
     return {
         "runs": int(trials.size),
         "trials": int(trials.sum()),
         "successes": int(successes.sum()),
         "success_rate": float(successes.sum() / trials.sum()),
-        "success_rate_ci": _percentile_interval(rates, confidence),
+        "success_rate_ci": interval,
         "method": "percentile bootstrap over whole runs",
         "confidence": confidence,
         "resamples": resamples,
@@ -188,13 +199,17 @@ def line_crossing_ci(
 
 def _studentized_interval(
     values: np.ndarray, resampled: np.ndarray, confidence: float
-) -> list[float]:
+) -> list[float] | None:
     """Bootstrap-t interval for the mean of ``values``; each row of ``resampled`` is one draw.
 
     A percentile interval is too narrow with about ten pairs. Studentizing each draw by
     its own standard error widens it roughly as a t interval would.
     """
     count = values.size
+    # With two distinct pairs every nonconstant resample is a permutation of
+    # the data. Its t statistic cannot estimate either tail of the distribution.
+    if count == 2 and values[0] != values[1]:
+        return None
     return _t_interval(
         values.mean(),
         values.std(ddof=1) / np.sqrt(count),
@@ -216,6 +231,8 @@ def _t_interval(
         return [float(estimate), float(estimate)]
     # A draw that repeats one value has zero spread and carries no information about t.
     usable = drawn_errors > 0.0
+    if not usable.any():
+        raise ValueError("no resampled estimate has nonzero spread; increase --resamples")
     t_values = (drawn_estimates[usable] - estimate) / drawn_errors[usable]
     tail = (1.0 - confidence) / 2.0
     t_low, t_high = np.quantile(t_values, [tail, 1.0 - tail])

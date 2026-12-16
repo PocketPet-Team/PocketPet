@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - experiments/analysis/**
+      - experiments/replay-controller/**
       - .github/workflows/analysis.yml
   pull_request:
     paths:
       - experiments/analysis/**
+      - experiments/replay-controller/**
       - .github/workflows/analysis.yml
 
 permissions:

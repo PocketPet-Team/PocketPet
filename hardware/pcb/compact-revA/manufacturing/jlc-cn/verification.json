@@ -1,0 +1,401 @@
+{
+  "KiCad": "9.0.2+dfsg-1",
+  "finished_mm": [
+    54.0,
+    52.0
+  ],
+  "panel_mm": [
+    74.0,
+    72.0
+  ],
+  "copper_layers": 4,
+  "gerber_layers": 10,
+  "assembly_positions": 60,
+  "bom_lines": 37,
+  "top_smt": 56,
+  "top_through_hole": [
+    "J5",
+    "JP1"
+  ],
+  "bottom_through_hole": [
+    "J3",
+    "J4"
+  ],
+  "DNP": [
+    "C18",
+    "J6",
+    "R18"
+  ],
+  "breakaway_bridges": 6,
+  "breakaway_holes": 36,
+  "minimum_measured_via_drill_to_land_mask_mm": 0.285,
+  "ERC_violations": 0,
+  "unit_DRC_violations": 0,
+  "unit_unrouted": 0,
+  "unit_schematic_parity_findings": 0,
+  "panel_DRC_violations": 0,
+  "panel_unrouted": 0,
+  "panel_schematic_parity_findings": 2,
+  "panel_allowed_NoPaste_substitutions": [
+    {
+      "reference": "C18",
+      "schematic": "Capacitor_SMD:C_1206_3216Metric",
+      "panel": "PocketPet:C_1206_3216Metric_NoPaste",
+      "type": "footprint_symbol_mismatch"
+    },
+    {
+      "reference": "R18",
+      "schematic": "Resistor_SMD:R_0603_1608Metric",
+      "panel": "PocketPet:R_0603_1608Metric_NoPaste",
+      "type": "footprint_symbol_mismatch"
+    }
+  ],
+  "panel_unexpected_schematic_parity_findings": 0,
+  "unit_and_schematic_export_sha256": {
+    "compact-revA.kicad_pcb": "afb10f414f25abd6ccc7d6d7b8fde4c5bad3bf171327fa92f151de390fa3910f",
+    "compact-revA.pdf": "826d47cf58a166567c5e80c27f65c575d19b4e13c732a28f120f4b7711654073",
+    "compact-revA-bom.csv": "8ed858f851f923e73c69ab2ac4d8d8dfe0e6ff18e7dd9b6de00b067a8d43adc5"
+  },
+  "CAM_readback": {
+    "inner_fill_mm2": {
+      "In1_Cu": 2418.305,
+      "In2_Cu": 2387.839
+    },
+    "schematic_pins_on_copper": 267,
+    "nets_checked": 86,
+    "top_only_track_lengths_mm": {
+      "Net-(U1-LX1)": 2.795,
+      "Net-(U1-LX2)": 2.795,
+      "/Radio/LF_X1": 1.848,
+      "/Radio/LF_X2": 1.864,
+      "Net-(C6-Pad1)": 4.502,
+      "Net-(C7-Pad1)": 4.564
+    },
+    "plated_drills": 140,
+    "nonplated_drills": 46,
+    "mousebite_to_copper_mm": 0.312,
+    "host_edge_to_copper_mm": 0.58,
+    "BMA400_bottom_SDA_to_centre_mm": 0.238,
+    "BMA400_clear_copper_layers": [
+      "F_Cu",
+      "In1_Cu",
+      "In2_Cu",
+      "B_Cu"
+    ],
+    "top_paste_apertures": 231,
+    "catalog_CPL_angles_deg": {
+      "J1": 180.0,
+      "U1": 0.0,
+      "U2": 180.0,
+      "U3": 0.0,
+      "U4": 0.0,
+      "U5": 270.0,
+      "U6": 180.0,
+      "U7": 270.0,
+      "U8": 180.0,
+      "U9": 180.0,
+      "U10": 0.0,
+      "U11": 270.0
+    },
+    "stencil_and_legend": {
+      "U1_EP_window_count": 2,
+      "U1_EP_coverage_percent": 65.95,
+      "U1_EP_bridge_mm": 0.3,
+      "U4_max_local_foil_mm": 0.1,
+      "U4_NSMD_openings_checked": 12,
+      "U4_minimum_mask_web_mm": 0.1,
+      "U4_aperture_area_ratio_at_max_foil": 0.682,
+      "U4_pin1_dot_mm": 1.0,
+      "U4_pin1_dot_to_mask_opening_mm": 0.622
+    },
+    "finished_legend": {
+      "F": {
+        "minimum_ink_to_exposed_metal_mm": 0.175,
+        "pin_1": {
+          "J1": {
+            "printed_triangle_min_altitude_mm": 1.183,
+            "to_pin_1_mm": 0.7021,
+            "to_exposed_metal_mm": 0.7021,
+            "to_any_pad_mm": 0.7021,
+            "to_mask_opening_mm": 0.7021,
+            "to_body_mm": 0.4068
+          },
+          "J2": {
+            "printed_triangle_min_altitude_mm": 1.192,
+            "to_pin_1_mm": 0.3754,
+            "to_exposed_metal_mm": 0.3754,
+            "to_any_pad_mm": 0.3754,
+            "to_mask_opening_mm": 0.3754,
+            "to_body_mm": 0.2573
+          },
+          "J5": {
+            "printed_triangle_min_altitude_mm": 1.192,
+            "to_pin_1_mm": 0.8496,
+            "to_exposed_metal_mm": 0.8496,
+            "to_any_pad_mm": 0.8496,
+            "to_mask_opening_mm": 0.8496,
+            "to_body_mm": 0.1239
+          },
+          "JP1": {
+            "printed_triangle_min_altitude_mm": 1.192,
+            "to_pin_1_mm": 0.6172,
+            "to_exposed_metal_mm": 0.6172,
+            "to_any_pad_mm": 0.6172,
+            "to_mask_opening_mm": 0.6172,
+            "to_body_mm": 0.1472
+          },
+          "U1": {
+            "printed_dot_diameter_mm": 1.0,
+            "to_pin_1_mm": 0.9839,
+            "to_exposed_metal_mm": 0.9839,
+            "to_any_pad_mm": 0.9839,
+            "to_mask_opening_mm": 0.9839,
+            "to_body_mm": 1.238
+          },
+          "U2": {
+            "printed_dot_diameter_mm": 0.85,
+            "to_pin_1_mm": 0.4727,
+            "to_exposed_metal_mm": 0.4727,
+            "to_any_pad_mm": 0.4727,
+            "to_mask_opening_mm": 0.4727,
+            "to_body_mm": 1.0814
+          },
+          "U3": {
+            "printed_dot_diameter_mm": 1.0,
+            "to_pin_1_mm": 0.6705,
+            "to_exposed_metal_mm": 0.6705,
+            "to_any_pad_mm": 0.6705,
+            "to_mask_opening_mm": 0.6705,
+            "to_body_mm": 0.25
+          },
+          "U4": {
+            "printed_dot_diameter_mm": 1.0,
+            "to_pin_1_mm": 0.6715,
+            "to_exposed_metal_mm": 0.6215,
+            "to_any_pad_mm": 0.6715,
+            "to_mask_opening_mm": 0.6215,
+            "to_body_mm": 0.4926
+          },
+          "U5": {
+            "printed_dot_diameter_mm": 1.0,
+            "to_pin_1_mm": 0.55,
+            "to_exposed_metal_mm": 0.55,
+            "to_any_pad_mm": 0.55,
+            "to_mask_opening_mm": 0.55,
+            "to_body_mm": 0.5703
+          },
+          "U6": {
+            "printed_dot_diameter_mm": 0.85,
+            "to_pin_1_mm": 0.4788,
+            "to_exposed_metal_mm": 0.3729,
+            "to_any_pad_mm": 0.3729,
+            "to_mask_opening_mm": 0.3729,
+            "to_body_mm": 0.5078
+          },
+          "U7": {
+            "printed_dot_diameter_mm": 0.85,
+            "to_pin_1_mm": 0.381,
+            "to_exposed_metal_mm": 0.381,
+            "to_any_pad_mm": 0.381,
+            "to_mask_opening_mm": 0.381,
+            "to_body_mm": 0.643
+          },
+          "U8": {
+            "printed_dot_diameter_mm": 0.85,
+            "to_pin_1_mm": 0.4727,
+            "to_exposed_metal_mm": 0.4727,
+            "to_any_pad_mm": 0.4727,
+            "to_mask_opening_mm": 0.4727,
+            "to_body_mm": 1.0814
+          },
+          "U9": {
+            "printed_dot_diameter_mm": 0.85,
+            "to_pin_1_mm": 0.4788,
+            "to_exposed_metal_mm": 0.3424,
+            "to_any_pad_mm": 0.3424,
+            "to_mask_opening_mm": 0.3424,
+            "to_body_mm": 0.4793
+          },
+          "U10": {
+            "printed_dot_diameter_mm": 0.85,
+            "to_pin_1_mm": 0.4049,
+            "to_exposed_metal_mm": 0.4049,
+            "to_any_pad_mm": 0.4049,
+            "to_mask_opening_mm": 0.4049,
+            "to_body_mm": 0.631
+          },
+          "U11": {
+            "printed_dot_diameter_mm": 0.85,
+            "to_pin_1_mm": 0.381,
+            "to_exposed_metal_mm": 0.381,
+            "to_any_pad_mm": 0.381,
+            "to_mask_opening_mm": 0.381,
+            "to_body_mm": 0.643
+          }
+        },
+        "land_to_nearest_ink_mm": {
+          "R12.1": 0.219,
+          "R12.2": 0.219,
+          "R13.1": 0.219,
+          "R13.2": 0.219,
+          "J2.1": 0.3754
+        },
+        "printed_label_heights_mm": {
+          "+": 1.125,
+          "0V": 1.11,
+          "3502-R1 ONLY": 1.05,
+          "C1": 1.08,
+          "C10": 1.08,
+          "C11": 1.08,
+          "C12": 1.08,
+          "C13": 1.08,
+          "C14": 1.124,
+          "C15": 1.08,
+          "C17": 1.08,
+          "C18": 1.08,
+          "C19": 1.08,
+          "C2": 1.08,
+          "C20": 1.08,
+          "C21": 1.08,
+          "C22": 1.08,
+          "C3": 1.08,
+          "C4": 1.124,
+          "C5": 1.08,
+          "C6": 1.08,
+          "C7": 1.08,
+          "C8": 1.08,
+          "C9": 1.08,
+          "J1": 1.08,
+          "J2": 1.08,
+          "J5": 1.08,
+          "JP1": 1.08,
+          "L1": 1.08,
+          "M1": 1.08,
+          "PET": 1.155,
+          "PocketPet": 1.444,
+          "R1": 1.08,
+          "R10": 1.08,
+          "R11": 1.08,
+          "R12": 1.08,
+          "R14": 1.124,
+          "R15": 1.08,
+          "R16": 1.08,
+          "R17": 1.08,
+          "R18": 1.08,
+          "R19": 1.08,
+          "R2": 1.08,
+          "R20": 1.08,
+          "R21": 1.08,
+          "R3": 1.08,
+          "R4": 1.124,
+          "R5": 1.08,
+          "R6": 1.08,
+          "R7": 1.08,
+          "R8": 1.08,
+          "R9": 1.08,
+          "RUN": 1.155,
+          "SW1": 1.08,
+          "SWD": 1.155,
+          "U1": 1.08,
+          "U10": 1.08,
+          "U11": 1.08,
+          "U2": 1.08,
+          "U3": 1.08,
+          "U4": 1.124,
+          "U5": 1.08,
+          "U6": 1.08,
+          "U7": 1.08,
+          "U8": 1.08,
+          "U9": 1.08,
+          "Y1": 1.08,
+          "compact-revA": 1.417
+        },
+        "J1_polarity": {
+          "+": {
+            "pin": "1",
+            "to_labelled_pin_mm": 0.4667,
+            "to_exposed_metal_mm": 0.4667,
+            "to_any_pad_mm": 0.4667,
+            "to_mask_opening_mm": 0.4667,
+            "to_body_mm": 0.3597
+          },
+          "0V": {
+            "pin": "2",
+            "to_labelled_pin_mm": 0.351,
+            "to_exposed_metal_mm": 0.351,
+            "to_any_pad_mm": 0.351,
+            "to_mask_opening_mm": 0.351,
+            "to_body_mm": 0.3512
+          }
+        }
+      },
+      "B": {
+        "minimum_ink_to_exposed_metal_mm": 0.2247,
+        "pin_1": {
+          "J3": {
+            "printed_triangle_min_altitude_mm": 1.192,
+            "to_pin_1_mm": 0.5691,
+            "to_exposed_metal_mm": 0.5691,
+            "to_any_pad_mm": 0.5691,
+            "to_mask_opening_mm": 0.5691,
+            "to_body_mm": 0.1225
+          },
+          "J4": {
+            "printed_triangle_min_altitude_mm": 1.192,
+            "to_pin_1_mm": 0.5691,
+            "to_exposed_metal_mm": 0.5691,
+            "to_any_pad_mm": 0.5691,
+            "to_mask_opening_mm": 0.5691,
+            "to_body_mm": 0.1225
+          },
+          "J6": {
+            "printed_triangle_min_altitude_mm": 1.2,
+            "to_pin_1_mm": 0.85,
+            "to_exposed_metal_mm": 0.85,
+            "to_any_pad_mm": 0.85,
+            "to_mask_opening_mm": 0.85,
+            "to_body_mm": 0.475
+          }
+        },
+        "land_to_nearest_ink_mm": {
+          "J5.8": 0.4653,
+          "TP1.1": 0.2248,
+          "TP2.1": 0.2248,
+          "TP3.1": 0.2248,
+          "TP4.1": 0.2248,
+          "TP5.1": 0.2248,
+          "TP6.1": 0.2248,
+          "TP7.1": 0.2248,
+          "TP8.1": 0.2248,
+          "TP9.1": 0.2248,
+          "TP10.1": 0.2248,
+          "TP11.1": 0.2247
+        },
+        "printed_label_heights_mm": {
+          "J3": 1.08,
+          "J4": 1.124,
+          "J6": 1.08,
+          "TP1 CELL+": 1.08,
+          "TP10 WARN": 1.08,
+          "TP11 DISP": 1.08,
+          "TP2 DUT+": 1.08,
+          "TP3 GND": 1.08,
+          "TP4 3V3": 1.124,
+          "TP5 EN": 1.08,
+          "TP6 LDO": 1.08,
+          "TP7 LCD": 1.08,
+          "TP8 IRQ": 1.168,
+          "TP9 PIX": 1.08
+        }
+      }
+    }
+  },
+  "sha256": {
+    "Assembly.pdf": "108de69c7dda63ab11b200776736dd7bc312ff248bb4b6f586b64d834bcbc5fd",
+    "Legend-1to1.pdf": "5998f393a20c173ecf273fca68d40489d3adabab02af7d825e2775ae3da69900",
+    "PCB-Gerber.zip": "2a50a5a1a4992f50886a88e8950bb237501070b46535eec7979359de23a5a31c",
+    "Panel-KiCad.zip": "b436d3fb00d3251b8c797f92424a86ed5ccd0701d8bdc7c04f94647b56b00ea9",
+    "SMT-BOM.csv": "ed427c6a976d598c53ccd7e5e48aeb467616e13ee285f7809ce94a9eb130c48f",
+    "SMT-CPL.csv": "1f0ab157ed72bc1e04312c4e73f78cc46ecfaf5c2d08f16fd2582fc5f98660c2"
+  }
+}

@@ -1,0 +1,41 @@
+# West manifest for building firmware/app without a full nRF Connect SDK
+# install. CI uses it; the SDK version here must match the one named in
+# firmware/README.md.
+#
+#     west init -l --mf firmware/west.yml <clone>
+#     west update --narrow -o=--depth=1
+#
+# The workspace is the directory that contains the clone.
+
+manifest:
+  version: "0.13"
+
+  remotes:
+    - name: ncs
+      url-base: https://github.com/nrfconnect
+
+  projects:
+    - name: bma400-api
+      url: https://github.com/boschsensortec/BMA400_SensorAPI
+      revision: 7d2a223fa5a4080292367c8056bfe1faece96da0
+    # NCS filters out the STM32 HAL; use its Zephyr manifest's exact revision for the rig.
+    - name: hal_stm32
+      url: https://github.com/zephyrproject-rtos/hal_stm32
+      revision: fc11896dd39cfca37bf9b4aeaaa2df8861b81875
+      path: modules/hal/stm32
+    - name: nrf
+      remote: ncs
+      repo-path: sdk-nrf
+      revision: v3.4.2
+      import:
+        # Only the SDK repositories the application compiles or links against.
+        # A feature that needs another one fails at configure time; add it here.
+        name-allowlist:
+          - cmsis_6
+          - hal_nordic
+          - mbedtls
+          - oberon-psa-crypto
+          - nrfxlib
+          - segger
+          - tf-psa-crypto
+          - zephyr
