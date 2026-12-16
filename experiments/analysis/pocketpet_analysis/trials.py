@@ -15,6 +15,7 @@ from pocketpet_analysis.trace import MarkerTrace, decimal_ms, number, records
 THRESHOLD_MS = {"button": 150, "find": 2000}
 TARGET_RATE = 0.95
 FRESHNESS_EVIDENCE_VERSION = 3
+HAPTIC_GATE_EVIDENCE_VERSION = 2
 
 
 def _elapsed_ms(start: float, end: float) -> Decimal:
@@ -94,6 +95,19 @@ def reconnect(trace: MarkerTrace, section: dict) -> dict:
     }
 
 
+def haptic_starts_gated(trace: MarkerTrace) -> bool:
+    bits = {name: 1 << ch for ch, name in trace.markers.events.items()}
+    was_running = False
+    for key in trace.keys:
+        # D3 may stay high after the latch closes. Its onset (or the
+        # opening sample of a clipped onset) must have gate evidence.
+        running = bool(key & bits["haptic"])
+        if running and not was_running and not (key & bits["haptic_gate"]):
+            return False
+        was_running = running
+    return True
+
+
 def _transfer_windows(trace: MarkerTrace, summary: dict) -> list[dict]:
     if "transfer" not in trace.markers.events.values():
         raise ValueError("RQ4 needs the transfer marker")
@@ -112,24 +126,52 @@ def _transfer_windows(trace: MarkerTrace, summary: dict) -> list[dict]:
             windows.append(active)
         state = trace.markers.state_of(key)
         if background[state] is None:
-            raise ValueError(f"transfer in {state!r} has no event-free background")
-        dt = (trace.times[i + 1] - trace.times[i]) / 1000
-        charge = trace.charge_uc[i + 1] - trace.charge_uc[i]
-        active["incremental_charge_uc"] += charge - dt * background[state]
+            active["incremental_charge_uc"] = None
+        elif active["incremental_charge_uc"] is not None:
+            dt = (trace.times[i + 1] - trace.times[i]) / 1000
+            charge = trace.charge_uc[i + 1] - trace.charge_uc[i]
+            active["incremental_charge_uc"] += charge - dt * background[state]
         active["end_ms"] = trace.times[i + 1]
         active["overlap"] |= len(events) > 1
     return windows
 
 
-def transfers(trace: MarkerTrace, section: dict, summary: dict) -> dict:
+def transfers(
+    trace: MarkerTrace,
+    section: dict,
+    summary: dict,
+    haptic_gate: dict | None = None,
+    *,
+    probe_overlaps: list[bool] | None = None,
+) -> dict:
     windows = _transfer_windows(trace, summary)
-    clean = [p["incremental_charge_uc"] for p in windows if not p["overlap"]]
+    if probe_overlaps:
+        # A real collision can precede the first PPK2 sample that reads D4 high.
+        for pulse, observed in zip(windows, probe_overlaps, strict=True):
+            pulse["overlap"] |= observed
+    reva = summary["metadata"]["board_rev"].casefold() == "compact-reva"
+    gate_observed = "haptic_gate" in trace.markers.events.values()
+    scs_observed = "lcd_scs" in trace.markers.events.values()
+    if reva and not (gate_observed and scs_observed):
+        for pulse in windows:
+            if not pulse["overlap"]:
+                pulse["overlap"] = None  # D3 misses preparation; D6 misses standalone M1.
+    charges = [p["incremental_charge_uc"] for p in windows]
+    clean = [p["incremental_charge_uc"] for p in windows if p["overlap"] is False]
     result = {
         "transfer_count": len(windows),
         "pulses": windows,
-        "window_incremental_charge_uc": sum(w["incremental_charge_uc"] for w in windows),
-        "mean_isolated_incremental_uc": sum(clean) / len(clean) if clean else None,
+        "window_incremental_charge_uc": sum(charges) if None not in charges else None,
+        "mean_isolated_incremental_uc": sum(clean) / len(clean)
+        if clean and None not in clean
+        else None,
     }
+    if reva:
+        result["haptic_gate_observed"] = gate_observed
+        result["lcd_scs_observed"] = scs_observed
+        if gate_observed:
+            result["haptic_gate_evidence_version"] = HAPTIC_GATE_EVIDENCE_VERSION
+            result["haptic_gate"] = haptic_gate
     if "updates" not in section and "freshness_limit_ms" not in section:
         return result
     limit = _deadline(section, "freshness_limit_ms")

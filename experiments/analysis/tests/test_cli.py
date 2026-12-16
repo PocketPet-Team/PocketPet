@@ -228,12 +228,14 @@ def test_manifest_validation(tmp_path):
         load(lambda raw: raw.update(role="control"))
 
 
-def test_formal_rq4_counts_original_acquisitions_in_each_condition(summaries):
-    runs = copy.deepcopy(summaries)
-    for run in runs:
-        run["rq"] = "RQ4"
-        run["metadata"]["phase"] = "formal-frozen"
-        run["capture"]["source_sha256"] = run["capture"]["samples_sha256"]
+def test_formal_rq4_counts_original_acquisitions_in_each_condition(tmp_path):
+    runs = []
+    for path in write_synthetic_pairs(tmp_path, pairs=10, seed=4, duration_s=0.1):
+        manifest = json.loads(path.read_text())
+        manifest.update(rq="RQ4", source_recording=manifest["capture"])
+        manifest["metadata"]["phase"] = "formal-frozen"
+        path.write_text(json.dumps(manifest))
+        runs.append(cli.summarize(path))
     assert compare_runs(runs, seed=0)[0]["pairs"] == 10
     with pytest.raises(ValueError, match="named condition"):
         compare_runs([r | {"condition": "  "} for r in runs], seed=0)

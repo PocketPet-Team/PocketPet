@@ -20,6 +20,12 @@ struct BenchScreen: View {
               .accessibilityLabel(Text("Session time ") + Text(began, style: .timer))
           }
         }
+        if let preflight = bench.displayPreflight {
+          LabeledContent("Display preflight", value: preflight)
+        }
+        if let issue = bench.powerRunIssue {
+          Text(issue)
+        }
         if bench.active {
           Button(role: .destructive) {
             endSession()
@@ -165,7 +171,8 @@ struct BenchScreen: View {
 extension BenchCentral {
   fileprivate var tone: Tone {
     switch phase {
-    case .connected: return .good
+    // A vibration problem replaces "Connected" in the status text; show it as a fault.
+    case .connected: return status == Phase.connected.rawValue ? .good : .bad
     case .ready, .ended: return .idle
     case .checking, .scanning, .connecting, .reconnecting, .discovering: return .busy
     case .unauthorized, .unavailable, .serviceUnavailable, .discoveryFailed: return .bad

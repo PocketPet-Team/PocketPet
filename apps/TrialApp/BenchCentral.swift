@@ -11,6 +11,12 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   private static let find = PetUUID.find
   private static let rq2 = PetUUID.rq2
   private static let rq2Clock = PetUUID.rq2Clock
+  private static let sensorSleepUnverifiedATTCode = 0x81
+  private static let panelUnavailableATTCode = 0x82
+  private static let sensorSleepIssue =
+    "Discard this power run. Accelerometer sleep could not be verified."
+  private static let panelIssue =
+    "Discard this power run. Start a new session after verifying that the display has recovered."
 
   struct Candidate: Identifiable {
     let peripheral: CBPeripheral
@@ -37,7 +43,15 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   }
 
   @Published private(set) var phase = Phase.ready
-  var status: String { phase.rawValue }
+  /// The operator-facing status. Once connected, a vibration problem replaces "Connected".
+  var status: String {
+    guard phase == .connected else { return phase.rawValue }
+    switch haptics {
+    case .powerCycle: return HapticAvailability.recoveryInstructions
+    case .unavailable, .subscriptionFailed: return "Reconnect to check vibration availability"
+    default: return phase.rawValue
+    }
+  }
   struct Entry: Identifiable {
     let id: Int
     let ms: Int64
@@ -47,8 +61,12 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   /// The newest logged rows, for the operator. The file keeps the full session.
   @Published private(set) var recent: [Entry] = []
   private var logged = 0
-  @Published private(set) var canFind = false
+  @Published private var findWritable = false
+  @Published private var haptics = HapticAvailability.legacy
+  var canFind: Bool { findWritable && haptics.permitsFind }
   @Published private(set) var canReadParameters = false
+  @Published private(set) var powerRunIssue: String?
+  @Published private(set) var displayPreflight: String?
   @Published private(set) var file: URL?
   @Published private(set) var logError: String?
   private var log: FileHandle?
@@ -56,6 +74,9 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   private var central: CBCentralManager?
   private var peer: CBPeripheral?
   private var find: CBCharacteristic?
+  private var hapticStatus: CBCharacteristic?
+  private var sensorSleep: CBCharacteristic?
+  private var panelStatus: CBCharacteristic?
   private var rq2: CBCharacteristic?
   private var epoch = 0
   private var reconnect = BenchReconnect()
@@ -83,6 +104,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       return
     }
     logError = nil
+    powerRunIssue = nil
     recent = []
     active = true
     epoch = 0
@@ -155,7 +177,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
 
   func sendFind(distance: Int, placement: String, scene: String) {
     guard canFind, let find, let peer, peer.state == .connected else { return }
-    canFind = false
+    findWritable = false
     var details: [String: Any] = ["distance_m": distance, "placement": placement, "scene": scene]
     if let lastLinkLossMs { details["since_link_loss_ms"] = elapsedMs - lastLinkLossMs }
     note("findRequested", details: details)
@@ -172,7 +194,11 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   private func resetCharacteristics() {
     find = nil
     rq2 = nil
-    canFind = false
+    findWritable = false
+    hapticStatus = nil
+    sensorSleep = nil
+    panelStatus = nil
+    displayPreflight = nil
     canReadParameters = false
   }
 
@@ -216,6 +242,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     guard active, central === self.central, peripheral === peer else { return }
     cancelRetry()
     reconnect.connected(peripheral.identifier)
+    haptics = .legacy
     epoch += 1
     phase = .discovering
     note("connected")
@@ -279,7 +306,11 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       return
     }
     peripheral.discoverCharacteristics(
-      [Self.state, Self.find, Self.rq2Clock, Self.rq2], for: service)
+      [
+        Self.state, Self.find, PetUUID.hapticStatus, PetUUID.sensorSleep, PetUUID.panelStatus,
+        Self.rq2Clock, Self.rq2,
+      ],
+      for: service)
   }
 
   func peripheral(
@@ -297,9 +328,30 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     rq2 =
       chars.first { $0.uuid == Self.rq2Clock && $0.properties.contains(.read) }
       ?? chars.first { $0.uuid == Self.rq2 && $0.properties.contains(.read) }
-    canFind = find != nil
+    hapticStatus = chars.first { $0.uuid == PetUUID.hapticStatus }
+    haptics.discovered(supported: hapticStatus != nil)
+    findWritable = find != nil
     canReadParameters = rq2 != nil
     phase = .connected
+    sensorSleep = chars.first { $0.uuid == PetUUID.sensorSleep }
+    panelStatus = chars.first { $0.uuid == PetUUID.panelStatus }
+    displayPreflight = panelStatus == nil ? "Unsupported by firmware" : "Checking"
+    if let panelStatus {
+      note("panelStatusRequested")
+      peripheral.readValue(for: panelStatus)
+    }
+    if let sensorSleep {
+      note("sensorSleepRequested")
+      peripheral.readValue(for: sensorSleep)
+    }
+    if let hapticStatus {
+      if hapticStatus.isNotifying {
+        hapticSubscription(on: peripheral, characteristic: hapticStatus, enabled: true)
+      } else {
+        note("hapticSubscriptionRequested")
+        peripheral.setNotifyValue(true, for: hapticStatus)
+      }
+    }
     if let state = chars.first(where: { $0.uuid == Self.state && $0.properties.contains(.notify) })
     {
       note("subscriptionRequested")
@@ -309,11 +361,27 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     }
   }
 
+  private func hapticSubscription(
+    on peripheral: CBPeripheral, characteristic: CBCharacteristic, enabled: Bool
+  ) {
+    note("hapticSubscription", details: ["enabled": enabled])
+    if haptics.subscriptionChanged(enabled: enabled) {
+      note("hapticStatusRequested")
+      peripheral.readValue(for: characteristic)
+    }
+  }
+
   func peripheral(
     _ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
     error: Error?
   ) {
     guard active, peripheral === peer else { return }
+    if characteristic === hapticStatus {
+      hapticSubscription(
+        on: peripheral, characteristic: characteristic,
+        enabled: error == nil && characteristic.isNotifying)
+      return
+    }
     note("subscription", details: ["enabled": characteristic.isNotifying && error == nil])
   }
 
@@ -322,8 +390,11 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     error: Error?
   ) {
     guard active, peripheral === peer, characteristic === find else { return }
-    canFind = true
+    findWritable = true
     if let error = error as NSError? {
+      if error.domain == CBATTErrorDomain && error.code == HapticAvailability.inhibitATTCode {
+        haptics = .powerCycle
+      }
       note("findWriteFailed", details: ["domain": error.domain, "code": error.code])
     } else {
       note("findWriteAcknowledged")
@@ -335,8 +406,40 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     error: Error?
   ) {
     guard active, peripheral === peer else { return }
+    if characteristic.uuid == PetUUID.panelStatus {
+      guard characteristic === panelStatus else { return }
+      let available = error == nil && characteristic.value == Data([1, 1])
+      displayPreflight = available ? "Ready" : "Unavailable"
+      if !available { powerRunIssue = Self.panelIssue }
+      note("panelStatus", details: ["available": available])
+      return
+    }
+    if characteristic === sensorSleep {
+      let verified = error == nil && characteristic.value == Data([1, 1])
+      if !verified { powerRunIssue = Self.sensorSleepIssue }
+      note("sensorSleep", details: ["verified": verified])
+      return
+    }
+    if characteristic === hapticStatus {
+      haptics.receive(
+        error == nil ? Array(characteristic.value ?? Data()) : [],
+        notifying: characteristic.isNotifying)
+      note("hapticStatus", details: ["powerCycleRequired": haptics == .powerCycle])
+      return
+    }
     if characteristic === rq2 { canReadParameters = true }
     guard error == nil, let bytes = characteristic.value.map(Array.init) else {
+      if let error = error as NSError?, error.domain == CBATTErrorDomain {
+        switch error.code {
+        case Self.sensorSleepUnverifiedATTCode:
+          powerRunIssue = Self.sensorSleepIssue
+          note("sensorSleepUnverified")
+        case Self.panelUnavailableATTCode:
+          powerRunIssue = Self.panelIssue
+          note("panelUnavailable")
+        default: break
+        }
+      }
       note(characteristic === rq2 ? "parametersReadFailed" : "stateReadFailed")
       return
     }

@@ -4,6 +4,8 @@ For an in-range motion alert, open **My pet → Bag watch** on a connected motio
 
 The iPhone app opens on **My pet** for feeding, nearby Find and separation alerts. Open **Keychain settings** to manage alerts and the last iPhone location. In **Research**, choose **Companion measurements** to tune polling, set the separation delay or export a recorded trace. **Live bench session** and **Simulated BLE trial** open the respective experiment tools. Starting a live bench session pauses everyday monitoring until the session ends. Live radio and locked-phone behavior await verification on a tag and phone. [Companion behavior and verification](../docs/companion.md)
 
+On gated revA firmware both Find controls require an active Haptic Status subscription and a ready value. A failed subscription keeps Find disabled even if an earlier read completes. Reconnect to check again. For a new tag or an interrupted effect, follow the [local haptic recovery procedure](../firmware/README.md#haptic-commissioning-and-recovery). After startup the phone reads the interlock again. Tags without Haptic Status retain their existing Find control.
+
 ## Run a trial on Mac
 
 Use Swift 6 or newer. From the repository root:
@@ -59,6 +61,8 @@ swift test --disable-xctest -Xswiftc -plugin-path \
 ```
 
 ## Live bench session
+
+On motion-disabled revA firmware, the recorder reads [Sensor Sleep](../docs/ble-protocol.md#sensor-sleep-preflight) during discovery. A failed preflight marks the recording invalid for power measurements. Fix the sensor connection, reboot the tag and start a new session. On a switched-panel bench image, discovery also reads [Panel Status](../docs/ble-protocol.md#panel-preflight). Check **Display preflight** before collecting charge. **Ready** records one successful read. **Unsupported by firmware** permits legacy sessions with no panel preflight. A failed panel check or ATT error `0x82` on a State or parameter read flags the session. Start a new session after the panel has redrawn. For formal compact-revA power comparisons, record the [panel FPC channels and shared transfer marker](../docs/bench-analysis.md#compact-reva-logic-probes) alongside the PPK2.
 
 Open **Live bench session**, choose **Start scanning**, and select the intended tag. The scanner filters by the PocketPet service UUID. After each connection it discovers characteristics, subscribes to State and enables Find and the optional RQ2 read. After losing an established link it retries that tag with delays from one to 30 seconds following failed attempts. Ending the session cancels retries. The app declares the Bluetooth central background mode.
 

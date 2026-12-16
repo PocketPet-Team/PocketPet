@@ -13,6 +13,13 @@ LOG_MODULE_REGISTER(pocketpet_motion, LOG_LEVEL_INF);
 
 #define SENSOR DT_ALIAS(pocketpet_motion)
 #define INPUT DT_ALIAS(pocketpet_wake)
+/* A replay rig can wake the tag on its own input. The sensor's interrupt pin
+ * then keeps the polarity of the net it is wired to. */
+#if DT_NODE_EXISTS(DT_ALIAS(pocketpet_sensor_irq))
+#define SENSOR_IRQ DT_ALIAS(pocketpet_sensor_irq)
+#else
+#define SENSOR_IRQ INPUT
+#endif
 static const struct i2c_dt_spec bus = I2C_DT_SPEC_GET(SENSOR);
 static const struct gpio_dt_spec wake = GPIO_DT_SPEC_GET(INPUT, gpios);
 static struct gpio_callback wake_callback;
@@ -289,7 +296,7 @@ int motion_init(motion_activity_handler on_activity)
     };
     struct bma400_device_conf pin = {.type = BMA400_INT_PIN_CONF};
     pin.param.int_conf.int_chan = BMA400_INT_CHANNEL_1;
-    pin.param.int_conf.pin_conf = (wake.dt_flags & GPIO_ACTIVE_LOW) ?
+    pin.param.int_conf.pin_conf = (DT_GPIO_FLAGS(SENSOR_IRQ, gpios) & GPIO_ACTIVE_LOW) ?
         BMA400_INT_PUSH_PULL_ACTIVE_0 : BMA400_INT_PUSH_PULL_ACTIVE_1;
     struct bma400_int_enable enable[] = {
         {.type = BMA400_GEN1_INT_EN, .conf = BMA400_ENABLE},

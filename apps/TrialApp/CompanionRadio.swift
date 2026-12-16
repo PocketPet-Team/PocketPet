@@ -1,17 +1,6 @@
 import CoreBluetooth
 import Foundation
 
-enum PetUUID {
-  static let snapshot = uuid(10)
-  static let bagWatch = uuid(11)
-  private static func uuid(_ n: Int) -> CBUUID {
-    CBUUID(string: String(format: "D0F8%04X-B8BF-4FA6-A92B-FAD4AB69A07D", n))
-  }
-  static let service = uuid(1), state = uuid(2), find = uuid(3)
-  static let rq2 = uuid(4), rq2Clock = uuid(5)
-  static let careService = uuid(6), care = uuid(7), feed = uuid(8), profile = uuid(9)
-}
-
 protocol CompanionTransport: AnyObject {
   func search()
   func resume(_ id: UUID)
@@ -36,6 +25,7 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
   private var snapshot: CBCharacteristic?
   private var feedCommand: CBCharacteristic?
   private var findCommand: CBCharacteristic?
+  private var hapticStatus: CBCharacteristic?
   private var bagWatch: CBCharacteristic?
   private var retry: DispatchWorkItem?
   private var backoff = BenchReconnect()
@@ -83,6 +73,7 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
     snapshot = nil
     feedCommand = nil
     findCommand = nil
+    hapticStatus = nil
     bagWatch = nil
   }
 
@@ -226,7 +217,7 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
     for s in services where [PetUUID.service, PetUUID.careService].contains(s.uuid) {
       peripheral.discoverCharacteristics(
         s.uuid == PetUUID.service
-          ? [PetUUID.find]
+          ? [PetUUID.find, PetUUID.hapticStatus]
           : [PetUUID.care, PetUUID.feed, PetUUID.profile, PetUUID.snapshot, PetUUID.bagWatch],
         for: s)
     }
@@ -247,6 +238,17 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
     let chars = service.characteristics ?? []
     if service.uuid == PetUUID.service {
       findCommand = chars.first { $0.uuid == PetUUID.find && $0.properties.contains(.write) }
+      hapticStatus = chars.first { $0.uuid == PetUUID.hapticStatus }
+      model?.hapticSupport(hapticStatus != nil)
+      if let hapticStatus {
+        if hapticStatus.isNotifying {
+          if model?.hapticSubscription(enabled: true) == true {
+            peripheral.readValue(for: hapticStatus)
+          }
+        } else {
+          peripheral.setNotifyValue(true, for: hapticStatus)
+        }
+      }
       model?.findReady(findCommand != nil)
     } else if service.uuid == PetUUID.careService {
       bagWatch = chars.first {
@@ -291,6 +293,12 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
         readBagWatch()
       } else {
         model?.bagUnavailable("Could not subscribe to bag movement.", retryable: true)
+      }
+      return
+    }
+    if characteristic === hapticStatus {
+      if model?.hapticSubscription(enabled: error == nil && characteristic.isNotifying) == true {
+        peripheral.readValue(for: characteristic)
       }
       return
     }
@@ -355,6 +363,11 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
     }
     if characteristic.uuid == PetUUID.profile {
       if error == nil, let data = characteristic.value { model?.receivedProfile(data) }
+      return
+    }
+    if characteristic === hapticStatus {
+      model?.hapticStatus(
+        error == nil ? Array(characteristic.value ?? Data()) : [], notifying: characteristic.isNotifying)
       return
     }
     guard characteristic === care || characteristic === snapshot else { return }

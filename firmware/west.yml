@@ -36,5 +36,6 @@ manifest:
           - mbedtls
           - oberon-psa-crypto
           - nrfxlib
+          - segger
           - tf-psa-crypto
           - zephyr

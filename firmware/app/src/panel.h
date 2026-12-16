@@ -5,6 +5,8 @@
 /* Called only from the tag event worker, or at boot before events are enabled. */
 int panel_present(uint8_t mood, bool button);
 int panel_companion(uint8_t mood, uint8_t fullness, uint8_t phase);
+/* Point-in-time preflight for the switched panel on a bench image. */
+bool panel_available_for_bench(void);
 #ifdef CONFIG_POCKETPET_INKY
 #include "inky.h"
 /* Returns the next beat delay, zero for a held frame, or a negative sink error. */

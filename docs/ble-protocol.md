@@ -26,6 +26,38 @@ The tag can hold a routine update for a configured time so that later updates sh
 
 Writing `0x01` to Find starts the Find indication if the link is up. Any other length or value is rejected with an ATT error: Invalid Attribute Value Length for a length other than 1, Value Not Allowed for another byte, and Invalid Offset for a non-zero offset. A write with response returns Insufficient Resources when the action queue is full. A successful write acknowledgement means the tag queued Find. Physical motor onset requires a separate observation.
 
+## Sensor sleep preflight
+
+A motion-disabled revA tag publishes read-only Sensor Sleep in the PocketPet service
+at `d0f8000d-b8bf-4fa6-a92b-fad4ab69a07d`. Its two bytes are version 1 and the
+boot result. `01 01` confirms a sleep request, observed sleep in BMA400
+`STATUS[2:1]` and disabled interrupts. `01 00` marks
+this boot invalid for power measurements. The bench recorder reads this characteristic
+at discovery, before the integration window. A separate read-only UUID distinguishes
+the reply from unsolicited State notifications. On a failed boot, State and both
+RQ2 parameter reads also return ATT application error `0x81`. The tag remains
+connectable. Repair the sensor connection and reboot before a new measurement.
+
+## Panel preflight
+
+Switched-panel bench images expose read-only Panel Status at
+`d0f8000e-b8bf-4fa6-a92b-fad4ab69a07d`, including images without RQ2 parameters.
+The two bytes are version 1 and availability. `01 01` means the firmware completed
+a frame and commands DISP high on a healthy link. The panel has no return data
+line. Formal compact-board runs verify M1 independently at the FPC using the
+[synchronized logic capture](bench-analysis.md#compact-reva-logic-probes).
+`01 00` covers startup, a battery warning, a failed pixel write and a
+COM fault. While the panel is unavailable, State and RQ2 parameter reads return
+`0x82` after passing the sensor sleep check. State notifications and Find remain
+available for diagnostics.
+
+The recorder reads Panel Status on discovery. It logs `panelStatusRequested` and
+the `panelStatus` reply, separately from routine State notifications. A failed or
+invalid reply marks the session unsuitable for power measurements. Start a new
+session after recovery. A successful read records availability at that instant.
+Probe DISP throughout the window to catch a failed frame followed by a successful
+redraw. Older firmware can still send State and accept Find when Panel Status is absent.
+
 ## RQ2 connection parameters
 
 RQ2 builds expose two read-only characteristics. The original UUID `d0f80004-b8bf-4fa6-a92b-fad4ab69a07d` returns the 16-byte version 1 packet. The recorder prefers `d0f80005-b8bf-4fa6-a92b-fad4ab69a07d`, which returns a 17-byte version 2 packet with the LF clock source sampled from the hardware at read time. Multi-byte integers are little-endian.
@@ -49,7 +81,29 @@ The [shared vectors](../apps/TrialKitTests/Fixtures/wire.json) exercise the C en
 
 ## Security
 
-The original bench profile permits unpaired State and Find. The companion profile requires encryption for Find, Care (including its subscription), Feed and Profile. It stores Bluetooth bonds and has one bond slot. The original mood-only State remains readable for recorder compatibility. Forgetting a selection in the phone app stops monitoring and clears its local record. Removing a system bond or reprovisioning a tag is separate.
+The original bench profile permits unpaired State and Find. The companion profile requires encryption for Find, Care (including its subscription), Feed and Profile. It stores Bluetooth bonds and has one bond slot. State retains its original mood-only format on successful reads. Forgetting a selection in the phone app stops monitoring and clears its local record. Removing a system bond or reprovisioning a tag is separate.
+
+## Haptic status
+
+The gated revA tag also exposes Haptic Status in the original PocketPet service,
+`d0f8000c-b8bf-4fa6-a92b-fad4ab69a07d` (Read, Notify). The two bytes are
+version 1 and the interlock state: 0 permits a fresh request subject to the
+battery warning, 1 inhibits Find until the tag's local recovery procedure has
+been completed. Current revA firmware checks two flash logs in separate erase
+regions for the last confirmed U5 stop. Migrating from an image with one
+record, initial commissioning and recovery of an interrupted effect require a
+discharged shared rail and a deliberate button sequence at power-up.
+The sequence permits a Find for this boot. A verified stop after that Find
+restores permission across resets.
+[Haptic commissioning and recovery](../firmware/README.md#haptic-commissioning-and-recovery)
+
+The iPhone enables
+Find on a supporting tag after confirming notifications and receiving a ready
+value. Subscription failure or loss disables Find until the subscription and
+status are confirmed again.
+A Find write with response returns application ATT error `0x80` while inhibited.
+The battery warning in the Care packet continues to describe the measured warning
+input. A phone connected to older firmware uses the existing Find characteristic.
 
 ## Companion service
 

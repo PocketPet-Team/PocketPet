@@ -8,23 +8,33 @@ import glob
 import json
 import sys
 from collections.abc import Sequence
+from contextlib import closing
+from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from pocketpet_analysis import __version__, trials
+from pocketpet_analysis import __version__, fpc_source, lcd_scs, panel_fpc, trials
 from pocketpet_analysis import schedule as schedules
 from pocketpet_analysis.attribution import attribute_charge
 from pocketpet_analysis.breakeven import break_even
 from pocketpet_analysis.capture_identity import (
+    RQ4_CHARGE_WINDOW_REQUIRED,
     SOURCE_CHECK_VERSION,
     file_sha256,
     recording_version,
+    rq4_charge_duration_ms,
     source_evidence,
 )
 from pocketpet_analysis.compare import compare_runs
-from pocketpet_analysis.manifest import load_manifest
+from pocketpet_analysis.manifest import (
+    RunManifest,
+    check_rq4_quality,
+    is_power_bench,
+    load_manifest,
+)
 from pocketpet_analysis.motion import check_replay, score_motion
 from pocketpet_analysis.output import write_new_files
 from pocketpet_analysis.power import check_load, discharge, mixed_day, positive
@@ -33,10 +43,46 @@ from pocketpet_analysis.rq2 import check_window, clock_savings, phone_window
 from pocketpet_analysis.runplan import load_definition, write_run_files
 from pocketpet_analysis.stats import DEFAULT_RESAMPLES, success_rate_ci
 from pocketpet_analysis.synthetic import write_synthetic_pairs, write_synthetic_sweep
-from pocketpet_analysis.trace import MarkerTrace, number
+from pocketpet_analysis.trace import LogicProbe, MarkerTrace, number, sample_window_ms
 
 SUMMARY_SCHEMA = 1
 HOURS_PER_DAY = 24.0
+
+
+def _attribute_capture(
+    manifest: RunManifest,
+    chunk_rows: int,
+    probes: dict[str, LogicProbe],
+    transfer_reference: LogicProbe | None = None,
+    *,
+    all_markers: bool = False,
+) -> tuple[dict, MarkerTrace | None]:
+    obs = manifest.observations
+    layout = manifest.markers
+    external = {
+        bit: probes[name] for bit, name in ((8, "haptic_gate"), (9, "lcd_scs")) if name in probes
+    }
+    layout = replace(
+        layout, events=layout.events | {bit: probe.name for bit, probe in external.items()}
+    )
+    trace = (
+        MarkerTrace(layout, obs, all_markers=all_markers or transfer_reference is not None)
+        if obs.keys() & {"rq3", "rq4", "responses"} or transfer_reference or all_markers
+        else None
+    )
+    with closing(
+        read_capture(manifest.capture, chunk_rows, retain_timestamps=bool(external))
+    ) as chunks:
+        result = attribute_charge(
+            chunks,
+            layout,
+            manifest.sample_period_s,
+            trace=trace,
+            record_clock=is_power_bench(manifest.pairing.get("rq", ""), obs),
+            probes=external,
+            transfer_reference=transfer_reference,
+        )
+    return result, trace
 
 
 def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict[str, Any]:
@@ -48,24 +94,187 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
         if p is not None
     }
     obs = manifest.observations
-    trace = MarkerTrace(manifest.markers, obs) if obs.keys() & {"rq3", "rq4", "responses"} else None
-    result = attribute_charge(
-        read_capture(manifest.capture, chunk_rows),
-        manifest.markers,
-        manifest.sample_period_s,
-        trace=trace,
-        record_clock="rq2" in obs,
+    raw_probes = obs.get("reva", {})
+    probes = {
+        name: LogicProbe.parse(name, raw) for name, raw in raw_probes.items() if name != "lcd_scs"
+    }
+    rq4 = str(manifest.pairing.get("rq", "")).strip().upper() == "RQ4" or "rq4" in obs
+    reva_bench = manifest.metadata["board_rev"].casefold() == "compact-reva" and is_power_bench(
+        manifest.pairing.get("rq", ""), obs
     )
-    # Only the file name is kept so a committed summary never carries a local path.
+    raw_scs = raw_probes.get("lcd_scs", {})
+    fpc_requested = isinstance(raw_scs, dict) and "fpc_edge_csv" in raw_scs
+    glass = None
+    host_scs = None
+    feedback = {"status": "unverified", "reason": "missing raw FPC SCS/SCLK/SI/DISP acquisition"}
+    if fpc_requested:
+        if set(raw_scs) - {
+            "fpc_edge_csv",
+            "sample_rate_hz",
+            "carrier_id",
+            "sync_csv",
+            "setup_file",
+            "ppk2_offset_ms",
+        }:
+            raise ValueError("unexpected FPC capture option")
+        try:
+            name = raw_scs["fpc_edge_csv"]
+            if not isinstance(name, str) or not name.strip():
+                raise panel_fpc.MissingEvidence(
+                    "fpc_edge_csv needs the original FPC acquisition path"
+                )
+            fpc_path = manifest_path.parent / name
+            versions[fpc_path] = recording_version(fpc_path)
+            offset = fpc_source.offset_ms(raw_scs.get("ppk2_offset_ms", 0))
+            original = panel_fpc.read(fpc_path, raw_scs.get("sample_rate_hz"))
+            glass = original.aligned(offset)
+        except (OSError, panel_fpc.MissingEvidence) as error:
+            feedback = panel_fpc.unverified(error)
+        except ValueError as error:
+            feedback = {"status": "mismatch", "reason": str(error)}
+    elif "lcd_scs" in raw_probes:
+        # A host select records bus activity, including unsuccessful transactions.
+        # It has no clock, data or glass-side DISP channel.
+        try:
+            host_scs, _, _ = lcd_scs.load(raw_scs, manifest_path.parent, versions)
+            feedback["reason"] = "host LCD_SCS alone has no FPC clock, data or polarity evidence"
+        except (OSError, ValueError) as error:
+            feedback = panel_fpc.unverified(error)
+    result, trace = _attribute_capture(manifest, chunk_rows, probes, all_markers=glass is not None)
+    warnings = []
+    sources = {"file": manifest.capture.name, "sha256": file_sha256(manifest.capture)}
     capture = result["capture"]
-    capture.update(file=manifest.capture.name, sha256=file_sha256(manifest.capture))
     if manifest.source_recording is not None:
-        capture.update(
+        sources.update(
             source_evidence(
                 manifest.source_recording, manifest.capture, capture, manifest.markers.used_mask
             ),
             source_check_version=SOURCE_CHECK_VERSION,
         )
+    capture.update(sources)
+    if "rq4" in obs and "haptic_gate" in probes and not trials.haptic_starts_gated(trace):
+        del probes["haptic_gate"]
+        result, trace = _attribute_capture(
+            manifest, chunk_rows, probes, all_markers=glass is not None
+        )
+        warnings.append(
+            "HAPTIC_EN did not corroborate a haptic marker onset; ignoring the external probe."
+        )
+    physical_transfers = []
+    scs_evidence = None
+    disp_high = False
+    if reva_bench:
+        start, end = sample_window_ms(capture)
+        host_rate = raw_scs.get("sample_rate_hz") if isinstance(raw_scs, dict) else None
+        if (
+            host_scs
+            and type(host_rate) is int
+            and host_rate > 0
+            and any(
+                start < b
+                and a < end
+                and host_scs.start_ms < a < b < host_scs.end_ms
+                and b - a + Fraction(1000, host_rate) < panel_fpc.MIN_COMMAND_MS
+                for a, b in zip(host_scs.rises, host_scs.falls, strict=True)
+            )
+        ):
+            feedback = {
+                "status": "mismatch",
+                "reason": "host SCS too short for a 1 MHz command and both 6 us delays",
+            }
+        host_disp = probes.get("panel_disp")
+        tp11 = panel_fpc.tp11_observation(host_disp, start, end)
+        host_dropout = tp11 is not None and tp11["longest_low_ms"] not in (None, "0")
+        disp_high = bool(
+            host_disp
+            and host_disp.start_ms <= start
+            and end <= host_disp.end_ms
+            and not host_dropout
+        )
+        if host_dropout:
+            feedback = {
+                "status": "mismatch",
+                "reason": "panel DISP went low during the power window",
+            }
+        elif glass is not None:
+            try:
+                if glass.disp.start_ms <= start and end <= glass.disp.end_ms:
+                    disp_high = not glass.disp.longest_low_ms(start, end)
+                witness = glass.qualify(start, end) | {"tp11": tp11}
+                lcd_scs.check_frames(glass, trace, start, end)
+                projected = probes | {"lcd_scs": glass.scs}
+                decoded, decoded_trace = _attribute_capture(
+                    manifest, chunk_rows, projected, glass.transfer
+                )
+                matches = decoded["capture"].pop("transfer_reference_matches")
+                if not matches:
+                    raise ValueError("FPC transfer timing disagrees with the selected PPK2 samples")
+                physical_transfers = lcd_scs.verified_transfers(
+                    glass.transfer, decoded_trace, start, end, matches
+                )
+                if (
+                    "rq4" in obs
+                    and glass.transfer.high_during(start, end)
+                    and not physical_transfers
+                ):
+                    raise panel_fpc.MissingEvidence(
+                        "FPC transfer pulses unresolved or clipped at the PPK2 boundary"
+                    )
+                scope = lcd_scs.source_evidence(fpc_path, original, capture, offset)
+                try:
+                    feedback = panel_fpc.bind(
+                        glass,
+                        witness,
+                        raw_scs,
+                        manifest,
+                        manifest_path.parent,
+                        capture,
+                        scope,
+                        versions,
+                    )
+                except (panel_fpc.MissingEvidence, OSError) as error:
+                    if manifest.metadata["phase"] == "formal-frozen" or not physical_transfers:
+                        raise
+                    # Pilot pulses with an in-window common D4 can still describe
+                    # charge. They carry no formal display qualification.
+                    feedback = panel_fpc.unverified(error)
+                result, trace, probes = decoded, decoded_trace, projected
+                scs_evidence = scope
+            except (OSError, panel_fpc.MissingEvidence) as error:
+                feedback = panel_fpc.unverified(error)
+                physical_transfers = []
+            except ValueError as error:
+                feedback = {"status": "mismatch", "reason": str(error)}
+                physical_transfers = []
+        if feedback["status"] != "qualified":
+            warnings.append(
+                f"FPC feedback {feedback['status']}: {feedback['reason']}. "
+                "Formal display comparison unavailable."
+            )
+    capture = result["capture"]
+    capture.update(sources)
+    result["warnings"].extend(warnings)
+    if rq4 and manifest.metadata["phase"] == "formal-frozen":
+        check_rq4_quality(capture)
+    if scs_evidence:
+        capture["lcd_scs_evidence"] = scs_evidence
+    if reva_bench:
+        capture["panel_disp_verified"] = disp_high
+        capture["panel_feedback"] = feedback
+    if rq4 or manifest.metadata["board_rev"].casefold() == "compact-reva":
+        layout = manifest.markers
+        capture["marker_map"] = {
+            "state_channels": list(layout.state_channels),
+            "states": {str(code): name for code, name in layout.state_names.items()},
+            "events": {str(channel): name for channel, name in layout.events.items()},
+            "active_low_events": list(layout.active_low_events),
+        }
+    if rq4 and manifest.metadata["phase"] == "formal-frozen":
+        bounds = manifest.metadata.get("rq4_charge_window_ms")
+        if rq4_charge_duration_ms(capture, bounds) is None:
+            if "rq4" not in obs:
+                raise ValueError(RQ4_CHARGE_WINDOW_REQUIRED)
+            result["warnings"].append(RQ4_CHARGE_WINDOW_REQUIRED)
     if any(recording_version(path) != before for path, before in versions.items()):
         raise ValueError("capture changed while summarizing. Finish the export and try again")
     summary = {
@@ -81,12 +290,22 @@ def summarize(manifest_path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> dict
     if manifest.calibration is not None:
         summary["calibration"] = check_load(manifest.calibration, summary)
     if "rq2" in obs:
-        summary["rq2"] = check_window(obs["rq2"], summary)
+        summary["rq2"] = check_window(obs["rq2"], summary, manifest_path.parent)
     if trace is not None:
         if "rq3" in obs:
             summary["rq3"] = trials.reconnect(trace, obs["rq3"])
         if "rq4" in obs:
-            summary["rq4"] = trials.transfers(trace, obs["rq4"], summary)
+            event_probes = [probes[k] for k in ("lcd_scs", "haptic_gate") if k in probes]
+            summary["rq4"] = trials.transfers(
+                trace,
+                obs["rq4"],
+                summary,
+                obs.get("reva", {}).get("haptic_gate"),
+                probe_overlaps=[
+                    any(probe.high_during(rise, fall) for probe in event_probes)
+                    for rise, fall in physical_transfers
+                ],
+            )
         if "responses" in obs:
             summary["responses"] = trials.responses(trace, obs["responses"])
     return summary
@@ -216,6 +435,13 @@ def _parser() -> argparse.ArgumentParser:
     command = add("compare", "paired baseline-candidate comparison with 95%% bootstrap CIs")
     command.add_argument("summaries", type=Path, nargs="+")
     command.add_argument("--metric", default="total.charge_uc")
+    command.add_argument(
+        "--lcd-scs-source",
+        type=Path,
+        action="append",
+        default=[],
+        help="original edge CSV for overlapping RQ2/RQ4 windows (repeat or use a quoted glob)",
+    )
     add_bootstrap_options(command)
 
     command = add("phone-window", "extract RQ2 observations from a live phone JSONL log")
@@ -240,6 +466,13 @@ def _parser() -> argparse.ArgumentParser:
 
     command = add("clock-savings", "compare short-to-long charge savings on crystal and RC")
     command.add_argument("summaries", type=Path, nargs="+")
+    command.add_argument(
+        "--lcd-scs-source",
+        type=Path,
+        action="append",
+        default=[],
+        help="original FPC edge CSV (repeat or supply a quoted glob)",
+    )
     add_bootstrap_options(command)
 
     command = add("response", "share of trials that responded within a latency threshold")
@@ -341,7 +574,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "compare":
             summaries = [_read_json(path) for path in _expand(args.summaries)]
             result = compare_runs(
-                summaries, metric=args.metric, seed=args.seed, resamples=args.resamples
+                summaries,
+                metric=args.metric,
+                seed=args.seed,
+                resamples=args.resamples,
+                lcd_scs_sources=_expand(args.lcd_scs_source),
             )
             _emit(result, args.output)
         elif args.command == "phone-window":
@@ -360,7 +597,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         elif args.command == "clock-savings":
             summaries = [_read_json(path) for path in _expand(args.summaries)]
-            _emit(clock_savings(summaries, args.seed, args.resamples), args.output)
+            _emit(
+                clock_savings(
+                    summaries,
+                    args.seed,
+                    args.resamples,
+                    lcd_scs_sources=_expand(args.lcd_scs_source),
+                ),
+                args.output,
+            )
         elif args.command == "response":
             result = response_rate(
                 args.trials, args.threshold_ms, args.target, args.seed, args.resamples

@@ -1,6 +1,6 @@
 # Documentation Index
 
-Technical documentation and specifications for PocketPet.
+Technical documentation and specifications for PocketPet's battery-life hardware and firmware co-design study. The current co-design proposal governs the research questions, experiment methods, and engineering targets.
 
 ## Available Documents
 
@@ -12,6 +12,8 @@ Technical documentation and specifications for PocketPet.
 - [BLE protocol](ble-protocol.md) — Provisional GATT service, characteristics, and advertising behavior of the Zephyr application.
 - [PPK2 logic markers](ppk2-markers.md) — Provisional state and event lines the firmware drives for charge attribution, with the bench wiring on the DK.
 - [Bench analysis](bench-analysis.md) — Record trial boundaries, score physical responses, check a reference load and project daily charge.
+- [Compact tag schematic and pinout](../hardware/pcb/compact-revA/README.md) — Five KiCad sheets, a printable PDF, J5 mounting geometry, GPIO assignments and PPK2 wiring.
+- [Compact tag fabrication and assembly](../hardware/pcb/compact-revA/manufacturing/README.md) — Routed host PCB, one-up China-site panel, Gerbers, drills, factory BOM and placement drawing.
 
 ## Planned Specifications
 

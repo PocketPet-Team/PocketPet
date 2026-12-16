@@ -41,6 +41,7 @@ class Chunk:
     high: np.ndarray | None
     mixed: np.ndarray | None
     undriven: np.ndarray | None
+    timestamp_text: np.ndarray | None = None
 
     def waveform_bytes(self) -> np.ndarray:
         """Interleave timestamp and current in a fixed byte order, independent of CSV layout."""
@@ -77,9 +78,9 @@ def median_period_s(steps_ms: Counter[Decimal]) -> Decimal:
 class CaptureReader(Iterator[Chunk]):
     """A streaming capture with access to the original decimal timestamps."""
 
-    def __init__(self, path: Path, chunk_rows: int):
+    def __init__(self, path: Path, chunk_rows: int, *, retain_timestamps: bool = False):
         self.path = path
-        self._chunks = _read_chunks(path, chunk_rows)
+        self._chunks = _read_chunks(path, chunk_rows, retain_timestamps)
 
     def __next__(self) -> Chunk:
         return next(self._chunks)
@@ -128,16 +129,24 @@ class CaptureReader(Iterator[Chunk]):
         return first, last, steps
 
 
-def read_capture(path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS) -> CaptureReader:
-    return CaptureReader(path, chunk_rows)
+def read_capture(
+    path: Path, chunk_rows: int = DEFAULT_CHUNK_ROWS, *, retain_timestamps: bool = False
+) -> CaptureReader:
+    return CaptureReader(path, chunk_rows, retain_timestamps=retain_timestamps)
 
 
-def _read_chunks(path: Path, chunk_rows: int) -> Generator[Chunk, None, None]:
+def _read_chunks(
+    path: Path, chunk_rows: int, retain_timestamps: bool
+) -> Generator[Chunk, None, None]:
     """Yield the capture in chunks so a multi-hour export never has to fit in memory."""
     # Universal newlines, so an export re-saved with CRLF endings parses the same way.
     with path.open(encoding="utf-8-sig") as lines:
         header = lines.readline().strip().split(",")
         usecols, dtype = _column_layout(header, path)
+        if retain_timestamps:
+            # Binary-search the original CSV times at sparse external probe edges.
+            usecols.append(header.index(TIMESTAMP_COLUMN))
+            dtype.append(("timestamp_text", "O"))
         while True:
             batch = list(itertools.islice(lines, chunk_rows))
             if not batch:
@@ -177,6 +186,7 @@ def _to_chunk(rows: np.ndarray) -> Chunk:
     if not (np.isfinite(rows["time_ms"]).all() and np.isfinite(rows["current_ua"]).all()):
         raise ValueError("timestamps and currents must be finite")
     names = rows.dtype.names
+    timestamp_text = rows["timestamp_text"] if "timestamp_text" in names else None
     if "packed" in names:
         packed = np.frombuffer(rows["packed"].tobytes(), dtype="S1").reshape(-1, CHANNEL_COUNT + 1)
         if (packed[:, CHANNEL_COUNT] != b"").any():
@@ -188,7 +198,7 @@ def _to_chunk(rows: np.ndarray) -> Chunk:
     elif CHANNEL_COLUMNS[0] in names:
         levels = np.stack([rows[name] for name in CHANNEL_COLUMNS], axis=1)
     else:
-        return Chunk(rows["time_ms"], rows["current_ua"], None, None, None)
+        return Chunk(rows["time_ms"], rows["current_ua"], None, None, None, timestamp_text)
 
     low, high = levels == b"0", levels == b"1"
     mixed, undriven = levels == b"X", levels == b"-"
@@ -200,6 +210,7 @@ def _to_chunk(rows: np.ndarray) -> Chunk:
         _pack(high | mixed),
         _pack(mixed),
         _pack(undriven),
+        timestamp_text,
     )
 
 

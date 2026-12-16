@@ -1,4 +1,5 @@
 import Combine
+import CoreBluetooth
 import CoreLocation
 import Foundation
 import UserNotifications
@@ -22,7 +23,8 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
   @Published private(set) var careAvailable = false
   @Published private var findWritable = false
   var batteryLow: Bool { readings.batteryLow }
-  var canFind: Bool { linked && findWritable && !batteryLow }
+  @Published private(set) var haptics = HapticAvailability.legacy
+  var canFind: Bool { linked && findWritable && !batteryLow && haptics.permitsFind }
   @Published private(set) var waitingForMeal = false
   @Published private(set) var searching = false
   @Published private(set) var bag: BagWatchReading?
@@ -199,6 +201,7 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
 
   private func resetLink() {
     linked = false
+    haptics = .legacy
     readings = CareReadings()
     linkedSince = nil
     location?.delegate = nil
@@ -224,6 +227,12 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
   }
 
   func findReady(_ ready: Bool) { findWritable = ready }
+  func hapticSupport(_ supported: Bool) { haptics.discovered(supported: supported) }
+  func hapticSubscription(enabled: Bool) -> Bool { haptics.subscriptionChanged(enabled: enabled) }
+  func hapticStatus(_ bytes: [UInt8], notifying: Bool) {
+    haptics.receive(bytes, notifying: notifying)
+    trace.note("hapticStatus", ["bytes": bytes, "powerCycleRequired": haptics == .powerCycle])
+  }
   func careReady() {
     careAvailable = true
     refresh(reason: "discovery")
@@ -372,7 +381,13 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
 
   func findAcknowledged(_ error: Error?) {
     findWritable = linked
-    if error == nil {
+    if let error = error as NSError?, error.domain == CBATTErrorDomain,
+      error.code == HapticAvailability.inhibitATTCode {
+      haptics = .powerCycle
+    }
+    if haptics == .powerCycle {
+      message = nil
+    } else if error == nil {
       report("Find request accepted.", problem: false)
     } else {
       report("Find request failed. Try again nearby.")

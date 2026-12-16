@@ -20,7 +20,7 @@ import numpy as np
 
 from pocketpet_analysis import rq3
 from pocketpet_analysis import schedule as schedules
-from pocketpet_analysis.manifest import ROLES, parse_markers, parse_metadata
+from pocketpet_analysis.manifest import ROLES, board_marker_map, parse_markers, parse_metadata
 from pocketpet_analysis.output import write_new_files
 from pocketpet_analysis.schedule import Schedule
 from pocketpet_analysis.stats import MIN_FORMAL_PAIRS
@@ -220,7 +220,9 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> Definition:
         firmware_shas=firmware_shas,
         conditions=conditions,
         metadata=metadata,
-        markers=_markers(raw, base_dir),
+        markers=board_marker_map(
+            _markers(raw, base_dir), metadata["board_rev"], rq.upper() in {"RQ2", "RQ4"}
+        ),
         schedules=_schedules(raw, base_dir, conditions),
         candidate_controls=candidate_controls,
     )
