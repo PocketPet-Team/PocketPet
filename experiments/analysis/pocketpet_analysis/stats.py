@@ -81,7 +81,7 @@ def success_rate_ci(
     """Percentile bootstrap of a pooled success rate, resampling whole runs.
 
     The percentile form keeps the interval inside [0, 1]. It is approximate with few runs
-    and collapses to a point when every run has the same rate.
+    and requires at least two independent runs to estimate between-run variability.
     """
     successes = np.asarray(successes_per_run, dtype=float)
     trials = np.asarray(trials_per_run, dtype=float)
@@ -92,14 +92,17 @@ def success_rate_ci(
     if (trials <= 0).any() or (successes > trials).any() or (successes < 0).any():
         raise ValueError("each run needs at least one trial and 0 <= successes <= trials")
 
-    draws = np.random.default_rng(seed).integers(0, trials.size, size=(resamples, trials.size))
-    rates = successes[draws].sum(axis=1) / trials[draws].sum(axis=1)
+    interval = None
+    if trials.size > 1:
+        draws = np.random.default_rng(seed).integers(0, trials.size, size=(resamples, trials.size))
+        rates = successes[draws].sum(axis=1) / trials[draws].sum(axis=1)
+        interval = _percentile_interval(rates, confidence)
     return {
         "runs": int(trials.size),
         "trials": int(trials.sum()),
         "successes": int(successes.sum()),
         "success_rate": float(successes.sum() / trials.sum()),
-        "success_rate_ci": _percentile_interval(rates, confidence),
+        "success_rate_ci": interval,
         "method": "percentile bootstrap over whole runs",
         "confidence": confidence,
         "resamples": resamples,
@@ -196,13 +199,17 @@ def line_crossing_ci(
 
 def _studentized_interval(
     values: np.ndarray, resampled: np.ndarray, confidence: float
-) -> list[float]:
+) -> list[float] | None:
     """Bootstrap-t interval for the mean of ``values``; each row of ``resampled`` is one draw.
 
     A percentile interval is too narrow with about ten pairs. Studentizing each draw by
     its own standard error widens it roughly as a t interval would.
     """
     count = values.size
+    # With two distinct pairs every nonconstant resample is a permutation of
+    # the data. Its t statistic cannot estimate either tail of the distribution.
+    if count == 2 and values[0] != values[1]:
+        return None
     return _t_interval(
         values.mean(),
         values.std(ddof=1) / np.sqrt(count),

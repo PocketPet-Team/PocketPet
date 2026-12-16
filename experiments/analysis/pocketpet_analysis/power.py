@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 
 from pocketpet_analysis.attribution import UC_PER_MAH
+from pocketpet_analysis.capture_identity import capture_fingerprints
+from pocketpet_analysis.manifest import parse_metadata
 from pocketpet_analysis.trace import number
 
 
@@ -132,6 +134,14 @@ def mixed_day(profile: dict, workload: dict, capacity_mah: float, measured: dict
             or not all(math.isclose(s, 86400, rel_tol=0, abs_tol=1e-6) for s in durations)
         ):
             raise ValueError("validation needs one continuous 24-hour capture")
+        if profile["run_id"] == measured["run_id"]:
+            raise ValueError("mixed-day validation requires a separate run_id")
+        if capture_fingerprints(profile, require_source=True) & capture_fingerprints(
+            measured, require_source=True
+        ):
+            raise ValueError(
+                "mixed-day validation requires a separate acquisition for the full day"
+            )
         charge = measured["total"]["charge_mah"]
         result["measured_24h"] = {
             "run_id": measured["run_id"],
@@ -139,4 +149,40 @@ def mixed_day(profile: dict, workload: dict, capacity_mah: float, measured: dict
             "measured_minus_modeled_mah": charge - total,
             "within_budget": charge <= capacity / 60,
         }
+    return result
+
+
+def discharge(run: dict) -> dict:
+    """Report a separately timed discharge using cumulative charge meter readings."""
+    metadata = parse_metadata(run["metadata"])
+    for key in ("run_id", "workload", "cutoff_criterion"):
+        if not isinstance(run[key], str) or not run[key].strip():
+            raise ValueError(f"discharge needs a nonempty {key}")
+    if run["full_at_start"] is not True or type(run["cutoff_observed"]) is not bool:
+        raise ValueError("record a verified full start and explicit cutoff observation")
+    start = number(run["start_s"], "start_s")
+    end = number(run["end_s"], "end_s")
+    if start < 0 or end <= start:
+        raise ValueError("discharge times must increase on one monotonic clock")
+    elapsed = (end - start) / 86400
+    result = {
+        "run_id": run["run_id"],
+        "workload": run["workload"],
+        "metadata": metadata,
+        "cutoff_criterion": run["cutoff_criterion"],
+        "cutoff_observed": run["cutoff_observed"],
+        "elapsed_days": elapsed,
+        "runtime_days": None,
+        "measured_usable_capacity_mah": None,
+        "allowance_mah_per_day_60d": None,
+    }
+    if run["cutoff_observed"]:
+        initial = number(run["meter_start_mah"], "meter_start_mah")
+        final = number(run["meter_end_mah"], "meter_end_mah")
+        capacity = positive(final - initial, "delivered charge at cutoff")
+        result.update(
+            runtime_days=elapsed,
+            measured_usable_capacity_mah=capacity,
+            allowance_mah_per_day_60d=capacity / 60,
+        )
     return result

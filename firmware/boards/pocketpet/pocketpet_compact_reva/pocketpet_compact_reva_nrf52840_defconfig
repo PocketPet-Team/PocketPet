@@ -1,0 +1,7 @@
+CONFIG_ARM_MPU=y
+CONFIG_HW_STACK_PROTECTION=y
+CONFIG_GPIO=y
+
+# The board routes no UART. Bring-up logs go to SEGGER RTT over the SWD header.
+# measurement.conf turns logging off.
+CONFIG_USE_SEGGER_RTT=y
