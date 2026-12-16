@@ -1,0 +1,9 @@
+/* Build fixture only. This controller has no screen or physical pins. */
+/ {
+    aliases { pocketpet-panel = &fixture_panel; };
+    fixture_panel: test-display {
+        compatible = "zephyr,dummy-dc";
+        width = <128>;
+        height = <128>;
+    };
+};

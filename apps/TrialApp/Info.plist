@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Connect to your keychain to feed your pet, find nearby keys, and alert you after a lost connection.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Optionally save where this iPhone last saw your connected keychain.</string>
+    <key>UIBackgroundModes</key>
+    <array><string>bluetooth-central</string></array>
+    <key>UIFileSharingEnabled</key>
+    <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
+</dict>
+</plist>

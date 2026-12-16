@@ -1,0 +1,11 @@
+/* Optional only with a wired, driven BAT_WARN_N input. P0.28 matches the
+ * compact revA warning net. A bare DK does not have the voltage supervisor. */
+/ {
+    aliases { pocketpet-battery-warning = &pet_battery_warning; };
+    pet-power-inputs {
+        compatible = "gpio-keys";
+        pet_battery_warning: battery-warning {
+            gpios = <&gpio0 28 GPIO_ACTIVE_LOW>;
+        };
+    };
+};

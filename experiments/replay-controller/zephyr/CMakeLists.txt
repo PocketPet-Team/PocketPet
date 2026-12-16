@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.20)
+find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
+project(pocketpet_rig C)
+if(NOT EXISTS "${TRIAL_SOURCE}")
+    message(FATAL_ERROR "Set TRIAL_SOURCE to an absolute path emitted by compile-schedule")
+endif()
+target_include_directories(app PRIVATE ..)
+target_sources(app PRIVATE main.c ../replay.c "${TRIAL_SOURCE}")
+
+option(RIG_EMULATE "Arm virtual GPIO and report output transitions" OFF)
+if(RIG_EMULATE)
+    target_sources(app PRIVATE emulation.c)
+endif()
