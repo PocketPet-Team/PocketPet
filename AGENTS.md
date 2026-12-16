@@ -4,7 +4,7 @@ Instructions for AI coding and documentation assistants working inside the publi
 
 ## 1. Repository Status & Truthfulness Rules
 
-- **Current state:** Early scaffold only. No firmware build configuration (`CMakeLists.txt`, `west.yml`, `prj.conf`), KiCad design files, Swift/Xcode project, or measured PPK2 datasets are committed yet.
+- **Current state:** Compact revA has a [KiCad project and pilot manufacturing files](hardware/pcb/compact-revA/README.md). Physical bring-up, firmware build configuration, a Swift/Xcode project, and measured PPK2 datasets remain planned on the default branch.
 - **Never fabricate implementation details:** Do not invent file paths, pin numbers, GPIO assignments, build/flash commands, test outputs, measured currents, power savings, statistical significance, or completed prototype milestones.
 - **Separate plans from measurements:** Clearly label target budgets, planned hardware revisions, and pilot parameters as *planned* or *pending* until actual code, hardware schematics, or committed experiment outputs verify them.
 
