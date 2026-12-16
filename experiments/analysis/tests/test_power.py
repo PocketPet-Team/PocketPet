@@ -17,6 +17,7 @@ def profile(tmp_path):
     # Four one-second samples: quiet, transfer, transfer + button, transfer.
     raw = {
         "capture": "test.csv",
+        "source_recording": "test.csv",
         "run_id": "profile",
         "sample_period_s": 1,
         "metadata": {
@@ -57,7 +58,12 @@ def test_mixed_day_cli_and_full_day_capture(tmp_path, profile, capsys):
     definition = dump(tmp_path / "workload.json", workload())
     # A separate, low-rate synthetic export with exactly one day's integrated charge.
     raw.update(
-        run_id="whole-day", capture="day.csv", markers={}, workload="mixed-sim", sample_period_s=60
+        run_id="whole-day",
+        capture="day.csv",
+        source_recording="day.csv",
+        markers={},
+        workload="mixed-sim",
+        sample_period_s=60,
     )
     (tmp_path / "day.csv").write_text(
         "Timestamp(ms),Current(uA)\n" + "\n".join(f"{i * 60000},20" for i in range(1440))
@@ -77,6 +83,34 @@ def test_mixed_day_cli_and_full_day_capture(tmp_path, profile, capsys):
     assert report["within_modeled_budget"]
     assert report["measured_24h"]["charge_mah"] == pytest.approx(0.48)
     assert report["measured_24h"]["within_budget"] is False
+    measured = json.loads(day.read_text())
+    for field in ("run_id", "sha256"):
+        reused = copy.deepcopy(measured)
+        if field == "run_id":
+            reused[field] = summary[field]
+        else:
+            reused["capture"][field] = summary["capture"][field]
+        with pytest.raises(ValueError, match="requires a separate"):
+            mixed_day(summary, workload(), 20, reused)
+
+    # A cropped profile keeps its parent acquisition even after CSV reformatting.
+    day_csv = tmp_path / "day.csv"
+    lines = day_csv.read_text().splitlines()
+    (tmp_path / "first-hour.csv").write_text("\n".join(lines[:61]))
+    master = tmp_path / "master.csv"
+    master.write_text(day_csv.read_text().replace(",20", ",20.000"))
+    raw.update(capture="first-hour.csv", source_recording=master.name, run_id="first-hour")
+    dump(tmp_path / "crop.json", raw)
+    cropped = cli.summarize(tmp_path / "crop.json")
+    simple_day = workload() | {"event_segments": []}
+    with pytest.raises(ValueError, match="separate acquisition"):
+        mixed_day(cropped, simple_day, 20, measured)
+    cropped["capture"].pop("source_sha256")
+    with pytest.raises(ValueError, match="source_recording"):
+        mixed_day(cropped, simple_day, 20, measured)
+    master.write_text(master.read_text().replace("0,20.000", "0,21.000", 1))
+    with pytest.raises(ValueError, match="must contain the exported waveform"):
+        cli.summarize(tmp_path / "crop.json")
 
 
 @pytest.mark.parametrize(
@@ -132,3 +166,35 @@ def test_precision_load(tmp_path, profile, reference, passed):
     (tmp_path / "test.csv").write_text("Timestamp(ms),Current(uA)\n0,100\n2000,104\n")
     with pytest.raises(ValueError, match="missing samples"):
         cli.summarize(path)
+
+
+def test_timed_discharge_requires_observed_cutoff():
+    from pocketpet_analysis.power import discharge
+
+    run = {
+        "run_id": "discharge-test",
+        "workload": "mixed-day",
+        "full_at_start": True,
+        "cutoff_criterion": "synthetic cutoff signal",
+        "start_s": 1,
+        "end_s": 86401,
+        "cutoff_observed": False,
+        "metadata": {
+            "board_rev": "synthetic",
+            "firmware_sha": "abc1234",
+            "phase": "pilot",
+            "phone_model": "sim",
+            "os_version": "sim",
+            "supply_v": 3.7,
+            "ambient_temp_c": 20,
+        },
+    }
+    partial = discharge(run)
+    assert partial["elapsed_days"] == 1 and partial["runtime_days"] is None
+    assert partial["measured_usable_capacity_mah"] is None
+    run.update(cutoff_observed=True, meter_start_mah=22, meter_end_mah=82)
+    final = discharge(run)
+    assert (final["runtime_days"], final["allowance_mah_per_day_60d"]) == (1, 1)
+    for change in (dict(full_at_start=False), dict(end_s=1), dict(meter_end_mah=0)):
+        with pytest.raises(ValueError):
+            discharge(run | change)

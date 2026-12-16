@@ -16,6 +16,13 @@ def test_constant_difference_gives_a_degenerate_interval():
     assert result["meets_min_pairs"] is False
 
 
+def test_two_different_pairs_cannot_estimate_bootstrap_t_tails():
+    result = paired_difference_ci([100, 100], [100, 120], seed=1)
+    assert result["mean_difference"] == 10
+    assert result["mean_difference_ci"] is None
+    assert result["relative_change_ci"] is None
+
+
 def test_pairing_removes_run_to_run_spread():
     rng = np.random.default_rng(7)
     # The spread between pairs is far larger than the effect, which only pairing removes.

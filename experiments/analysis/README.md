@@ -84,6 +84,7 @@ uv run pocketpet-analysis prepare rq1-pilot.plan.json ../data/raw/rq1-pilot
 - `markers` holds the marker block inline, and `markers_file` reads it from a JSON file. Paths in a definition are relative to the definition file.
 - `schedules` is optional. When given, every `workload` must be the `schedule_id` of one of those files, and `plan.csv` shows each run's length in `duration_s`.
 - A definition whose `phase` is `formal-frozen` needs at least 10 pairs.
+- For formal RQ3, put `slow_adv_interval_units` and `adv_fast_duration_ms` in the definition's `candidate` object. Set `candidate_return_phase` on each entry in `conditions`. The generated candidate manifests carry these frozen controls.
 
 ## Run manifest
 
@@ -114,7 +115,13 @@ uv run pocketpet-analysis prepare rq1-pilot.plan.json ../data/raw/rq1-pilot
 }
 ```
 
-The values above only show the shape of the file. `capture` is relative to the manifest. Every `metadata` field is required; `phase` is `pilot` or `formal-frozen`, and a bench run with no phone writes `none` for the two phone fields. An optional `board_id` names the physical board. The six fields from `rq` to `variant` are needed by `compare` and can be left out for a standalone capture such as the 24-hour mixed-use run. Optional `sample_period_s` overrides the period inferred from the timestamps, and optional `notes` is copied into the summary.
+The values above only show the shape of the file. `capture` is relative to the manifest. Every `metadata` field is required; `phase` is `pilot` or `formal-frozen`, and a bench run with no phone writes `none` for the two phone fields. The `board_id` field names the physical board. Formal RQ3 pairs require it and the [separation controls](../../docs/bench-analysis.md#rq3-separation-and-return). The six fields from `rq` to `variant` are needed by `compare` and can be left out for a standalone capture such as the 24-hour mixed-use run. Optional `sample_period_s` overrides the period inferred from the timestamps, and optional `notes` is copied into the summary.
+
+The optional top-level `source_recording` path identifies the original, untrimmed acquisition, relative to the manifest. For example, a manifest may name `"capture": "first-hour.csv"` and `"source_recording": "day.ppk2"`. Keep this same parent for every export from that acquisition. An original full CSV can serve as its own source. For a crop from a CSV parent, retain the parent's timestamps and resolution. The analyzer checks the export against the samples at those timestamps. For a rebased or averaged instrument export, retain the original native recording and the export settings. Summaries store the CSV byte hash, a format-independent hash of timestamp/current pairs, and the source fingerprint when supplied. Native PPK2 sources use their file hash, and full CSV sources use the decoded waveform hash. Formal RQ3 and RQ4 pairs, pooled formal physical responses and independent full-day validations use this provenance.
+
+For a CSV crop, each GPIO in the manifest's marker map must be present in the parent and match sample by sample. Packed and separate digital columns are equivalent, including mixed (`X`) and undriven (`-`) levels. If a file includes both packed and individual digital columns, each repeated level must agree on every row. A current-only analysis can use an analog-only source. The capture summary records how it checked the source in `source_check` and keeps the waveform fingerprint independent of the marker layout for duplicate detection.
+
+For formal RQ4 total charge, use the complete source CSV or declare the planned integration interval in `metadata.rq4_charge_window_ms` as `[start_ms, exclusive_end_ms]`. The first sample and the end of the final sample must match those bounds. All runs in a condition must cover the same duration. For formal RQ2, regenerate older phone windows from the original completed session JSONL before summarizing. [Phone-window import](../../docs/bench-analysis.md#import-a-phone-window)
 
 ### Logic markers
 
@@ -123,7 +130,7 @@ The firmware drives PPK2 logic inputs so the analysis can tell what the tag was 
 - `state_channels` lists the channels that carry a binary state code, least significant first. `states` names each code. With channels `[0, 1]`, code 2 means D1 high and D0 low.
 - `events` maps a channel to an event name. The firmware holds the channel high for as long as the event lasts.
 
-Which GPIO drives which PPK2 channel is not fixed yet, so each manifest states its own mapping. A manifest with no `markers` block treats the capture as one state called `run`.
+For compact-revA RQ2/RQ4, `prepare` and `summarize` default to the packaged eight-channel map. Remapped leads must retain both ordered state bits, all four states, six events and active-low battery warning. Formal fixed-feedback runs need the FPC SCS, SCLK, SI and DISP levels captured with D4, the full PPK2 reference, and the qualified carrier setup. Set `observations.reva.lcd_scs.fpc_edge_csv` to the original joint edge export. Quiet RQ2 also needs a verified low HAPTIC_EN. RQ4 isolated transfer charge needs HAPTIC_EN and the same background probes, sample period and matched conditions throughout the comparison. Formal RQ4 totals require resolved markers and continuous sampling even with no `observations.rq4`. For other runs an omitted `markers` block treats the capture as one state called `run`. [Marker map](pocketpet_analysis/compact-revA-markers.json) · [FPC wiring and manifest examples](../../docs/bench-analysis.md#compact-reva-logic-probes)
 
 ## What `summarize` computes
 
@@ -137,9 +144,15 @@ Charge is in microcoulombs (µA·s). `charge_mah` divides by 3.6 × 10⁶.
 
 ## What `compare` computes
 
+Batch `summarize --output-dir` requires distinct, portable output names and refuses to replace existing files. Use a fresh directory for a rerun or select a single output explicitly with `-o`. Run plans also require condition names to remain distinct when lowercased.
+
 `compare` groups summaries by `rq` and `condition`, pairs them by `pair_id`, and refuses a pair whose two runs differ in `board_rev`, `board_id`, `supply_v`, `phone_model`, `os_version` or `workload`. It reports the mean within-pair difference (candidate minus baseline) of `--metric`, which defaults to `total.charge_uc`, and the relative change, each with a 95% bootstrap-t interval that resamples whole pairs.
 
-The output carries `board_revs` and both sets of firmware SHAs. `phase` is `formal-frozen` only when every run is, and `meets_min_pairs` is true from 10 pairs up.
+The output carries `board_revs` and both sets of firmware SHAs. Formal RQ2, RQ3 and RQ4 comparisons require at least ten complete pairs per condition. RQ3 and RQ4 also require the original `source_recording` for every run. Repeated acquisitions under different roles, filenames or pair IDs invalidate the comparison. See the [bench analysis guide](../../docs/bench-analysis.md) for clock-window, advertising and transfer checks.
+
+For formal revA RQ2/RQ4, use the full native analyzer export and set `observations.reva.lcd_scs.ppk2_offset_ms` separately for each run. The comparison checks all five raw levels between shared D4 edges for translated or cropped duplicates. Distinct physical windows may share an original. When compact summaries lack comparable coverage, pass the original exports to `compare` or `clock-savings` with `--lcd-scs-source "raw/*.edges.csv"`. Regenerate older formal summaries to record native timing, idle levels and partial TP11 observations. For RQ2, record the fitted LF network, attach the generated RC application `zephyr/.config` at `observations.rq2.lf_build_config`, and retain any required drift qualification. [Joint acquisition evidence](../../docs/bench-analysis.md#compact-reva-logic-probes) · [Clock assembly and qualification](../../docs/bench-analysis.md#rq2-clock-and-connection-interval)
+
+For two pairs with different observed effects, the point estimate remains available and the bootstrap-t interval is null. Every resample with nonzero spread contains both original observations.
 
 The interval is studentized because the percentile bootstrap is too narrow at this sample size. In a simulation with normal differences and 10 pairs (4000 trials), the percentile interval covered the true mean 90.7% of the time and the bootstrap-t interval 95.0%. With lognormal differences both fell short, at 81% and 92%, so check the within-pair differences for strong skew before quoting an interval.
 
@@ -210,7 +223,7 @@ Each figure has a 95% bootstrap-t interval. Whole pairs are resampled, and only 
 - the saving with no triggers is not distinguishable from zero;
 - a run's length differs from its schedule's by more than 1%.
 
-The trigger rate comes from the schedule, not from the capture. Nothing checks yet that the tag woke once per trigger, because the firmware has no wake marker.
+The trigger rate comes from the schedule, not from the capture. Validate the delivered wake edges separately with `check-replay` and an aligned interrupt recording before interpreting the fitted break-even rate.
 
 The interval was chosen by simulation, as for `compare`. With five rates, ten pairs per rate, and normal noise, it covered the true break-even rate in 94.3% and 94.9% of 2000 trials at two noise levels. With lognormal noise it covered 92.7%. With three pairs per rate it covered 97.7% at low noise and 93.4% at high noise, and in the high-noise case 3.5% of trials had no bounded interval. A percentile interval covered 85% to 94% in the same designs.
 
@@ -222,7 +235,7 @@ The interval was chosen by simulation, as for `compare`. With five rates, ten pa
 uv run pocketpet-analysis response trials.csv --threshold-ms 150
 ```
 
-Its interval is a percentile bootstrap over whole runs, which is approximate with few runs.
+The CSV command's `meets_target` field compares the observed fraction with the requested target. Its interval is approximate with few runs and unavailable for one run. Use [response-criteria](../../docs/bench-analysis.md#button-and-nearby-find) to evaluate formal physical observations with their phase and source metadata.
 
 `budget` converts a cell capacity and runtime target into an average current, and compares a summary against it:
 
@@ -239,3 +252,22 @@ Pass the measured usable capacity once it exists. `covers_24h` is false for a sh
 - Logic channels other than those named in the manifest are ignored.
 
 The export format was checked against [`exportChartAction.ts`](https://github.com/NordicSemiconductor/pc-nrfconnect-ppk/blob/aff05f489d52dfa062bb03184224ec45aa9ac5aa/src/actions/exportChartAction.ts) in Power Profiler 4.4.1.
+
+### Labeled motion captures
+
+Run `uv run pocketpet-analysis score-motion motion.json` on each battery-powered recording. Use the unfiltered interrupt CSV with a `time_ms` column from the same clock as the pickup annotations. The JSON sidecar needs the usual `metadata` block plus the following fields (illustrative timing):
+
+```json
+{
+  "run_id": "pickup-example", "condition": "graded-bag-carry",
+  "interrupts_csv": "wakes.csv", "duration_ms": 30000,
+  "pickup_times_ms": [9000, 20000], "pickup_window_ms": 300
+}
+```
+
+Append the run metadata before use. Each label matches the first interrupt from its onset through its inclusive deadline. Extra interrupts, including duplicates and additional interrupts within a pickup window, count as unnecessary wakes. Their hourly rate uses the entire recording duration. Pass an empty label list for a desk or carry segment with no deliberate pickups. Keep conditions separate and use fully observed, disjoint windows on the half-open recording interval. Select the window in the pilot and freeze it for formal comparisons. The compact output retains per-pickup outcomes and board/firmware metadata.
+
+Use the [replay cursor and host preview](../replay-controller/README.md) to turn the recorded or generated schedule into C data and check pulse timing before connecting the rig.
+
+
+To verify a bench replay, use the same motion sidecar with `schedule_origin_ms` (the synchronized arm edge on the recording clock) and `tolerance_ms`. Run `uv run pocketpet-analysis check-replay motion.json workload.schedule.json`. The recording must cover the full schedule. Record any RAM capture faults as `overflow` and `sample_error` booleans. Faulted runs are rejected. The checker matches the nearest wake within each inclusive timing window, reports missing and extra edges on the schedule clock, and sets `matches_schedule`. Wakes outside the scheduled run are excluded. Keep the tolerance below half the separation of adjacent triggers.

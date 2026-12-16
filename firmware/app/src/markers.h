@@ -23,6 +23,12 @@ void markers_set_state(enum marker_state state);
  */
 void markers_set_event(enum marker_event event, bool active);
 
+/*
+ * Raise or lower the optional pixel-write line. It is outside the marker.h
+ * layout and does nothing on a board without one. Call from a thread.
+ */
+void markers_set_pixel(bool writing);
+
 #else
 
 static inline int markers_init(void)
@@ -39,6 +45,11 @@ static inline void markers_set_event(enum marker_event event, bool active)
 {
     (void)event;
     (void)active;
+}
+
+static inline void markers_set_pixel(bool writing)
+{
+    (void)writing;
 }
 
 #endif

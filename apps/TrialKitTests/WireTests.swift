@@ -45,8 +45,12 @@ struct WireTests {
           tx_dbm: p.configuredTxDBm, requested_units: p.requestedUnits,
           active_us: p.activeUs, latency: p.latency,
           timeout_units: p.timeoutUnits, update_count: p.updateCount)
-        var encoded = [UInt8](repeating: 0, count: Int(RQ2_BYTES))
-        wire_rq2(&encoded, &c)
+        var encoded = [UInt8](repeating: 0, count: v.bytes.count)
+        if let clock = p.observedLFClock {
+          wire_rq2_clocked(&encoded, &c, clock == "RC" ? RQ2_CLOCK_RC : RQ2_CLOCK_CRYSTAL)
+        } else {
+          wire_rq2(&encoded, &c)
+        }
         #expect(encoded == v.bytes)
         let decoded = try PocketPetWire.parameters(v.bytes)
         #expect(decoded == p)

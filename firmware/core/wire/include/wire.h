@@ -4,7 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { STATE_BYTES = 2, RQ2_BYTES = 16 };
+enum { STATE_BYTES = 2, RQ2_BYTES = 16, RQ2_CLOCK_BYTES = 17 };
+enum rq2_lfclk { RQ2_CLOCK_STOPPED, RQ2_CLOCK_CRYSTAL, RQ2_CLOCK_RC, RQ2_CLOCK_SYNTH, RQ2_CLOCK_UNKNOWN };
 enum find_status { FIND_ACCEPTED, FIND_INVALID_OFFSET, FIND_INVALID_LENGTH, FIND_INVALID_VALUE };
 
 struct rq2_parameters {
@@ -18,6 +19,8 @@ struct rq2_parameters {
 
 void wire_state(uint8_t out[STATE_BYTES], uint8_t mood);
 void wire_rq2(uint8_t out[RQ2_BYTES], const struct rq2_parameters *p);
+void wire_rq2_clocked(uint8_t out[RQ2_CLOCK_BYTES], const struct rq2_parameters *p,
+                      enum rq2_lfclk clock);
 enum find_status wire_find(const uint8_t *data, size_t len, size_t offset);
 
 #endif

@@ -46,6 +46,27 @@ def definition(tmp_path, **changes):
     return load_definition(write_definition(tmp_path, **changes))
 
 
+@pytest.mark.parametrize("question", ["RQ2", "RQ4"])
+def test_compact_reva_plan_carries_full_marker_wiring(tmp_path, question):
+    path = write_definition(tmp_path, rq=question, markers=None)
+    raw = json.loads(path.read_text())
+    raw["metadata"]["board_rev"] = "compact-revA"
+    path.write_text(json.dumps(raw))
+    markers = load_definition(path).markers
+    assert markers["state_channels"] == [0, 1]
+    assert [markers["events"][str(ch)] for ch in (5, 6, 7)] == [
+        "motion_irq",
+        "pixel_write",
+        "battery_warning",
+    ]
+    assert markers["active_low_events"] == ["battery_warning"]
+
+    raw["markers"] = markers | {"active_low_events": []}
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="active-low battery_warning"):
+        load_definition(path)
+
+
 def test_every_pair_of_every_condition_is_planned_once_with_adjacent_roles(tmp_path):
     runs = planned_runs(definition(tmp_path))
 
@@ -57,6 +78,13 @@ def test_every_pair_of_every_condition_is_planned_once_with_adjacent_roles(tmp_p
         assert {first.role, second.role} == {"baseline", "candidate"}
     planned = {(run.condition, run.pair_id) for run in runs}
     assert planned == {(c["condition"], f"p{pair:02d}") for c in CONDITIONS for pair in range(1, 5)}
+
+
+def test_condition_names_cannot_collide_after_run_id_normalization(tmp_path):
+    names = [{"condition": s, "workload": "w"} for s in ("Desk", "desk")]
+    path = write_definition(tmp_path, conditions=names)
+    assert cli.main(["prepare", str(path), str(tmp_path / "out")]) == 1
+    assert not (tmp_path / "out").exists()
 
 
 def test_rounds_hold_each_condition_once_and_grouped_keeps_the_listed_order(tmp_path):
@@ -123,6 +151,48 @@ def test_each_role_can_name_its_own_firmware_commit(tmp_path):
         raw = json.loads(path.read_text(encoding="utf-8"))
         shas.setdefault(raw["role"], set()).add(raw["metadata"]["firmware_sha"])
     assert shas == {"baseline": {"abc1234"}, "candidate": {"def5678"}}
+
+
+def test_prepare_freezes_candidate_schedule_and_return_phase_before_collection(tmp_path):
+    base = json.loads(write_definition(tmp_path).read_text())["metadata"]
+    plan = definition(
+        tmp_path,
+        rq="RQ3",
+        pairs=10,
+        metadata=base
+        | dict(
+            phase="formal-frozen",
+            phone_model="fixture",
+            os_version="test",
+            phone_locked=True,
+            lfclk="XTAL",
+            tx_power_dbm=0,
+            initial_adv_interval_units=160,
+            feedback_settings="fixed",
+            command_sequence=[],
+        ),
+        baseline={"variant": "fixed"},
+        candidate={
+            "variant": "switching",
+            "adv_fast_duration_ms": 30000,
+            "slow_adv_interval_units": 1600,
+        },
+        conditions=[
+            {"condition": name, "workload": "route", "candidate_return_phase": stage}
+            for name, stage in [("before-switch", "adv_fast"), ("after-switch", "adv_slow")]
+        ],
+    )
+    for path in write_run_files(plan, tmp_path / "runs")[1:]:
+        raw = json.loads(path.read_text())
+        meta = raw["metadata"]
+        if raw["role"] == "candidate":
+            assert meta["adv_fast_duration_ms"] == 30000
+            assert meta["slow_adv_interval_units"] == 1600
+            assert meta["candidate_return_phase"] == (
+                "adv_fast" if raw["condition"] == "before-switch" else "adv_slow"
+            )
+        else:
+            assert "adv_fast_duration_ms" not in meta
 
 
 def test_existing_files_are_never_replaced(tmp_path):

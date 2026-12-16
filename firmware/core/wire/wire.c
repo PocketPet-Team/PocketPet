@@ -29,6 +29,14 @@ void wire_rq2(uint8_t out[RQ2_BYTES], const struct rq2_parameters *p)
     little32(out + 12, p->update_count);
 }
 
+void wire_rq2_clocked(uint8_t out[RQ2_CLOCK_BYTES], const struct rq2_parameters *p,
+                      enum rq2_lfclk clock)
+{
+    wire_rq2(out, p);
+    out[0] = 2;
+    out[RQ2_BYTES] = (uint8_t)clock;
+}
+
 enum find_status wire_find(const uint8_t *data, size_t len, size_t offset)
 {
     if (offset != 0) return FIND_INVALID_OFFSET;

@@ -1,0 +1,49 @@
+compact-revA display edge and reset timing estimates
+* Run with ngspice -b feedback-limits.cir. Voltages are relative to tag GND.
+* The source models a rail-select transition already in progress. Its 8 ns slew
+* and the series resistance represent design allowances, not a TS5A3159 macro-model.
+.param panel_v=3 r20=18.382 ron=5 rlead=1 llead=1n cload=750p slew=8n
+Vedge drive 0 PULSE(0 {panel_v} 100n {slew} {slew} 300n 20m)
+Rswitch drive sw {ron}
+R20 sw route {r20}
+Rlead route line_in {rlead}
+Lloop line_in fpc5 {llead}
+Cdisp fpc5 0 {cload}
+R19 fpc5 0 1Meg
+* Threshold ratios let the same measurements run at different panel voltages.
+Bratio ratio 0 V=V(fpc5)/{panel_v}
+
+* Simultaneous reset with main supply valid: model the fastest power command
+* (actively driven low) and a slower high-impedance release of LCD_SHOW.
+Vmain main 0 3
+Vpower pwr 0 PULSE(3 0 5u 1n 1n 8m 20m)
+R17 pwr en 21.78k
+R14 en 0 990k
+C14 en 0 60n
+Sgpio main show pwr 0 gpio
+.model gpio SW(Ron=1 Roff=1e12 Vt=1.5 Vh=0.01)
+R15 show 0 1.01Meg
+Cpin show 0 20p
+* Total sourcing leakage allowance at the reset GPIO, buffer input and PCB.
+Ileak 0 show 0.65u
+
+.control
+tran 0.25n 800n
+meas tran rise_s TRIG v(ratio) VAL=0.1 RISE=1 TARG v(ratio) VAL=0.9 RISE=1
+meas tran fall_s TRIG v(ratio) VAL=0.9 FALL=1 TARG v(ratio) VAL=0.1 FALL=1
+meas tran peak_ratio MAX v(ratio)
+meas tran min_ratio MIN v(ratio)
+if rise_s > 50n
+  quit 1
+end
+if fall_s > 50n
+  quit 1
+end
+tran 1u 3m
+meas tran reset_margin_s TRIG v(show) VAL=0.88 FALL=1 TARG v(en) VAL=1.1 FALL=1
+if reset_margin_s < 30u
+  quit 1
+end
+quit
+.endc
+.end

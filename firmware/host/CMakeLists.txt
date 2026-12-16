@@ -29,11 +29,21 @@ target_link_libraries(marker_map PRIVATE marker)
 add_executable(sync_replay sync_replay.c)
 target_link_libraries(sync_replay PRIVATE sync_policy)
 
-add_executable(tag_replay tag_replay.c ../core/tag.c)
+add_executable(tag_replay tag_replay.c ../core/tag.c ../core/tag_queue.c)
 target_link_libraries(tag_replay PRIVATE pet_state adv_policy sync_policy)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(bag_watch_test bag_watch_test.c ../core/care/bag_watch.c)
+    target_include_directories(bag_watch_test PRIVATE ../core/care/include)
+    add_test(NAME bag_watch_test COMMAND bag_watch_test)
+    add_executable(pet_care_test pet_care_test.c ../core/care/pet_care.c)
+    target_include_directories(pet_care_test PRIVATE ../core/care/include)
+    add_test(NAME pet_care_test COMMAND pet_care_test)
+    add_executable(display_policy_test display_policy_test.c ../core/display_policy.c)
+    target_include_directories(display_policy_test PRIVATE ../core)
+    add_test(NAME display_policy_test COMMAND display_policy_test)
+
     add_test(NAME tag_replay COMMAND tag_replay)
 
     add_executable(pet_state_test pet_state_test.c)

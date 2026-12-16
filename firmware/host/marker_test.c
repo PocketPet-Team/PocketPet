@@ -91,6 +91,21 @@ static void test_names_are_defined_and_distinct(void)
     CHECK(marker_event_name(MARKER_EVENT_COUNT) == NULL);
 }
 
+static void test_transfer_completions_are_scoped_to_their_link(void)
+{
+    struct marker_transfers transfers = {0};
+    uintptr_t old = marker_transfer_begin(&transfers);
+    CHECK(marker_transfer_begin(&transfers) == old);
+    marker_transfer_end(&transfers, old);
+    CHECK(transfers.outstanding == 1);
+    CHECK(marker_transfers_lost(&transfers));
+    uintptr_t active = marker_transfer_begin(&transfers);
+    marker_transfer_end(&transfers, old);
+    CHECK(transfers.outstanding == 1);
+    marker_transfer_end(&transfers, active);
+    CHECK(!marker_transfers_lost(&transfers));
+}
+
 int main(void)
 {
     test_a_link_overrides_the_advertising_phase();
@@ -100,6 +115,7 @@ int main(void)
     test_undefined_event_bits_are_ignored();
     test_event_channels_sit_above_the_state_lines_without_overlap();
     test_names_are_defined_and_distinct();
+    test_transfer_completions_are_scoped_to_their_link();
     puts("marker tests passed");
     return EXIT_SUCCESS;
 }
