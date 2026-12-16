@@ -1,0 +1,159 @@
+name: firmware-zephyr
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - firmware/app/**
+      - firmware/boards/**
+      - firmware/assets/black-cat/**
+      - firmware/core/**
+      - firmware/west.yml
+      - firmware/tests/**
+      - experiments/replay-controller/**
+      - experiments/workloads/replay-smoke.schedule.json
+      - .github/workflows/firmware-zephyr.yml
+  pull_request:
+    paths:
+      - firmware/app/**
+      - firmware/boards/**
+      - firmware/assets/black-cat/**
+      - firmware/core/**
+      - firmware/west.yml
+      - firmware/tests/**
+      - experiments/replay-controller/**
+      - experiments/workloads/replay-smoke.schedule.json
+      - .github/workflows/firmware-zephyr.yml
+
+permissions:
+  contents: read
+
+env:
+  BOARD: nrf52840dk/nrf52840
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    # Nordic's toolchain image for the SDK version pinned in firmware/west.yml.
+    container: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.4.2
+    defaults:
+      run:
+        # The image sets up the toolchain environment only in Bash sessions.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: pocketpet
+      - name: Fetch the SDK
+        run: |
+          west init -l --mf firmware/west.yml pocketpet
+          west update --narrow -o=--depth=1
+      - name: Build the default image
+        run: >
+          west build -b "$BOARD" -d build/default pocketpet/firmware/app --
+          -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+      - name: Build the companion with DK motion and the SHARP display
+        run: >
+          west build --no-sysbuild -b "$BOARD" -d build/companion pocketpet/firmware/app --
+          -DEXTRA_CONF_FILE=companion.conf
+          "-DEXTRA_DTC_OVERLAY_FILE=companion-motion.overlay;companion-display-dk.overlay;companion-warning.overlay"
+          -DBMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
+          -DCONFIG_POCKETPET_MOTION=y -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+      - name: Build the compact revA images
+        run: |
+          board=pocketpet_compact_reva/nrf52840
+          common=("-DBOARD_ROOT=$PWD/pocketpet/firmware" -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y)
+          motion=(-DCONFIG_POCKETPET_MOTION=y "-DBMA400_API_DIR=$(west list bma400-api -f '{abspath}')")
+          west build -b "$board" -d build/reva pocketpet/firmware/app -- "${common[@]}"
+          west build --no-sysbuild -b "$board" -d build/reva-companion pocketpet/firmware/app -- \
+            "${common[@]}" "${motion[@]}" -DEXTRA_CONF_FILE=companion.conf
+          west build --no-sysbuild -b "$board" -d build/reva-replay pocketpet/firmware/app -- \
+            "${common[@]}" "${motion[@]}" -DEXTRA_CONF_FILE=measurement.conf \
+            -DEXTRA_DTC_OVERLAY_FILE=reva-replay.overlay
+          grep -x 'CONFIG_POCKETPET_MOTOR=y' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_POCKETPET_MEMORY_LCD=y' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_POCKETPET_PANEL_REFRESH_S=3600' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_USE_SEGGER_RTT=y' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_LOG_BACKEND_RTT=y' build/reva/app/zephyr/.config
+          grep -x '# CONFIG_SERIAL is not set' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_POCKETPET_INKY=y' build/reva-companion/zephyr/.config
+          grep -x 'CONFIG_POCKETPET_MOTION_SLEEP=y' build/reva/app/zephyr/.config
+          grep -x 'CONFIG_SOC_FLASH_NRF_PARTIAL_ERASE_MS=2' build/reva-companion/zephyr/.config
+          grep -x 'CONFIG_SPI_COMPLETION_TIMEOUT_TOLERANCE=2' build/reva-companion/zephyr/.config
+          grep -x 'CONFIG_NRFX_GPPI=y' build/reva-companion/zephyr/.config
+          for option in SERIAL CONSOLE LOG; do
+            grep -x "# CONFIG_${option} is not set" build/reva-replay/zephyr/.config
+          done
+      - name: Build the two RQ3 measurement images
+        run: |
+          for schedule in fixed switching; do
+            config=measurement.conf
+            if [[ $schedule == fixed ]]; then config+=";rq3-fixed.conf"; fi
+            west build -b "$BOARD" -d "build/rq3-$schedule" pocketpet/firmware/app -- \
+              "-DEXTRA_CONF_FILE=$config" -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+          done
+      - name: Build the RC clock image
+        run: >
+          west build -b "$BOARD" -d build/clock-rc pocketpet/firmware/app --
+          -DEXTRA_CONF_FILE=clock-rc.conf
+          -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+      - name: Build without PPK2 markers
+        run: >
+          west build -b "$BOARD" -d build/no-markers pocketpet/firmware/app --
+          -DCONFIG_POCKETPET_PPK2_MARKERS=n
+          -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+      - name: Check each image has the intended configuration
+        run: |
+          grep -x 'CONFIG_POCKETPET_INKY=y' build/companion/zephyr/.config
+          grep -x 'CONFIG_LS0XX=y' build/companion/zephyr/.config
+          grep -x 'CONFIG_CLOCK_CONTROL_NRF_K32SRC_XTAL=y' build/default/app/zephyr/.config
+          grep -x 'CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y' build/clock-rc/app/zephyr/.config
+          grep -x 'CONFIG_POCKETPET_PPK2_MARKERS=y' build/default/app/zephyr/.config
+          grep -x '# CONFIG_POCKETPET_PPK2_MARKERS is not set' build/no-markers/app/zephyr/.config
+          default_config=build/rq3-switching/app/zephyr/.config
+          fixed_config=build/rq3-fixed/app/zephyr/.config
+          grep -x '# CONFIG_POCKETPET_ADV_FIXED_RATE is not set' "$default_config"
+          grep -x 'CONFIG_POCKETPET_ADV_FIXED_RATE=y' "$fixed_config"
+          initial=$(sed -n 's/^CONFIG_POCKETPET_ADV_FAST_INTERVAL=//p' "$default_config")
+          switching=$(sed -n 's/^CONFIG_POCKETPET_ADV_SLOW_INTERVAL=//p' "$default_config")
+          test "$switching" -gt "$initial"
+          grep -x "CONFIG_POCKETPET_ADV_FAST_INTERVAL=$initial" "$fixed_config"
+          grep -x "CONFIG_POCKETPET_ADV_SLOW_INTERVAL=$initial" "$fixed_config"
+      - name: Build both RQ2 intervals on each clock
+        run: |
+          for clock in xtal rc; do
+            for interval in short long; do
+              config="measurement.conf;rq2-${interval}.conf"
+              if [[ $clock == rc ]]; then config+=";clock-rc.conf"; fi
+              out="build/rq2-$clock-$interval"
+              west build -b "$BOARD" -d "$out" pocketpet/firmware/app -- \
+                "-DEXTRA_CONF_FILE=$config" -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y
+              grep -x 'CONFIG_POCKETPET_RQ2=y' "$out/app/zephyr/.config"
+              expected=24
+              if [[ $interval == long ]]; then expected=96; fi
+              for bound in MIN MAX; do
+                grep -x "CONFIG_BT_PERIPHERAL_PREF_${bound}_INT=$expected" "$out/app/zephyr/.config"
+              done
+              grep -x 'CONFIG_BT_PERIPHERAL_PREF_LATENCY=0' "$out/app/zephyr/.config"
+              grep -x 'CONFIG_BT_CTLR_TX_PWR_DBM=0' "$out/app/zephyr/.config"
+              grep -x "CONFIG_CLOCK_CONTROL_NRF_K32SRC_${clock^^}=y" "$out/app/zephyr/.config"
+            done
+          done
+      - name: Check the measurement images have no serial driver
+        run: |
+          for config in build/rq{2,3}-*/app/zephyr/.config; do
+            for option in SERIAL CONSOLE LOG; do
+              grep -x "# CONFIG_${option} is not set" "$config"
+            done
+          done
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: Run virtual bench and target builds
+        run: |
+          export BENCH_BUILD_DIR="$PWD/build/bench"
+          export BMA400_API_DIR="$(west list bma400-api -f '{abspath}')"
+          export TRIAL_SOURCE="$BENCH_BUILD_DIR/smoke.c"
+          mkdir -p "$BENCH_BUILD_DIR"
+          uv run --project pocketpet/experiments/analysis --locked pocketpet-analysis \
+            compile-schedule pocketpet/experiments/workloads/replay-smoke.schedule.json \
+            --pulse-ms 5 -o "$TRIAL_SOURCE"
+          bash pocketpet/firmware/tests/verify-bench.sh

@@ -1,0 +1,8 @@
+/ {
+    aliases { pocketpet-panel = &test_panel; };
+    test_panel: recording-display {
+        compatible = "pocketpet,recording-display";
+        width = <32>;
+        height = <16>;
+    };
+};

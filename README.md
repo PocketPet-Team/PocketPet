@@ -3,7 +3,7 @@
 An embedded virtual pet in keychain and fridge-magnet form factor with companion mobile experiences and low-power hardware/firmware co-design research at UC Irvine (UCI UROP Research Experience Fellowship, 2026–2027).
 
 > **Project Status: Early setup (pre-prototype).**
-> The [compact-revA schematic and pinout](hardware/pcb/compact-revA/README.md), routed PCB and [China-site manufacturing files](hardware/pcb/compact-revA/manufacturing/README.md) are available for pilot fabrication. Hardware bring-up, production firmware, companion app code and measured power datasets are pending on this branch. Hardware choices, research protocols, and timelines described below reflect working engineering plans subject to faculty-mentor review and pilot calibration.
+> The portable C pet state machine, advertising policy, and sync policy run on a Mac with scripted replays and unit tests. A Zephyr application that uses them builds for the nRF52840 DK but has not run on hardware yet. The [compact-revA schematic and pinout](hardware/pcb/compact-revA/README.md), routed PCB and [China-site manufacturing files](hardware/pcb/compact-revA/manufacturing/README.md) are available for pilot fabrication. Hardware bring-up and measured power datasets are pending. Hardware choices, research protocols, and timelines described below reflect working engineering plans subject to faculty-mentor review and pilot calibration.
 
 ## Overview & Engineering Targets
 
@@ -19,12 +19,14 @@ PocketPet aims to combine responsive physical interactions (button presses, moti
 
 ## Software Stack
 
+The [daily companion](docs/companion.md) adds one-button care, motion gestures, synchronized pet state, nearby Find and delayed separation alerts. Its optional firmware profile and iPhone settings support matched polling and interrupt experiments.
+
 This stack is the starting point for the first prototype.
 
 | Component | Stack | Role |
 | --- | --- | --- |
 | [Tag firmware](firmware/README.md) | C, Nordic nRF Connect SDK (NCS), and its bundled Zephyr RTOS | Zephyr provides BLE, timers, GPIO interrupts, and power management. Keep the pet state machine portable C so it can be tested on a Mac and built into the nRF52840 firmware. Pin the NCS and toolchain versions when setting up the firmware build. |
-| [iPhone test app](apps/README.md) | Swift, Core Bluetooth, and SwiftUI | Discover and connect to the tag, send Find requests, receive events, and export trial logs. Record the negotiated BLE connection interval on the tag for power comparisons. |
+| [iPhone test app](apps/README.md) | Swift, Core Bluetooth, and SwiftUI | Replay synthetic trials or record a live bench session with service discovery, reconnection, State notifications, Find writes and RQ2 reads. Real-link acceptance is pending. |
 | [Experiment tooling](experiments/README.md) | Python and CSV | Replay timestamped workloads, integrate current traces exported from the Nordic PPK2, and compare charge use and response times across firmware configurations. |
 
 Use event-driven updates so the tag can idle between interactions. Compute time-dependent pet state from elapsed time and schedule a timer when a state change must happen at a specific time. Prioritize button feedback and Find requests, batch routine BLE transfers within the state-freshness limit, and maintain the LCD's required VCOM inversion when retaining a resting image.
@@ -65,13 +67,16 @@ PocketPet/
 ├── docs/                     # System architecture and technical specifications
 │   ├── README.md
 │   └── architecture.md
-├── firmware/                 # nRF52840 embedded firmware (Zephyr / nRF Connect SDK)
+├── firmware/                 # Portable pet state machine, host replay, and planned nRF52840 firmware
+│   ├── app/                  # Zephyr application for the nRF52840 DK
+│   ├── core/                 # Portable C pet state machine, advertising policy, and sync policy
+│   ├── host/                 # CMake replays and tests
 │   └── README.md
 ├── hardware/                 # KiCad schematics/PCBs, 3D-printed enclosure CAD, bench wiring
 │   └── README.md
 ├── apps/                     # iOS / macOS companion and BLE test harness applications
 │   └── README.md
-└── experiments/              # Workload traces, STM32 replay triggers, PPK2 analysis scripts
+└── experiments/              # Workload traces, STM32 replay triggers, PPK2 analysis scripts, desktop BLE client
     └── README.md
 ```
 
