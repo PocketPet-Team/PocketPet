@@ -1,0 +1,10 @@
+/*
+ * Compact revA bench replay: wake on the optocoupler input J3.3 instead of the
+ * BMA400's INT1. The sensor stays configured and sensing. Its interrupt pin
+ * keeps its normal polarity and is not a wake source in this image.
+ */
+/ {
+	aliases {
+		pocketpet-wake = &replay_motion;
+	};
+};

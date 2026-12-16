@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import glob
+import io
 import json
 import re
 from dataclasses import dataclass
@@ -17,8 +18,10 @@ from typing import Any
 
 import numpy as np
 
+from pocketpet_analysis import rq3
 from pocketpet_analysis import schedule as schedules
-from pocketpet_analysis.manifest import ROLES, parse_markers, parse_metadata
+from pocketpet_analysis.manifest import ROLES, board_marker_map, parse_markers, parse_metadata
+from pocketpet_analysis.output import write_new_files
 from pocketpet_analysis.schedule import Schedule
 from pocketpet_analysis.stats import MIN_FORMAL_PAIRS
 
@@ -53,6 +56,7 @@ class Definition:
     metadata: dict[str, Any]
     markers: dict[str, Any] | None
     schedules: dict[str, Schedule] | None
+    candidate_controls: dict[str, dict]
 
 
 @dataclass(frozen=True)
@@ -108,16 +112,7 @@ def write_run_files(definition: Definition, out_dir: Path) -> list[Path]:
     recorded during its run.
     """
     runs = planned_runs(definition)
-    plan_path = out_dir / PLAN_FILE
-    manifest_paths = [out_dir / f"{run.run_id}.json" for run in runs]
-    existing = [path.name for path in (plan_path, *manifest_paths) if path.exists()]
-    if existing:
-        raise ValueError(
-            f"{out_dir} already has {len(existing)} of these files, starting with {existing[0]}"
-        )
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    with plan_path.open("w", encoding="utf-8", newline="") as handle:
+    with io.StringIO(newline="") as handle:
         writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(PLAN_COLUMNS)
         for run in runs:
@@ -136,9 +131,12 @@ def write_run_files(definition: Definition, out_dir: Path) -> list[Path]:
                     duration_s,
                 ]
             )
-    for run, path in zip(runs, manifest_paths, strict=True):
-        path.write_text(json.dumps(_manifest(definition, run), indent=2) + "\n", encoding="utf-8")
-    return [plan_path, *manifest_paths]
+        files = [(PLAN_FILE, handle.getvalue())]
+    files.extend(
+        (f"{run.run_id}.json", json.dumps(_manifest(definition, run), indent=2) + "\n")
+        for run in runs
+    )
+    return write_new_files(out_dir, files)
 
 
 def _manifest(definition: Definition, run: PlannedRun) -> dict[str, Any]:
@@ -159,6 +157,10 @@ def _manifest(definition: Definition, run: PlannedRun) -> dict[str, Any]:
     }
     if definition.markers is not None:
         manifest["markers"] = definition.markers
+    if run.role == "candidate":
+        manifest["metadata"].update(definition.candidate_controls.get(run.condition, {}))
+    if definition.rq.upper() == "RQ3" and definition.metadata["phase"] == "formal-frozen":
+        rq3.expected_return_phase(manifest["metadata"], run.role, run.condition, run.run_id)
     return manifest
 
 
@@ -193,11 +195,22 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> Definition:
     )
     if not conditions:
         raise ValueError("conditions must list at least one condition")
-    if len({condition for condition, _ in conditions}) != len(conditions):
+    if len({condition.lower() for condition, _ in conditions}) != len(conditions):
         raise ValueError("condition names must be distinct")
     if any(not isinstance(workload, str) or not workload for _, workload in conditions):
         raise ValueError("each condition needs a workload name")
 
+    candidate_controls = {}
+    if rq.upper() == "RQ3":
+        for entry in raw["conditions"]:
+            controls = {
+                key: raw["candidate"][key]
+                for key in ("adv_fast_duration_ms", "slow_adv_interval_units")
+                if key in raw["candidate"]
+            }
+            if "candidate_return_phase" in entry:
+                controls["candidate_return_phase"] = entry["candidate_return_phase"]
+            candidate_controls[entry["condition"]] = controls
     return Definition(
         rq=rq,
         pairs=pairs,
@@ -207,8 +220,11 @@ def _parse(raw: dict[str, Any], base_dir: Path) -> Definition:
         firmware_shas=firmware_shas,
         conditions=conditions,
         metadata=metadata,
-        markers=_markers(raw, base_dir),
+        markers=board_marker_map(
+            _markers(raw, base_dir), metadata["board_rev"], rq.upper() in {"RQ2", "RQ4"}
+        ),
         schedules=_schedules(raw, base_dir, conditions),
+        candidate_controls=candidate_controls,
     )
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -121,6 +122,20 @@ def sweep(
     ]
 
 
+def interrupt_times(recording: Path, duration_ms: float) -> list[float]:
+    """Load original wake times, before rounding or filtering for replay."""
+    with recording.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if "time_ms" not in (reader.fieldnames or ()):
+            raise ValueError(f"{recording.name} has no time_ms column")
+        times = [float(row["time_ms"]) for row in reader]
+    if any(not math.isfinite(t) or not 0 <= t < duration_ms for t in times):
+        raise ValueError("trigger times must lie inside the run")
+    if any(b < a for a, b in zip(times, times[1:], strict=False)):
+        raise ValueError(f"{recording.name} is not in time order")
+    return times
+
+
 def from_recording(
     recording: Path, *, schedule_id: str, duration_s: float, min_gap_ms: int
 ) -> Schedule:
@@ -130,13 +145,8 @@ def from_recording(
     the recording and in order. A trigger closer than ``min_gap_ms`` to the one kept
     before it is dropped, and the schedule's source says how many were.
     """
-    with recording.open(encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
-        if "time_ms" not in (reader.fieldnames or ()):
-            raise ValueError(f"{recording.name} has no time_ms column")
-        recorded = [round(float(row["time_ms"])) for row in reader]
-    if any(later < earlier for earlier, later in zip(recorded, recorded[1:], strict=False)):
-        raise ValueError(f"{recording.name} is not in time order")
+    duration_ms = _whole_ms(duration_s)
+    recorded = [round(t) for t in interrupt_times(recording, duration_ms)]
 
     kept: list[int] = []
     for time in recorded:
@@ -152,7 +162,7 @@ def from_recording(
         "recorded_triggers": len(recorded),
         "dropped_triggers": len(recorded) - len(kept),
     }
-    return _checked(Schedule(schedule_id, _whole_ms(duration_s), min_gap_ms, tuple(kept), source))
+    return _checked(Schedule(schedule_id, duration_ms, min_gap_ms, tuple(kept), source))
 
 
 def save(schedule: Schedule, directory: Path) -> Path:
@@ -214,3 +224,30 @@ def _checked(schedule: Schedule) -> Schedule:
     if times and not (0 <= times[0] and times[-1] < schedule.duration_ms):
         raise ValueError("trigger times must lie inside the run")
     return schedule
+
+
+def replay_source(schedule: Schedule, pulse_ms: int) -> str:
+    """Emit a flash-resident schedule for the replay controller's C11 cursor."""
+    if not 0 < pulse_ms <= 0xFFFFFFFF or schedule.duration_ms > 0xFFFFFFFF:
+        raise ValueError("duration and pulse width must fit the rig's 32-bit millisecond clock")
+    times = schedule.times_ms
+    if times and (
+        times[-1] + pulse_ms > schedule.duration_ms
+        or any(b - a <= pulse_ms for a, b in zip(times, times[1:], strict=False))
+    ):
+        raise ValueError("each pulse must finish inside the run with a low gap before the next")
+    lines = ['#include "replay.h"', ""]
+    if times:
+        lines.append("static const uint32_t starts_ms[] = {")
+        for i in range(0, len(times), 8):
+            lines.append("    " + ", ".join(f"{t}U" for t in times[i : i + 8]) + ",")
+        lines.extend(["};", ""])
+    lines += [
+        "const struct replay_schedule trial_schedule = {",
+        f"    .duration_ms = {schedule.duration_ms}U,",
+        f"    .pulse_ms = {pulse_ms}U,",
+        f"    .count = {len(times)}U,",
+        f"    .starts_ms = {'starts_ms' if times else 'NULL'},",
+        "};",
+    ]
+    return "\n".join(lines) + "\n"

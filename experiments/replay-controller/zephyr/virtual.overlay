@@ -1,0 +1,23 @@
+/* Compile and emulator fixture only. These pins have no physical routing. */
+#include <zephyr/dt-bindings/gpio/gpio.h>
+/ {
+    aliases {
+        rig-trigger = &virtual_trigger;
+        rig-arm = &virtual_arm;
+    };
+
+    virtual_gpio: gpio-emulator {
+        compatible = "zephyr,gpio-emul";
+        gpio-controller;
+        #gpio-cells = <2>;
+        ngpios = <2>;
+        rising-edge;
+        falling-edge;
+    };
+
+    rig-fixture {
+        compatible = "gpio-leds";
+        virtual_trigger: trigger { gpios = <&virtual_gpio 0 GPIO_ACTIVE_HIGH>; };
+        virtual_arm: arm { gpios = <&virtual_gpio 1 GPIO_ACTIVE_HIGH>; };
+    };
+};

@@ -1,0 +1,254 @@
+menu "PocketPet"
+
+config POCKETPET_COMPANION
+	bool "Enable durable pet care and encrypted companion commands"
+	depends on SETTINGS && BT_SMP && BT_SETTINGS
+	help
+	  Build the daily-use profile with companion.conf. The research bench
+	  keeps its original GATT service and flash workload by default.
+
+if POCKETPET_COMPANION
+config POCKETPET_MEAL_PORTION
+	int "Fullness points per meal"
+	range 1 100
+	default 25
+
+config POCKETPET_DIGESTION_S
+	int "Seconds per point of fullness lost"
+	range 1 86400
+	default 600
+
+config POCKETPET_MEAL_FEEDBACK_MS
+	int "Pet reaction duration (ms)"
+	range 50 10000
+	default 900
+
+config POCKETPET_HOLD_MS
+	int "Hold time for a local meal (ms)"
+	range 250 5000
+	default 800
+
+config POCKETPET_HUNGRY_AT
+	int "Hungry at or below this fullness"
+	range 0 99
+	default 25
+
+config POCKETPET_NAP_S
+	int "Idle time before sleep (s)"
+	range 1 86400
+	default 120
+
+config POCKETPET_MOTION_COOLDOWN_MS
+	int "Minimum interval between motion reactions (ms)"
+	range 100 60000
+	default 10000
+
+config POCKETPET_TILT_THRESHOLD
+	int "Minimum dominant X tilt (BMA400 raw counts, 2 g range)"
+	range 1 2047
+	default 512
+
+config POCKETPET_TILT_WINDOW_MS
+	int "Time allowed between opposite tilts (ms)"
+	range 100 10000
+	default 2500
+endif
+
+config POCKETPET_RQ2
+	bool "Use a single preferred BLE interval for an RQ2 trial"
+	depends on BT_GAP_AUTO_UPDATE_CONN_PARAMS && BT_GAP_PERIPHERAL_PREF_PARAMS
+	help
+	  Let the Zephyr peripheral request its preferred interval on each link.
+	  Log the active interval so the operator can identify a phone override.
+
+# The defaults below make the application run. They are not pilot values; RQ3
+# fixes the intervals and the switch time during pilot runs.
+
+config POCKETPET_ADV_FAST_INTERVAL
+	int "Fast advertising interval (0.625 ms units)"
+	range 32 16384
+	default 160
+	help
+	  Initial interval for both advertising policies. 160 units is 100 ms.
+
+config POCKETPET_ADV_FIXED_RATE
+	bool "Keep advertising at the initial interval"
+	help
+	  Select the RQ3 fixed-rate baseline. Advertising uses the fast
+	  interval for the entire separation and does not arm the switch timer.
+
+config POCKETPET_ADV_SLOW_INTERVAL
+	int "Slow advertising interval (0.625 ms units)" if !POCKETPET_ADV_FIXED_RATE
+	range 32 16384
+	default POCKETPET_ADV_FAST_INTERVAL if POCKETPET_ADV_FIXED_RATE
+	default 1600
+	help
+	  Interval used after the fast period when fixed-rate advertising is
+	  disabled. 1600 units is 1 s.
+
+config POCKETPET_ADV_FAST_DURATION_MS
+	int "Time at the fast interval before switching (ms)"
+	range 1 4294967
+	default 30000
+
+config POCKETPET_ROUTINE_SYNC_PERIOD_S
+	int "Routine state sync period (s)"
+	range 1 86400
+	default 300
+	help
+	  How often a routine state update becomes due.
+
+config POCKETPET_SYNC_MAX_HOLD_MS
+	int "Longest a routine update may wait to share a transfer (ms)"
+	range 0 86400000
+	default 0
+	help
+	  0 sends every routine update when it is due, which is the unbatched
+	  baseline for RQ4. A larger value holds an update for up to that long
+	  so later updates, or a Find exchange, share its transfer. RQ4 sets
+	  the freshness limit this value must respect.
+
+config POCKETPET_PANEL
+	bool "Render bench frames on the pocketpet-panel devicetree alias"
+	default y if $(dt_alias_enabled,pocketpet-panel)
+	select DISPLAY
+	help
+	  Updates on boot, button and routine state ticks. Supply a byte-aligned
+	  monochrome panel with driver-managed VCOM in the board overlay.
+
+config POCKETPET_MEMORY_LCD
+	def_bool POCKETPET_PANEL && DT_HAS_POCKETPET_SHARP_MEMORY_LCD_ENABLED
+	select SPI
+	select NRFX_GPPI if BOARD_POCKETPET_COMPACT_REVA
+	help
+	  Drive the panel through the application's serial link, which keeps
+	  COM inversion on a fixed schedule during pixel writes and can stop
+	  its bus traffic before the panel supply is switched off.
+
+config POCKETPET_PANEL_REFRESH_S
+	int "Rewrite a held frame after this many seconds"
+	depends on POCKETPET_PANEL
+	range 1 7140 if DT_HAS_POCKETPET_SHARP_MEMORY_LCD_ENABLED
+	range 0 7200
+	default 3600 if DT_HAS_SHARP_LS0XX_ENABLED || DT_HAS_POCKETPET_SHARP_MEMORY_LCD_ENABLED
+	default 0
+	help
+	  A SHARP Memory LCD needs its static image rewritten within two
+	  hours. The panel code rewrites the last frame once this long has
+	  passed without a pixel write, whichever profile drew it. The serial
+	  SHARP link reserves a minute for LF-clock error and frame delivery.
+	  Use 0 only for panels without a rewrite requirement.
+
+config POCKETPET_INKY
+	def_bool POCKETPET_COMPANION && POCKETPET_PANEL
+	depends on $(dt_node_int_prop_int,pocketpet-panel,width) = 144
+	depends on $(dt_node_int_prop_int,pocketpet-panel,height) = 168
+
+config POCKETPET_DISPLAY_RETAIN
+	bool "Retain an unchanged frame at routine ticks"
+	depends on POCKETPET_PANEL
+	help
+	  Skip writes only when the last successful frame already shows the
+	  desired image. Leave disabled for the matched redraw baseline.
+
+config POCKETPET_MOTION
+	bool "Enable BMA400 acquisition through the pocketpet-motion alias"
+	select I2C
+
+config POCKETPET_MOTION_SLEEP
+	def_bool $(dt_alias_enabled,pocketpet-sensor-irq) && !POCKETPET_MOTION
+	select I2C
+
+if POCKETPET_MOTION
+
+config POCKETPET_MOTION_POLL
+	bool "Poll BMA400 status and acceleration instead of waiting for the wake input"
+
+config POCKETPET_MOTION_POLL_MS
+	int "Polling period in milliseconds"
+	range 1 60000
+	default 100
+
+config POCKETPET_MOTION_THRESHOLD
+	int "Generic interrupt threshold in BMA400 register units"
+	range 1 255
+	default 10
+
+config POCKETPET_MOTION_DURATION
+	int "Generic interrupt duration in filter samples"
+	range 1 65535
+	default 1
+
+if POCKETPET_COMPANION
+config POCKETPET_BAG_MIN_GAP_MS
+	int "Minimum separation of two bag activity events (ms)"
+	range 1 1000
+	default 150
+
+config POCKETPET_BAG_WINDOW_MS
+	int "Maximum separation of two bag activity events (ms)"
+	range POCKETPET_BAG_MIN_GAP_MS 10000
+	default 1500
+
+config POCKETPET_BAG_WATCH
+	def_bool !POCKETPET_MOTION_POLL || POCKETPET_MOTION_POLL_MS <= POCKETPET_BAG_WINDOW_MS
+	help
+	  Select candidate motion profiles. The build also checks that a whole
+	  number of polling periods fits between the minimum and maximum gap
+	  before including the GATT service.
+endif
+
+config POCKETPET_MOTION_CAPTURE
+	bool "Collect wake times in RAM for post-run serial export"
+	depends on SHELL
+
+config POCKETPET_WAKE_CAPACITY
+	int "Maximum retained wake timestamps"
+	depends on POCKETPET_MOTION_CAPTURE
+	range 1 4096
+	default 512
+
+endif
+
+config POCKETPET_MOTOR
+	bool "Play Find feedback on a DRV2605 ERM actuator"
+	select I2C
+	select HAPTICS
+
+config POCKETPET_HAPTIC_INTERLOCK
+	def_bool POCKETPET_MOTOR && DT_HAS_POCKETPET_HAPTIC_GATE_ENABLED
+	select FLASH
+	select FLASH_MAP
+	select FLASH_PAGE_LAYOUT
+	select NVS
+	select SETTINGS
+
+if POCKETPET_MOTOR
+config POCKETPET_ERM_LIBRARY
+	int "ERM waveform library"
+	range 1 5
+	default 1
+config POCKETPET_ERM_EFFECT
+	int "ROM effect index"
+	range 1 123
+	default 1
+endif
+
+config POCKETPET_FIND_INDICATION_MS
+	int "Find indication length (ms)"
+	default 500
+	help
+	  How long the stand-in for the haptic motor stays on.
+
+config POCKETPET_PPK2_MARKERS
+	bool "Drive PPK2 logic markers"
+	default y
+	depends on DT_HAS_POCKETPET_PPK2_MARKERS_ENABLED
+	help
+	  Drive the operating state and event lines described in
+	  docs/ppk2-markers.md so a PPK2 capture can be split by state. Needs
+	  a devicetree node with the pocketpet,ppk2-markers compatible.
+
+endmenu
+
+source "Kconfig.zephyr"
