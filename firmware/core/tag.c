@@ -13,6 +13,11 @@ struct tag_actions tag_dispatch(struct tag *tag, enum tag_event event,
 {
     struct tag_actions actions = {0};
     switch (event) {
+    case TAG_TOUCH_DOWN:
+    case TAG_LOCAL_MEAL:
+    case TAG_COMPANION_RETURNED:
+        /* The companion worker applies these to the care model. */
+        break;
     case TAG_CAN_ADVERTISE:
         if (!tag->pet.connected) {
             adv_policy_step(&tag->advertising, ADV_EVENT_LINK_LOST, now_ms, &actions.advertising);

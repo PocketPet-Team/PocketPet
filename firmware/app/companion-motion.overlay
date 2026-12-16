@@ -1,0 +1,21 @@
+/* nRF52840 DK breakout wiring: I2C on the Arduino SDA/SCL pins, BMA400 INT1
+ * on header D7 (P1.08). The compact board has a different GPIO map. */
+/ {
+    aliases {
+        pocketpet-motion = &pet_accelerometer;
+        pocketpet-wake = &pet_motion_irq;
+    };
+    pet-inputs {
+        compatible = "gpio-keys";
+        pet_motion_irq: motion-irq {
+            gpios = <&gpio1 8 GPIO_ACTIVE_HIGH>;
+        };
+    };
+};
+
+&i2c0 {
+    status = "okay";
+    pet_accelerometer: accelerometer@14 {
+        reg = <0x14>;
+    };
+};

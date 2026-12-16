@@ -2,6 +2,40 @@ import Foundation
 
 enum MealResult: UInt8, Codable { case none, ate, full }
 enum KeychainPower: UInt8, Codable { case unavailable, normal, low }
+enum CareDelivery: String { case read, notification }
+
+enum HapticAvailability {
+  static let inhibitATTCode = 0x80
+  static let recoveryInstructions =
+    "Disconnect all tag power and let the rail discharge. Hold the button while reconnecting power. After 2 seconds, release it, hold again for 3 seconds, then release. Keep power connected until the first Find finishes."
+  case legacy, subscribing, checking, ready, unavailable, subscriptionFailed, powerCycle
+
+  var permitsFind: Bool { self == .legacy || self == .ready }
+
+  mutating func discovered(supported: Bool) {
+    if self != .powerCycle { self = supported ? .subscribing : .legacy }
+  }
+
+  // Read the initial value only once Core Bluetooth can deliver later interlocks.
+  mutating func subscriptionChanged(enabled: Bool) -> Bool {
+    guard self != .powerCycle else { return false }
+    self = enabled ? .checking : .subscriptionFailed
+    return enabled
+  }
+
+  mutating func receive(_ bytes: [UInt8], notifying: Bool) {
+    // On a single link, even a late read cannot clear a reported interlock.
+    guard self != .powerCycle else { return }
+    if bytes == [1, 1] {
+      self = .powerCycle
+      return
+    }
+    guard notifying else { self = .subscriptionFailed; return }
+    // A queued read can arrive after subscription loss or rediscovery.
+    guard self == .checking || self == .ready || self == .unavailable else { return }
+    self = bytes == [1, 0] ? .ready : .unavailable
+  }
+}
 
 enum PetPhase: UInt8, Codable, CaseIterable {
   case content, hungry, asleep, attentive, petted, eating, full, exploring, playing
@@ -21,6 +55,32 @@ enum PetPhase: UInt8, Codable, CaseIterable {
   }
 }
 
+/// The phone's link to its keychain. Views pick the indicator from the case
+/// and show `title` beside it.
+enum CompanionLink: Equatable {
+  case unpaired, searching, looking, connecting, reconnecting, connected, paused
+  case unavailable(String)
+
+  var title: String {
+    switch self {
+    case .unpaired: return "Choose your keychain"
+    case .searching: return "Searching nearby…"
+    case .looking: return "Looking for your keychain"
+    case .connecting: return "Connecting…"
+    case .reconnecting: return "Reconnecting…"
+    case .connected: return "Connected"
+    case .paused: return "Paused for live bench session"
+    case .unavailable(let reason): return reason
+    }
+  }
+}
+
+/// A line shown under the care actions. A problem needs the owner to act or retry.
+struct CompanionMessage: Equatable {
+  let text: String
+  var problem = false
+}
+
 struct CareReading: Equatable, Codable {
   let mood: UInt8
   let fullness: UInt8
@@ -31,6 +91,13 @@ struct CareReading: Equatable, Codable {
   let power: KeychainPower
 
   var nextMeal: UInt32 { sequence == .max ? 1 : sequence + 1 }
+
+  func traceFields(source: CareDelivery) -> [String: Any] {
+    [
+      "source": source.rawValue, "sequence": sequence, "fullness": fullness,
+      "mood": mood, "phase": phase.rawValue, "revision": revision, "power": power.rawValue,
+    ]
+  }
 
   init(bytes: [UInt8]) throws {
     guard bytes.count == 14 else { throw PacketError.length }
@@ -57,6 +124,26 @@ struct CareReading: Equatable, Codable {
 
   static func feed(_ sequence: UInt32) -> Data {
     Data([1] + (0..<4).map { UInt8(truncatingIfNeeded: sequence >> (8 * $0)) })
+  }
+}
+
+/// Read requests and notifications can finish out of order on the same link.
+struct CareReadings {
+  private var latest: CareReading?
+  private(set) var current: CareReading?
+
+  var batteryLow: Bool { latest?.power == .low }
+
+  mutating func receive(_ value: CareReading) -> Bool {
+    if let latest, !value.follows(latest) { return false }
+    latest = value
+    current = value
+    return true
+  }
+
+  mutating func invalidate() {
+    // Hide the stale snapshot, retaining ordering and the battery warning for this link.
+    current = nil
   }
 }
 
@@ -100,6 +187,39 @@ struct LastPlace: Codable {
   let measured: Date
 }
 
+enum BagWatchPhase: UInt8 { case off, settling, watching, moved }
+
+struct BagWatchCommand {
+  let session: UInt32
+  let quietSeconds: UInt8
+
+  var data: Data {
+    Data([1, quietSeconds] + (0..<4).map { UInt8(truncatingIfNeeded: session >> (8 * $0)) })
+  }
+}
+
+struct BagWatchReading: Equatable {
+  let phase: BagWatchPhase
+  let session: UInt32
+  let quietSeconds: UInt8
+
+  init?(_ bytes: [UInt8]) {
+    guard bytes.count == 7, bytes[0] == 1, let phase = BagWatchPhase(rawValue: bytes[1]) else {
+      return nil
+    }
+    let session = bytes[3...6].enumerated().reduce(UInt32(0)) {
+      $0 | UInt32($1.element) << (8 * $1.offset)
+    }
+    guard
+      phase == .off
+        ? (session == 0 && bytes[2] == 0) : (session != 0 && (1...60).contains(bytes[2]))
+    else { return nil }
+    self.phase = phase
+    self.session = session
+    quietSeconds = bytes[2]
+  }
+}
+
 struct RememberedKeychain: Codable {
   let id: UUID
   var lastSeen: Date?
@@ -108,6 +228,20 @@ struct RememberedKeychain: Codable {
   var pendingMeal: UInt32?
   var place: LastPlace?
   var notificationID: String?
+  var bagSession: UInt32?
+  var alertedBagSession: UInt32?
+
+  func monitors(_ reading: BagWatchReading) -> Bool {
+    linked && reading.phase != .off && reading.session == bagSession
+  }
+
+  mutating func claimBagAlert(_ reading: BagWatchReading) -> Bool {
+    guard monitors(reading), reading.phase == .moved,
+      alertedBagSession != reading.session
+    else { return false }
+    alertedBagSession = reading.session
+    return true
+  }
 
   mutating func connected(at date: Date) {
     linked = true
@@ -118,6 +252,7 @@ struct RememberedKeychain: Codable {
   /// Only a previously established link starts a loss episode. Failed retries
   /// never extend the grace period or create a second notification.
   mutating func disconnected(at date: Date) -> Bool {
+    bagSession = nil
     guard linked else { return false }
     linked = false
     lastSeen = date
@@ -126,6 +261,7 @@ struct RememberedKeychain: Codable {
   }
 
   mutating func unavailable() {
+    bagSession = nil
     linked = false
     loss = nil
   }

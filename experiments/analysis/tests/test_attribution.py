@@ -150,6 +150,22 @@ def test_separate_channel_columns_and_missing_logic_columns(tmp_path):
         attribute_charge(read_capture(bare), MARKERS)
 
 
+@pytest.mark.parametrize("columns", [["D1"], [f"D{i}" for i in range(8)]])
+def test_redundant_logic_columns_must_agree_on_each_row(tmp_path, columns):
+    header = ",".join(["Timestamp(ms)", "Current(uA)", "D0-D7", *columns])
+    bits = "1X0-1000"
+    split = [bits[int(name[1:])] for name in columns]
+    first = ",".join(["0", "10", bits, *split])
+    path = write_export(tmp_path / "both.csv", [first], header)
+    (chunk,) = read_capture(path)
+    assert chunk.mixed[0] == 2 and chunk.undriven[0] == 8
+    split[columns.index("D1")] = "1"
+    second = ",".join(["1", "10", bits, *split])
+    write_export(path, [first, second], header)
+    with pytest.raises(ValueError, match="logic columns disagree on D1"):
+        list(read_capture(path, chunk_rows=1))
+
+
 def test_rejects_unusable_exports(tmp_path):
     no_time = write_export(tmp_path / "no_time.csv", ["10.000"], "Current(uA)")
     with pytest.raises(ValueError, match="Timestamp"):
@@ -164,6 +180,16 @@ def test_rejects_unusable_exports(tmp_path):
     bad_levels = write_export(tmp_path / "bad.csv", ["0,1.000,0000000Z", "1,1.000,00000000"])
     with pytest.raises(ValueError, match="characters other than"):
         list(read_capture(bad_levels))
+    long_field = write_export(tmp_path / "overlong.csv", ["0,10,000000001"])
+    with pytest.raises(ValueError, match="exactly eight"):
+        list(read_capture(long_field))
+    repeated = write_export(
+        tmp_path / "repeated.csv",
+        ["0,10,00000000,11111111"],
+        "Timestamp(ms),Current(uA),D0-D7,D0-D7",
+    )
+    with pytest.raises(ValueError, match="duplicate column"):
+        list(read_capture(repeated))
 
 
 def test_sample_period_override(tmp_path):

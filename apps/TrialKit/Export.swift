@@ -13,8 +13,7 @@ public struct TrialExport {
 extension TrialRecorder {
   /// Both files use the same virtual clock. All currents and metadata are fixtures.
   public func export() throws -> TrialExport {
-    guard isFinished, let end = events.last?.ms else { throw TrialError("Finish the trial first") }
-    let id = "synthetic-" + UUID().uuidString.lowercased()
+    guard let runID, let end = events.last?.ms else { throw TrialError("Finish the trial first") }
     var observations: [String: Any] = [:]
     if !separations.isEmpty {
       observations["rq3"] =
@@ -56,7 +55,7 @@ extension TrialRecorder {
       return record
     }
     let run: [String: Any] = [
-      "run_id": id, "capture": "synthetic.csv", "sample_period_s": 0.001,
+      "run_id": runID, "capture": "synthetic.csv", "sample_period_s": 0.001,
       "metadata": [
         "board_rev": "synthetic", "firmware_sha": "0000000", "supply_v": 3.7,
         "ambient_temp_c": 20, "phone_model": "mock", "os_version": "simulated",
@@ -82,7 +81,7 @@ extension TrialRecorder {
     return TrialExport(
       manifest: try JSONSerialization.data(
         withJSONObject: run,
-        options: [.prettyPrinted, .sortedKeys]), capture: Data(csv.utf8), runID: id)
+        options: [.prettyPrinted, .sortedKeys]), capture: Data(csv.utf8), runID: runID)
   }
 
   private func jsonTime(_ value: Int?) -> Any {

@@ -33,5 +33,9 @@ manifest:
         name-allowlist:
           - cmsis_6
           - hal_nordic
+          - mbedtls
+          - oberon-psa-crypto
           - nrfxlib
+          - segger
+          - tf-psa-crypto
           - zephyr

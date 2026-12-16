@@ -8,6 +8,8 @@
 struct display_frame {
     uint8_t mood;
     bool alternate;
+    uint8_t pose;
+    uint8_t food_marks;
 };
 
 struct display_cache {
