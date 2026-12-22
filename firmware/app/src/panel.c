@@ -450,6 +450,44 @@ int panel_inky(uint8_t mood, uint8_t fullness, enum inky_clip clip, uint32_t ela
     k_mutex_unlock(&lock);
     return err ? err : delay;
 }
+
+/* Seven-segment digits need no font. Bit n of a pattern lights segment n. */
+static void draw_digit(unsigned x, unsigned y, unsigned digit)
+{
+    enum { W = 16, H = 32, T = 4 };
+    static const struct { uint8_t x, y, w, h; } segments[] = {
+        {0, 0, W, T},                 /* top */
+        {W - T, 0, T, H / 2},         /* upper right */
+        {W - T, H / 2, T, H / 2},     /* lower right */
+        {0, H - T, W, T},             /* bottom */
+        {0, H / 2, T, H / 2},         /* lower left */
+        {0, 0, T, H / 2},             /* upper left */
+        {0, (H - T) / 2, W, T},       /* middle */
+    };
+    static const uint8_t patterns[10] = {
+        0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f,
+    };
+    for (size_t i = 0; i < ARRAY_SIZE(segments); ++i) {
+        if (patterns[digit] & BIT(i)) {
+            fill_rect(x + segments[i].x, y + segments[i].y, segments[i].w, segments[i].h);
+        }
+    }
+}
+
+int panel_passkey(uint32_t code)
+{
+    /* Two groups of three, padded with zeroes and centered. */
+    static const uint8_t column[6] = {10, 30, 50, 78, 98, 118};
+    k_mutex_lock(&lock, K_FOREVER);
+    memset(pixels, 0xff, sizeof(pixels));
+    for (size_t i = ARRAY_SIZE(column); i-- > 0; code /= 10U) {
+        draw_digit(column[i], HEIGHT / 2 - 16, code % 10U);
+    }
+    cache.valid = false;
+    int err = put_frame();
+    k_mutex_unlock(&lock);
+    return err;
+}
 #endif
 
 static int present(uint8_t mood, bool button, uint8_t pose, uint8_t food_marks)

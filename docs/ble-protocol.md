@@ -81,7 +81,20 @@ The [shared vectors](../apps/TrialKitTests/Fixtures/wire.json) exercise the C en
 
 ## Security
 
-The original bench profile permits unpaired State and Find. The companion profile requires encryption for Find, Care (including its subscription), Feed and Profile. It stores Bluetooth bonds and has one bond slot. State retains its original mood-only format on successful reads. Forgetting a selection in the phone app stops monitoring and clears its local record. Removing a system bond or reprovisioning a tag is separate.
+The original bench profile permits unpaired State and Find. The companion profile requires a paired phone for Find, Care (including its subscription), Snapshot, Feed, Profile and Bag watch. State and Haptic Status stay readable without pairing, and State retains its original mood-only format.
+
+| Companion rule | Behavior |
+| --- | --- |
+| New pairing | Accepted only within `CONFIG_POCKETPET_PAIRING_WINDOW_S` (60 s) of a press on the tag's button. One press admits one phone. LE Secure Connections only. |
+| With the Inky panel | The tag shows a random six-digit code and the phone enters it. The characteristics above require this authenticated pairing. A peer that cannot enter a code is refused. The compact board switches its panel off during a battery warning, so pairing needs a charged cell. |
+| Without the panel | The button press is the only confirmation. An active attacker in range at that moment can still intercept the pairing. |
+| One bond slot | A stored bond is never replaced by a new pairing. To change phones, or after the phone has forgotten the tag, [clear the pairing on the tag](companion.md#clear-the-pairing). |
+| Unsecured link | The tag drops a connection that has not reached the required security within `CONFIG_POCKETPET_UNSECURED_LINK_S` (20 s). An accepted pairing gets 60 s. A desktop client that only reads State is dropped too. |
+| Address | The tag advertises with a resolvable private address that changes every 15 minutes. |
+
+Dropping unsecured links limits how long a stranger holds the only connection. A peer that keeps reconnecting still competes with the owner's phone.
+
+Forgetting a selection in the phone app stops monitoring and clears its local record. The system bond on the iPhone and the bond on the tag are separate.
 
 ## Haptic status
 

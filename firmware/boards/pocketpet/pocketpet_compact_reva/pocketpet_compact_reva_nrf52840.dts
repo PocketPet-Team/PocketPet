@@ -41,6 +41,7 @@
 		pocketpet-motor = &pet_haptics;
 		pocketpet-panel = &pet_lcd;
 		pocketpet-battery-warning = &battery_warning;
+		watchdog0 = &wdt0;
 	};
 
 	inputs {

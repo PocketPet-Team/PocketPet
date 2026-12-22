@@ -14,7 +14,9 @@ set(wrapped bt_enable bt_le_adv_start bt_le_adv_stop)
 if(CONFIG_POCKETPET_COMPANION)
     target_sources(app PRIVATE replay.c)
     list(APPEND wrapped bt_conn_get_dst bt_conn_ref bt_conn_unref bt_conn_get_info
-                        settings_load_subtree bt_gatt_is_subscribed bt_gatt_notify_cb)
+                        settings_load_subtree bt_gatt_is_subscribed bt_gatt_notify_cb
+                        bt_unpair bt_conn_disconnect bt_conn_auth_cb_register
+                        bt_conn_auth_info_cb_register)
 else()
     target_sources(app PRIVATE boot.c)
     list(APPEND wrapped markers_set_pixel)

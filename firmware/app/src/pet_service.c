@@ -163,8 +163,11 @@ static void state_ccc_changed(const struct bt_gatt_attr *attr, uint16_t value)
 
 /*
  * The bench keeps its original open Find write. The companion profile
- * requires an encrypted link for commands.
+ * requires a paired phone for commands, as the care service does.
  */
+#define FIND_PERM (!IS_ENABLED(CONFIG_POCKETPET_COMPANION) ? BT_GATT_PERM_WRITE : \
+                   IS_ENABLED(CONFIG_POCKETPET_PASSKEY) ? BT_GATT_PERM_WRITE_AUTHEN : \
+                                                          BT_GATT_PERM_WRITE_ENCRYPT)
 BT_GATT_SERVICE_DEFINE(pet_service,
     BT_GATT_PRIMARY_SERVICE(&service_uuid),
     BT_GATT_CHARACTERISTIC(&state_uuid.uuid, BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY,
@@ -172,9 +175,7 @@ BT_GATT_SERVICE_DEFINE(pet_service,
     BT_GATT_CCC(state_ccc_changed, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
     BT_GATT_CHARACTERISTIC(&find_uuid.uuid,
                            BT_GATT_CHRC_WRITE | BT_GATT_CHRC_WRITE_WITHOUT_RESP,
-                           IS_ENABLED(CONFIG_POCKETPET_COMPANION) ? BT_GATT_PERM_WRITE_ENCRYPT :
-                                                                   BT_GATT_PERM_WRITE,
-                           NULL, write_find, NULL),
+                           FIND_PERM, NULL, write_find, NULL),
     IF_ENABLED(CONFIG_POCKETPET_RQ2,
         (BT_GATT_CHARACTERISTIC(&rq2_uuid.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ,
                                 read_rq2, NULL, NULL),

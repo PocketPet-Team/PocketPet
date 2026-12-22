@@ -29,8 +29,13 @@
 #include "tag_queue.h"
 #ifdef CONFIG_POCKETPET_COMPANION
 #include <zephyr/settings/settings.h>
+#include <zephyr/sys/reboot.h>
 #include "companion.h"
+#include "pairing.h"
 #include "pet_care.h"
+#include "watchdog.h"
+#else
+#include "press_filter.h"
 #endif
 
 LOG_MODULE_REGISTER(pocketpet, LOG_LEVEL_INF);
@@ -360,6 +365,7 @@ static void process_events(struct k_work *work)
 #ifdef CONFIG_POCKETPET_COMPANION
         if (event == TAG_TOUCH_DOWN) {
             companion_touch();
+            pairing_button_pressed();
             markers_set_event(MARKER_EVENT_BUTTON, false);
         } else if (event == TAG_LOCAL_MEAL) {
             companion_local_meal();
@@ -498,14 +504,13 @@ static void button_pressed(const struct device *port, struct gpio_callback *call
     }
     k_spin_unlock(&gesture_lock, key);
 #else
-    static int64_t last_press_ms = -BUTTON_LOCKOUT_MS;
+    static struct press_filter filter;
 
-    // The first edge is acted on at once; contact bounce right after it is ignored.
-    const int64_t now_ms = k_uptime_get();
-    if (now_ms - last_press_ms < BUTTON_LOCKOUT_MS) {
+    // The first edge is acted on at once; bounce after it or after the release is ignored.
+    const int level = gpio_pin_get_dt(&button);
+    if (level < 0 || !press_filter_edge(&filter, level != 0, k_uptime_get(), BUTTON_LOCKOUT_MS)) {
         return;
     }
-    last_press_ms = now_ms;
     // Raised here so the marker covers the wait for the work item as well.
     markers_set_event(MARKER_EVENT_BUTTON, true);
     if (!queue_event(TAG_BUTTON)) {
@@ -688,8 +693,7 @@ static int init_gpio(void)
     err = companion_start();
     if (err) { return err; }
 #endif
-    err = gpio_pin_interrupt_configure_dt(&button, IS_ENABLED(CONFIG_POCKETPET_COMPANION) ?
-                                        GPIO_INT_EDGE_BOTH : GPIO_INT_EDGE_TO_ACTIVE);
+    err = gpio_pin_interrupt_configure_dt(&button, GPIO_INT_EDGE_BOTH);
     if (err != 0) {
         return err;
     }
@@ -710,6 +714,18 @@ static void log_lf_clock(void)
 #endif
 }
 
+/* A bench image stays down so the operator sees the failed boot. The daily
+ * companion has no operator, so it restarts and tries again. */
+static int startup_failed(void)
+{
+#ifdef CONFIG_POCKETPET_COMPANION
+    LOG_ERR("Startup failed, restarting in a minute");
+    k_sleep(K_SECONDS(60));
+    sys_reboot(SYS_REBOOT_COLD);
+#endif
+    return 0;
+}
+
 int main(void)
 {
     static const struct adv_policy_config adv_config = {
@@ -724,26 +740,35 @@ int main(void)
 
     if (!tag_init(&tag, &adv_config, &sync_config, now_ms)) {
         LOG_ERR("Invalid advertising configuration");
-        return 0;
+        return startup_failed();
     }
 
+#ifdef CONFIG_POCKETPET_COMPANION
+    if (watchdog_start() != 0) {
+        LOG_ERR("Watchdog unavailable");
+    }
+    pairing_watch_boot_button();
+#endif
     /* Before the first frame, so its pixel write is marked too. */
     int err = markers_init();
     if (err != 0) {
         LOG_ERR("Marker init failed (%d)", err);
-        return 0;
+        return startup_failed();
     }
     /* Configure the gate before the first frame. Reconfiguring the shared
      * warning input later would briefly disarm the panel's edge interrupt. */
     if (IS_ENABLED(CONFIG_POCKETPET_MOTOR) && motor_init(find_cut_short, pet_service_haptic_fault) != 0) {
         LOG_ERR("Motor initialization failed");
-        return 0;
+        return startup_failed();
     }
 
 #ifdef CONFIG_POCKETPET_COMPANION
+    /* Waits while the button is still down from power-up. The first frame
+     * comes after it, so the pet appearing tells the user to let go. */
+    const bool clear_pairing = pairing_clear_requested();
     if (companion_init(&tag.pet.mood, show_pet)) {
         LOG_ERR("Cannot load pet checkpoint");
-        return 0;
+        return startup_failed();
     }
 #endif
     if (!IS_ENABLED(CONFIG_POCKETPET_COMPANION) && IS_ENABLED(CONFIG_POCKETPET_PANEL) &&
@@ -754,7 +779,7 @@ int main(void)
     err = init_gpio();
     if (err != 0) {
         LOG_ERR("GPIO init failed (%d)", err);
-        return 0;
+        return startup_failed();
     }
 
     motion_activity_handler on_activity = NULL;
@@ -763,7 +788,7 @@ int main(void)
 #endif
     if (IS_ENABLED(CONFIG_POCKETPET_MOTION) && motion_init(on_activity) != 0) {
         LOG_ERR("Motion initialization failed");
-        return 0;
+        return startup_failed();
     }
     int sleep_err = IS_ENABLED(CONFIG_POCKETPET_MOTION_SLEEP) ? motion_sleep() : 0;
     if (sleep_err) {
@@ -774,13 +799,18 @@ int main(void)
     err = bt_enable(NULL);
     if (err != 0) {
         LOG_ERR("Bluetooth init failed (%d)", err);
-        return 0;
+        return startup_failed();
     }
     log_lf_clock();
 #ifdef CONFIG_POCKETPET_COMPANION
     if (settings_load_subtree("bt")) {
         LOG_ERR("Cannot restore Bluetooth bonds");
-        return 0;
+        return startup_failed();
+    }
+    err = pairing_start(clear_pairing);
+    if (err != 0) {
+        LOG_ERR("Pairing setup failed (%d)", err);
+        return startup_failed();
     }
 #endif
 

@@ -3,11 +3,33 @@ menu "PocketPet"
 config POCKETPET_COMPANION
 	bool "Enable durable pet care and encrypted companion commands"
 	depends on SETTINGS && BT_SMP && BT_SETTINGS
+	select BT_SMP_APP_PAIRING_ACCEPT
+	select REBOOT
 	help
 	  Build the daily-use profile with companion.conf. The research bench
 	  keeps its original GATT service and flash workload by default.
 
 if POCKETPET_COMPANION
+config POCKETPET_PAIRING_WINDOW_S
+	int "Time a new phone may pair after a button press (s)"
+	range 10 600
+	default 60
+
+config POCKETPET_UNSECURED_LINK_S
+	int "Time a connection may stay unencrypted (s)"
+	range 5 600
+	default 20
+	help
+	  The tag accepts one connection. It drops a peer that neither pairs nor
+	  restores its bond within this time, so a stranger cannot keep the
+	  owner's phone out by staying connected.
+
+config POCKETPET_WATCHDOG
+	bool "Restart the tag when its system workqueue stops"
+	default y
+	depends on $(dt_alias_enabled,watchdog0)
+	select WATCHDOG
+
 config POCKETPET_MEAL_PORTION
 	int "Fullness points per meal"
 	range 1 100
@@ -143,6 +165,13 @@ config POCKETPET_INKY
 	def_bool POCKETPET_COMPANION && POCKETPET_PANEL
 	depends on $(dt_node_int_prop_int,pocketpet-panel,width) = 144
 	depends on $(dt_node_int_prop_int,pocketpet-panel,height) = 168
+
+config POCKETPET_PASSKEY
+	def_bool POCKETPET_INKY
+	help
+	  Pair with a six-digit code shown on the panel. Images without the panel
+	  can only ask for the button press, which leaves the first pairing open
+	  to an active attacker in range.
 
 config POCKETPET_DISPLAY_RETAIN
 	bool "Retain an unchanged frame at routine ticks"

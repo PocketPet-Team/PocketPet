@@ -32,7 +32,7 @@ Compact revA has one active-low user button, SW1 on P0.11. Its BMA400 provides m
 
 Default reactions last 900 ms. Held input takes priority, followed by an active reaction, hunger, a nap and finally contentment. Motion cannot interrupt petting or eating. Opposite tilts can advance exploring to playing during the cooldown. BLE link loss changes the phone's controls independently of the pet's state.
 
-Fullness starts at 50 and loses one point per 600 s of powered time. The firmware schedules the next visible change. Reads leave the digestion clock untouched. Mood follows the existing firmware clock. Flash checkpoints on meals and short presses include mood, fullness and the last phone receipt. Idle decay, motion and reads do not write flash. On power-up, care resumes from the last checkpoint. Time spent without power and uncheckpointed idle time are not reconstructed.
+Fullness starts at 50 and loses one point per 600 s of powered time. The firmware schedules the next visible change. Reads leave the digestion clock untouched. Mood follows the existing firmware clock. Flash checkpoints on meals and short presses include mood, fullness and the last phone receipt. Idle decay, motion and reads do not write flash. On power-up, care resumes from the last checkpoint. A checkpoint the firmware cannot read is replaced by a new pet instead of stopping the tag. Time spent without power and uncheckpointed idle time are not reconstructed.
 
 ## Use the companion
 
@@ -42,12 +42,23 @@ An asserted voltage warning holds the battery pose until it clears. A successful
 
 After a low-battery snapshot, Find stays disabled through a failed read or service rediscovery on the same link. A current snapshot that clears the warning restores Find. Disconnecting clears the phone's cached warning.
 
-1. Run the **PocketPetTrials** scheme on an iPhone. On **My pet**, search for a keychain and select its identifier. Accept the system Bluetooth pairing prompt for the companion firmware.
+1. Run the **PocketPetTrials** scheme on an iPhone. On **My pet**, search for a keychain, press the keychain's button and select its identifier within a minute. Enter the six-digit code from the keychain's screen in the system pairing prompt. A build without the screen asks only for confirmation. If the minute has passed, press the button again and tap **Retry discovery**.
 2. Open **Keychain settings**, enable **Separation alerts** and allow notifications. An unexpected loss starts one local notification with a default 30 s delay. Returning during that delay cancels it. Repeated reconnect attempts keep the original deadline. A local Bluetooth shutdown, forgetting the keychain, or starting a live bench session cancels the pending alert.
 3. **Remember last iPhone location** is optional. It requests one foreground fix when connected, records its timestamp locally, and clears it when switched off. The map opens the sampled iPhone position. The keychain has no GPS in this design.
 4. In Simulator, **Try a simulated keychain** runs the portable C model. **Research → Simulator controls** provides button, tilt and link events. Synthetic runs are labeled in exports. Physical BLE, motor onset and locked-phone delivery require an iPhone and tag.
 
 The app declares the Bluetooth central background mode and restores the selected peripheral when iOS supplies a restored session. Delivery depends on iOS, notification settings and app lifecycle. Verify lock-screen behavior on each phone/OS used in the study. [Apple Bluetooth restoration rules](https://developer.apple.com/documentation/technotes/tn3115-bluetooth-state-restoration-app-relaunch-rules)
+
+### Clear the pairing
+
+The keychain remembers one phone. Clear it before pairing another one, or when the paired iPhone has forgotten the keychain in its Bluetooth settings.
+
+1. Disconnect all tag power, including a debugger or PPK2 source.
+2. Hold the keychain's button while reconnecting power, and keep holding it for ten seconds. The screen stays blank until the time is up. Release the button when Inky appears.
+3. On the old iPhone, forget **PocketPet** in **Settings → Bluetooth** and forget the keychain in the app. Until then the app reports that the pairing was cleared and stops reconnecting.
+4. Pair the new phone within a minute, or press the button again first.
+
+Releasing early keeps the pairing, and Inky appears at once. The gesture works only after a power-up, so a button pressed in a bag during a warm restart cannot clear anything. The pet's fullness, mood and meal count stay. The two-second release in the [haptic recovery gesture](../firmware/README.md#haptic-commissioning-and-recovery) keeps the two gestures apart.
 
 ## Watch a resting bag
 

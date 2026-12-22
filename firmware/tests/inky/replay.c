@@ -14,6 +14,7 @@
 #include "panel.h"
 #include "marker.h"
 #include "bag_watch.h"
+#include "pairing.h"
 #include "pet_care.h"
 #include "pet_service.h"
 
@@ -88,6 +89,24 @@ const bt_addr_le_t *__wrap_bt_conn_get_dst(const struct bt_conn *conn) { return 
 int __wrap_bt_conn_get_info(const struct bt_conn *conn, struct bt_conn_info *info)
 {
     *info = (struct bt_conn_info){.type = BT_CONN_TYPE_LE};
+    return 0;
+}
+
+static const struct bt_conn_auth_cb *auth;
+static struct bt_conn_auth_info_cb *auth_info;
+static unsigned unpaired, dropped;
+int __wrap_bt_conn_auth_cb_register(const struct bt_conn_auth_cb *cb) { auth = cb; return 0; }
+int __wrap_bt_conn_auth_info_cb_register(struct bt_conn_auth_info_cb *cb) { auth_info = cb; return 0; }
+int __wrap_bt_unpair(uint8_t id, const bt_addr_le_t *addr)
+{
+    zassert_true(id == BT_ID_DEFAULT && bt_addr_le_eq(addr, BT_ADDR_LE_ANY));
+    ++unpaired;
+    return 0;
+}
+int __wrap_bt_conn_disconnect(struct bt_conn *conn, uint8_t reason)
+{
+    zassert_equal(conn, link);
+    ++dropped;
     return 0;
 }
 
@@ -721,9 +740,10 @@ static void watch_bag(void)
     uint8_t value[BAG_STATUS_BYTES];
     bag_attr = attribute(&care_service, 11);
     zassert_not_null(bag_attr);
-    zassert_true(bag_attr->perm & BT_GATT_PERM_READ_ENCRYPT);
-    zassert_true(bag_attr->perm & BT_GATT_PERM_WRITE_ENCRYPT);
-    zassert_false(bag_attr->perm & (BT_GATT_PERM_READ | BT_GATT_PERM_WRITE));
+    zassert_true(bag_attr->perm & BT_GATT_PERM_READ_AUTHEN);
+    zassert_true(bag_attr->perm & BT_GATT_PERM_WRITE_AUTHEN);
+    zassert_false(bag_attr->perm & (BT_GATT_PERM_READ | BT_GATT_PERM_WRITE |
+                                    BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT));
     zassert_true(bag_attr->write(link, bag_attr, command, sizeof(command), 0, 0) < 0);
     bag_subscribed = true;
     zassert_equal(bag_attr->write(link, bag_attr, command, sizeof(command), 0, 0), sizeof(command));
@@ -752,6 +772,100 @@ static void watch_bag(void)
     printk("PASS: bag GATT permissions, settled and moved packets, one-shot delivery and stop\n");
 }
 
+#if !GATED
+/* Read a shown digit back from one pixel in the middle of each segment. */
+static int shown_digit(unsigned column)
+{
+    static const uint8_t probe[7][2] = {{8, 1}, {14, 8}, {14, 24}, {8, 30}, {1, 24}, {1, 8}, {8, 15}};
+    static const char *const digits[10] = {
+        "abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg",
+    };
+    unsigned lit = 0;
+    for (size_t i = 0; i < ARRAY_SIZE(probe); ++i) {
+        unsigned x = column + probe[i][0], y = INKY_PANEL_HEIGHT / 2 - 16 + probe[i][1];
+        lit |= (screen[y * (INKY_PANEL_WIDTH / 8) + x / 8] & BIT(x % 8)) ? 0 : BIT(i);
+    }
+    for (int digit = 0; digit < 10; ++digit) {
+        unsigned expected_lit = 0;
+        for (const char *segment = digits[digit]; *segment; ++segment) {
+            expected_lit |= BIT(*segment - 'a');
+        }
+        if (lit == expected_lit) {
+            return digit;
+        }
+    }
+    return -1;
+}
+
+static void expect_passkey(unsigned code)
+{
+    static const uint8_t column[6] = {10, 30, 50, 78, 98, 118};
+    unsigned shown = 0;
+    for (size_t i = 0; i < ARRAY_SIZE(column); ++i) {
+        int digit = shown_digit(column[i]);
+        zassert_true(digit >= 0, "digit %u is unreadable", (unsigned)i);
+        shown = 10 * shown + digit;
+    }
+    zassert_equal(shown, code, "the panel shows %u", shown);
+}
+
+/* Pairing needs a recent press and a peer that can type the code. A peer that
+ * stays unsecured loses the link, whatever else it does. */
+static void pairing_and_strangers(void)
+{
+    const struct bt_conn_cb *cb = NULL;
+    STRUCT_SECTION_FOREACH(bt_conn_cb, candidate) {
+        if (candidate->security_changed && !candidate->recycled) {
+            cb = candidate;
+        }
+    }
+    zassert_true(cb && auth && auth_info);
+    const struct bt_conn_pairing_feat keyboard = {.io_capability = 4}, none = {.io_capability = 3};
+    const unsigned limit_ms = CONFIG_POCKETPET_UNSECURED_LINK_S * MSEC_PER_SEC;
+
+    k_msleep(CONFIG_POCKETPET_PAIRING_WINDOW_S * MSEC_PER_SEC);
+    unsigned before = dropped;
+    cb->connected(link, 0);
+    k_msleep(limit_ms - 500);
+    zassert_equal(auth->pairing_accept(link, &keyboard), BT_SECURITY_ERR_PAIR_NOT_ALLOWED);
+    cb->security_changed(link, BT_SECURITY_L2, BT_SECURITY_ERR_SUCCESS);
+    zassert_equal(dropped, before);
+    k_msleep(1000);
+    zassert_equal(dropped, before + 1, "a stranger kept the only connection");
+    cb->disconnected(link, 0);
+
+    input(&button, true);
+    input(&button, false);
+    k_msleep(100);
+    cb->connected(link, 0);
+    zassert_equal(auth->pairing_accept(link, &none), BT_SECURITY_ERR_AUTH_REQUIREMENT);
+    zassert_equal(auth->pairing_accept(link, &keyboard), BT_SECURITY_ERR_SUCCESS);
+    k_msleep(1000);
+    auth->passkey_display(link, 37);
+    k_msleep(100);
+    expect_passkey(37);
+    /* The pet's own state changes must not paint over the code. */
+    input(&button, true);
+    input(&button, false);
+    k_msleep(1200);
+    expect_passkey(37);
+    k_msleep(limit_ms);
+    zassert_equal(dropped, before + 1, "typing the code ran out of time");
+    auth->passkey_display(link, 918264);
+    k_msleep(100);
+    expect_passkey(918264);
+    auth_info->pairing_complete(link, true);
+    cb->security_changed(link, BT_SECURITY_L4, BT_SECURITY_ERR_SUCCESS);
+    expect_pose(INKY_HUNGRY, UINT32_MAX, 200);
+    zassert_equal(auth->pairing_accept(link, &keyboard), BT_SECURITY_ERR_PAIR_NOT_ALLOWED,
+                  "one press pairs one phone");
+    k_msleep(61 * MSEC_PER_SEC);
+    zassert_equal(dropped, before + 1, "a paired phone lost its link");
+    cb->disconnected(link, 0);
+    printk("PASS: pairing needs a press and the shown code, strangers are dropped\n");
+}
+#endif
+
 static int link_marker(void)
 {
     static const struct gpio_dt_spec low = GPIO_DT_SPEC_GET_BY_IDX(DT_NODELABEL(bench_markers), gpios, 0);
@@ -759,11 +873,32 @@ static int link_marker(void)
     return gpio_emul_output_get_dt(&low) | (gpio_emul_output_get_dt(&high) << 1);
 }
 
+/* Every state code the marker lines have shown since the last reset. */
+static uint8_t shown_states;
+static void state_edge(const struct device *port, struct gpio_callback *cb, gpio_port_pins_t pins)
+{
+    ARG_UNUSED(port);
+    ARG_UNUSED(cb);
+    ARG_UNUSED(pins);
+    shown_states |= BIT(link_marker());
+}
+
 static void connection_during_retry(void)
 {
     const struct bt_conn_cb *cb = tag_callbacks();
+    static struct gpio_callback state_wiring;
+    const struct gpio_dt_spec state[] = {
+        GPIO_DT_SPEC_GET_BY_IDX(DT_NODELABEL(bench_markers), gpios, 0),
+        GPIO_DT_SPEC_GET_BY_IDX(DT_NODELABEL(bench_markers), gpios, 1),
+    };
+    gpio_init_callback(&state_wiring, state_edge, BIT(state[0].pin) | BIT(state[1].pin));
+    zassert_ok(gpio_add_callback(state[0].port, &state_wiring));
+    zassert_equal(link_marker(), MARKER_STATE_CONNECTED);
+    shown_states = 0;
     fail_fast_start = true;
     cb->disconnected(link, 0);
+    k_msleep(10);
+    zassert_equal(shown_states, BIT(MARKER_STATE_IDLE), "a lost link showed another state on its way to idle");
     cb->recycled();
     k_msleep(10);
     zassert_false(fail_fast_start);
@@ -886,9 +1021,29 @@ ZTEST(inky, test_tag_inputs_and_pixels)
      * configures a single pin. The panel must stay off and the tag must still boot. */
     zassert_ok(gpio_pin_configure_dt(&warning, GPIO_INPUT));
     zassert_ok(gpio_emul_input_set_dt(&warning, 0));
+
+    /* A press released before ten seconds keeps the pairing. */
+    zassert_false(pairing_clear_requested());
+    zassert_ok(gpio_emul_input_set_dt(&button, 0));
+    pairing_watch_boot_button();
+    k_msleep(9900);
+    zassert_ok(gpio_emul_input_set_dt(&button, 1));
+    k_msleep(50);
+    zassert_ok(gpio_emul_input_set_dt(&button, 0));
+    k_msleep(200);
+    zassert_false(pairing_clear_requested(), "a second press extended the first");
+    /* Boot with the button down for the full time, and with a checkpoint
+     * this firmware cannot read. */
+    const uint8_t unknown[CARE_CHECKPOINT_BYTES] = {0x7f};
+    zassert_ok(settings_save_one("pocketpet/care", unknown, sizeof(unknown)));
+    const int64_t power_up = k_uptime_get();
 #endif
     zassert_ok(boot_tag());
 #if GATED
+    zassert_true(k_uptime_get() - power_up >= 10000);
+    zassert_equal(unpaired, 1, "a ten-second hold at power-up must clear the pairing");
+    zassert_ok(gpio_emul_input_set_dt(&button, 1));
+    printk("PASS: a ten-second hold at power-up clears the pairing\n");
     zassert_equal(gpio_emul_output_get_dt(&gate_enable), 0, "the gate stays closed after boot");
     k_msleep(200);
     expect_dark("after a boot under a battery warning");
@@ -963,6 +1118,11 @@ ZTEST(inky, test_tag_inputs_and_pixels)
     expect_pose(INKY_ATTENTIVE, 0, 100);
 #endif
     watch_bag();
+#if !GATED
+    /* The serial panel model runs at about real time, too slow for these waits. */
+    input(&button, false);
+    pairing_and_strangers();
+#endif
     connection_during_retry();
     /* Routine ticks accumulated while unsubscribed. The first submission
      * fails once. A healthy link must retry before another routine tick. */

@@ -22,9 +22,13 @@ target_sources(app PRIVATE
     ${POCKETPET_CORE_DIR}/marker.c
     ${POCKETPET_CORE_DIR}/sync_policy.c
 )
+if(NOT CONFIG_POCKETPET_COMPANION)
+    target_sources(app PRIVATE ${POCKETPET_CORE_DIR}/press_filter.c)
+endif()
 target_sources_ifdef(CONFIG_POCKETPET_PPK2_MARKERS app PRIVATE src/markers.c)
 if(CONFIG_POCKETPET_COMPANION)
-    target_sources(app PRIVATE src/companion.c ${POCKETPET_CORE_DIR}/care/pet_care.c)
+    target_sources(app PRIVATE src/companion.c src/pairing.c ${POCKETPET_CORE_DIR}/care/pet_care.c)
+    target_sources_ifdef(CONFIG_POCKETPET_WATCHDOG app PRIVATE src/watchdog.c)
     if(CONFIG_POCKETPET_BAG_WATCH)
         set(first_gap_ms ${CONFIG_POCKETPET_BAG_MIN_GAP_MS})
         if(CONFIG_POCKETPET_MOTION_POLL)

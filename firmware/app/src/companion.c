@@ -129,24 +129,29 @@ static ssize_t read_profile(struct bt_conn *conn, const struct bt_gatt_attr *att
     return bt_gatt_attr_read(conn, attr, buf, len, offset, bytes, sizeof(bytes));
 }
 
+/* With a panel the phone must have entered the code. Otherwise a paired link is enough. */
+#define READ_PAIRED (IS_ENABLED(CONFIG_POCKETPET_PASSKEY) ? BT_GATT_PERM_READ_AUTHEN : \
+                                                           BT_GATT_PERM_READ_ENCRYPT)
+#define WRITE_PAIRED (IS_ENABLED(CONFIG_POCKETPET_PASSKEY) ? BT_GATT_PERM_WRITE_AUTHEN : \
+                                                            BT_GATT_PERM_WRITE_ENCRYPT)
 BT_GATT_SERVICE_DEFINE(care_service,
     BT_GATT_PRIMARY_SERVICE(&service_uuid),
     BT_GATT_CHARACTERISTIC(&care_uuid.uuid, BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY,
-                           BT_GATT_PERM_READ_ENCRYPT, read_care, NULL, NULL),
-    BT_GATT_CCC(NULL, BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT),
-    BT_GATT_CHARACTERISTIC(&feed_uuid.uuid, BT_GATT_CHRC_WRITE, BT_GATT_PERM_WRITE_ENCRYPT,
+                           READ_PAIRED, read_care, NULL, NULL),
+    BT_GATT_CCC(NULL, READ_PAIRED | WRITE_PAIRED),
+    BT_GATT_CHARACTERISTIC(&feed_uuid.uuid, BT_GATT_CHRC_WRITE, WRITE_PAIRED,
                            NULL, write_feed, NULL),
-    BT_GATT_CHARACTERISTIC(&profile_uuid.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ_ENCRYPT,
+    BT_GATT_CHARACTERISTIC(&profile_uuid.uuid, BT_GATT_CHRC_READ, READ_PAIRED,
                            read_profile, NULL, NULL),
     /* Core Bluetooth uses the same delegate for reads and notifications.
      * A read-only alias lets the phone distinguish each radio operation. */
-    BT_GATT_CHARACTERISTIC(&snapshot_uuid.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ_ENCRYPT,
+    BT_GATT_CHARACTERISTIC(&snapshot_uuid.uuid, BT_GATT_CHRC_READ, READ_PAIRED,
                            read_care, NULL, NULL),
 #ifdef POCKETPET_HAS_BAG_SERVICE
     BT_GATT_CHARACTERISTIC(&bag_uuid.uuid, BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE | BT_GATT_CHRC_NOTIFY,
-                           BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT,
+                           READ_PAIRED | WRITE_PAIRED,
                            bag_service_read, bag_service_write, NULL),
-    BT_GATT_CCC(NULL, BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT)
+    BT_GATT_CCC(NULL, READ_PAIRED | WRITE_PAIRED)
 #endif
 );
 
@@ -397,7 +402,9 @@ int companion_init(uint8_t *initial_mood, int (*show)(uint8_t, uint8_t, uint8_t)
         return (int)size;
     }
     if (size > 0 && !care_restore(&pet, bytes, (size_t)size)) {
-        return -EINVAL;
+        /* A record from another firmware version must not keep the tag from
+         * starting. The defaults stay, and the next meal or press replaces it. */
+        LOG_ERR("Pet checkpoint unreadable, starting over");
     }
     draw = show;
     *initial_mood = pet.value.mood;

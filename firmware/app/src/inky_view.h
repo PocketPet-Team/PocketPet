@@ -11,4 +11,8 @@ enum inky_input {
 
 void inky_view_update(struct care_value value, enum inky_input input);
 
+/* Show a pairing code in place of the pet. INKY_NO_PASSKEY brings the pet back. */
+enum { INKY_NO_PASSKEY = -1 };
+void inky_view_passkey(int32_t code);
+
 #endif
