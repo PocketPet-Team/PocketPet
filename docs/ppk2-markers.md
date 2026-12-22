@@ -32,7 +32,7 @@ The DK uses D0 to D4. The [compact revA board](#wiring-on-the-compact-reva-board
 ## When the lines change
 
 - **State.** The firmware updates the state lines after it has applied each queued event. On link loss the code changes to `adv_fast` once the call that restarts advertising has returned. On connection it changes straight from an advertising state to `connected`.
-- **`button`.** Raised in the button interrupt when a press passes the 50 ms lockout, lowered after the display refresh for that press has been applied. The pulse therefore includes the wait for the work item. A press that arrives while the line is still high joins the open pulse.
+- **`button`.** Raised in the button interrupt on the first edge of a press, lowered after the display refresh for that press has been applied. The pulse therefore includes the wait for the work item. An edge within 50 ms of the previous change of the contact is bounce and raises nothing, both after a press and after its release. A press that arrives while the line is still high joins the open pulse.
 - **`haptic`.** Rises after the driver accepts playback or the DK indication LED turns on. A failed start creates no onset edge. The line falls after stop handling. A second accepted Find during an indication extends the open pulse. Measure physical onset separately.
 - **`transfer`.** Raised when a state notification is handed to the Bluetooth stack and lowered when the stack reports it transmitted. The line is also lowered on disconnection, because the stack drops an unsent notification without reporting it.
 
@@ -109,13 +109,13 @@ Another board supplies its own lines with a devicetree node:
 };
 ```
 
-The lines must be SoC GPIOs because the firmware drives them from interrupt context. Without such a node, or with `CONFIG_POCKETPET_PPK2_MARKERS=n`, the firmware drives no markers.
+The lines must be SoC GPIOs because the firmware drives them from interrupt context. They must share one GPIO port, so that a state change reaches both state lines at once; the build rejects a node that spreads them over two. Without such a node, or with `CONFIG_POCKETPET_PPK2_MARKERS=n`, the firmware drives no markers.
 
 ## Not verified yet
 
 - **Nothing here has run on a board.** Pulse widths, edge timing against the current trace, and the delay between a radio event and its state change are unmeasured.
 - **The `button` pulse may be very short.** With an LED standing in for the display, the pulse lasts only as long as the work item takes to run. If that is shorter than the PPK2's sample period, a capture can miss it. Check this on the DK before counting button events from a capture.
-- **A state change that flips both lines is written one line at a time.** Interrupts are masked during the write, so the gap should be far below one sample, but a capture can still show the code in between for a single sample. `adv_fast` to `adv_slow` passes through `idle`, and `connected` to `idle` passes through `adv_slow`.
+- **Simultaneous line changes have not been scoped.** All marker lines sit on one GPIO port, and lines that fall together change in one register write, so `connected` goes straight to `idle`. The firmware stops the fast advertiser before it starts the slow one, so `adv_fast` to `adv_slow` shows `idle` in between.
 - **The state lines follow the firmware's decisions.** If the stack refuses to start advertising, the log reports the error and the lines still read `adv_fast` or `adv_slow`.
 - **The marker lines are a load on the measured supply.** How much current the logic port draws from a high line has not been measured. Compare a capture with `CONFIG_POCKETPET_PPK2_MARKERS=n` before treating marked captures as representative.
 
