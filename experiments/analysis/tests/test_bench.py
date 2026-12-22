@@ -440,7 +440,7 @@ def test_reusing_joint_analyzer_export_across_formal_runs(tmp_path, reva_run):
         joint_scs(tmp_path, reva_run, [(2, 3), (4, 5)], pulses, (-1, 20))
         runs.append(cli.summarize(save(path, reva_run)))
         if i == 0:
-            (tmp_path / "baseline-logic.csv").write_text((tmp_path / "logic.csv").read_text())
+            (tmp_path / "baseline-logic.csv").write_bytes((tmp_path / "logic.csv").read_bytes())
     # A different PPK2 recording has the same D4. The wrong source clears a real collision.
     reva_run["observations"]["reva"]["lcd_scs"]["fpc_edge_csv"] = "baseline-logic.csv"
     source = tmp_path / "baseline-logic.csv"

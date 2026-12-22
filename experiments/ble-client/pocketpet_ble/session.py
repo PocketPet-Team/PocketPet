@@ -45,7 +45,7 @@ class SessionResult:
         return asdict(self)
 
 
-def _describe(error: BaseException) -> str:
+def describe(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"
 
 
@@ -67,7 +67,7 @@ async def _read_parameters(client: GattClient, log: SessionLog, uuid: str) -> di
     try:
         data = await client.read_gatt_char(uuid)
     except Exception as error:
-        log.write("parametersReadFailed", error=_describe(error))
+        log.write("parametersReadFailed", error=describe(error))
         return None
     try:
         fields = protocol.decode_rq2(data)
@@ -123,7 +123,7 @@ async def run_session(
     try:
         result.initial_state_valid = record_state(await client.read_gatt_char(protocol.STATE_UUID))
     except Exception as error:
-        log.write("stateReadFailed", error=_describe(error))
+        log.write("stateReadFailed", error=describe(error))
 
     before = await _read_parameters(client, log, rq2_uuid) if rq2_uuid else None
 
@@ -170,7 +170,7 @@ async def run_session(
         except Exception as error:
             # An ATT error or a stack timeout alike counts as a failed request.
             result.finds_failed += 1
-            log.write("findWriteFailed", index=index, error=_describe(error))
+            log.write("findWriteFailed", index=index, error=describe(error))
             continue
         finally:
             previous_write_end = loop.time()

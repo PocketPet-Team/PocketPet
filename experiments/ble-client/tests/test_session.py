@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from bleak.exc import BleakError
 
 from pocketpet_ble import cli, protocol
 from pocketpet_ble.log import SessionLog
@@ -123,6 +124,46 @@ def test_initial_state_read_determines_session_exit(monkeypatch, tmp_path, reply
     assert event in events(rows)
     assert rows[-1]["details"]["initial_state_valid"] == (exit_code == 0)
     assert rows[-1]["details"]["invalid_notifications"] == 0
+
+
+@pytest.mark.parametrize(
+    ("fails_at", "exit_code"), [("connect", 2), ("subscribe", 1)], ids=["connect", "subscribe"]
+)
+def test_bluetooth_error_closes_the_log(monkeypatch, tmp_path, capsys, fails_at, exit_code):
+    on_disconnect = None
+
+    class Tag(FakeClient):
+        async def __aenter__(self):
+            if fails_at == "connect":
+                raise TimeoutError
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def start_notify(self, uuid, callback):
+            raise BleakError("subscription refused")
+
+    def connect(*args, disconnected_callback, **kwargs):
+        nonlocal on_disconnect
+        on_disconnect = disconnected_callback
+        return Tag()
+
+    monkeypatch.setattr(
+        cli, "_select_device", AsyncMock(return_value=SimpleNamespace(address="tag"))
+    )
+    monkeypatch.setattr(cli, "BleakClient", connect)
+    monkeypatch.setattr(cli, "_rq2_uuid", lambda client: None)
+    path = tmp_path / "session.jsonl"
+    assert cli.main(["session", "--log", str(path), "--duration-s", "0"]) == exit_code
+
+    expected = "TimeoutError" if fails_at == "connect" else "BleakError: subscription refused"
+    assert expected in capsys.readouterr().err
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert rows[-1]["event"] == "sessionEnded"
+    assert rows[-1]["details"]["error"].startswith(expected)
+    # The stack can report the disconnect after the session has closed its log.
+    on_disconnect(None)
 
 
 def test_setup_and_closing_reads_stay_outside_the_window():
