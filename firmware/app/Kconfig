@@ -27,7 +27,7 @@ config POCKETPET_UNSECURED_LINK_S
 config POCKETPET_WATCHDOG
 	bool "Restart the tag when its system workqueue stops"
 	default y
-	depends on $(dt_alias_enabled,watchdog0)
+	depends on SOC_FAMILY_NORDIC_NRF && $(dt_alias_enabled,watchdog0)
 	select WATCHDOG
 
 config POCKETPET_MEAL_PORTION
