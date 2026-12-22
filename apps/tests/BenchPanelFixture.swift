@@ -30,10 +30,12 @@ final class CBPeripheral {
 }
 
 extension BenchCentral {
-  fileprivate func attach(_ tag: CBPeripheral) {
+  fileprivate func attach(_ tag: CBPeripheral, to radio: CBCentralManager? = nil) {
     active = true
     peer = tag
+    central = radio
   }
+  fileprivate var linkLossMs: Int64? { lastLinkLossMs }
 }
 
 let recorder = BenchCentral()
@@ -83,3 +85,19 @@ for (bytes, error, ready) in [
   client.peripheral(peer, didUpdateValueFor: panel, error: error)
   precondition((client.powerRunIssue == nil) == ready)
 }
+
+// Switching Bluetooth off ends the link without a disconnect callback. The
+// time since link loss must count from there, and only for an actual link.
+let radio = CBCentralManager(delegate: nil, queue: .main)
+let toggled = BenchCentral()
+let toggledTag = CBPeripheral()
+toggled.attach(toggledTag, to: radio)
+toggled.centralManager(radio, didConnect: toggledTag)
+precondition(toggled.linkLossMs == nil)
+radio.state = .poweredOff
+toggled.centralManagerDidUpdateState(radio)
+let marked = toggled.linkLossMs
+precondition(marked != nil)
+Thread.sleep(forTimeInterval: 0.02)
+toggled.centralManagerDidUpdateState(radio)
+precondition(toggled.linkLossMs == marked)

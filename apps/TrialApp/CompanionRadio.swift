@@ -68,6 +68,18 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
     clearServices()
   }
 
+  /// The tag refuses to pair until its button is pressed. iOS then reports the
+  /// protected request itself as failed.
+  private static func needsPairing(_ error: Error?) -> Bool {
+    guard let code = (error as? CBATTError)?.code else { return false }
+    return code == .insufficientAuthentication || code == .insufficientEncryption
+  }
+
+  /// The tag's owner cleared its pairing, while this iPhone still holds its half.
+  private static func pairingCleared(_ error: Error?) -> Bool {
+    (error as? CBError)?.code == .peerRemovedPairingInformation
+  }
+
   private func clearServices() {
     care = nil
     snapshot = nil
@@ -166,7 +178,10 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
   ) {
     guard peripheral === peer, peripheral.identifier == target else { return }
     clearServices()
-    if central.state == .poweredOn {
+    if Self.pairingCleared(error) {
+      // Reconnecting would fail the same way until the owner pairs again.
+      model?.pairingCleared()
+    } else if central.state == .poweredOn {
       model?.disconnected()
       seek()
     } else {
@@ -178,9 +193,13 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
     _ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral,
     error: Error?
   ) {
-    guard peripheral === peer, peripheral.identifier == target,
-      let delay = backoff.retryDelay(for: peripheral.identifier)
-    else { return }
+    guard peripheral === peer, peripheral.identifier == target else { return }
+    if Self.pairingCleared(error) {
+      retry?.cancel()
+      model?.pairingCleared()
+      return
+    }
+    guard let delay = backoff.retryDelay(for: peripheral.identifier) else { return }
     retry?.cancel()
     let work = DispatchWorkItem { [weak self, weak peripheral] in
       guard let self, let peripheral, self.peer === peripheral,
@@ -307,7 +326,10 @@ final class CompanionRadio: NSObject, CompanionTransport, CBCentralManagerDelega
       model?.careReady()
     } else {
       model?.careSubscriptionLost()
-      model?.report("Pet updates are unavailable. Retry discovery to reconnect them.")
+      model?.report(
+        Self.needsPairing(error)
+          ? "Press the keychain’s button, then retry discovery to pair."
+          : "Pet updates are unavailable. Retry discovery to reconnect them.")
     }
   }
 
