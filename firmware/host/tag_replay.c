@@ -60,6 +60,27 @@ static bool separation(bool timer_first)
     return true;
 }
 
+/* The stack restores a bonded phone's subscription before it reports the link,
+ * so the two events arrive in reverse. Updates must flow all the same. */
+static bool restored_subscription(uint32_t max_hold_ms)
+{
+    struct tag tag;
+    const struct adv_policy_config adv = {32, 1600, 100};
+    const struct sync_policy_config sync = {max_hold_ms};
+    CHECK(tag_init(&tag, &adv, &sync, 0));
+    tag_dispatch(&tag, TAG_CAN_ADVERTISE, 0, false);
+    CHECK(!tag_dispatch(&tag, TAG_UPDATE_DUE, 5, false).send_state);
+    CHECK(!tag_dispatch(&tag, TAG_SUBSCRIBED, 10, true).send_state);
+    struct tag_actions action = tag_dispatch(&tag, TAG_CONNECTED, 11, true);
+    CHECK(action.send_state && action.sync.flushed_updates == 1);
+    CHECK(tag.pet.connected && tag.advertising.phase == ADV_PHASE_STOPPED);
+    CHECK(!tag_dispatch(&tag, TAG_SUBSCRIBED, 12, true).send_state);
+    action = tag_dispatch(&tag, TAG_UPDATE_DUE, 20, true);
+    CHECK(action.send_state == (max_hold_ms == 0));
+    CHECK(action.sync.arm_hold_timer == (max_hold_ms != 0));
+    return true;
+}
+
 static bool reconnect_when_full(void)
 {
     struct tag_queue queue = {0};
@@ -145,7 +166,7 @@ static bool finds_discarded(void)
 int main(void)
 {
     if (!separation(false) || !separation(true) || !reconnect_when_full() || !release_when_full() ||
-        !finds_discarded()) {
+        !finds_discarded() || !restored_subscription(0) || !restored_subscription(30)) {
         return EXIT_FAILURE;
     }
     puts("Both reconnect/timer orderings passed, including resubscription and Find.");

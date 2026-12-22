@@ -12,6 +12,7 @@ static enum inky_clip base, visible;
 static bool ready, knead_next, groom_next, peek_next;
 static int64_t started_at, overlay_end, next_at;
 static unsigned retries;
+static int32_t passkey = INKY_NO_PASSKEY;
 static void frame_due(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(frame_timer, frame_due);
 
@@ -47,7 +48,8 @@ static void render(int64_t now)
         started_at = -1;
     }
     uint32_t elapsed = started_at < 0 ? UINT32_MAX : MIN(now - started_at, UINT32_MAX);
-    int delay = panel_inky(latest.mood, latest.fullness, visible, elapsed);
+    int delay = passkey == INKY_NO_PASSKEY ?
+        panel_inky(latest.mood, latest.fullness, visible, elapsed) : panel_passkey((uint32_t)passkey);
     next_at = 0;
     if (delay < 0) {
         if (retries < 3) {
@@ -127,5 +129,17 @@ void inky_view_update(struct care_value value, enum inky_input input)
     }
     if (restart || hud_changed) {
         render(now);
+    }
+}
+
+void inky_view_passkey(int32_t code)
+{
+    if (code == passkey) {
+        return;
+    }
+    passkey = code;
+    retries = 0;
+    if (ready) {
+        render(k_uptime_get());
     }
 }

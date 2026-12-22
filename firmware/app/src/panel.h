@@ -11,5 +11,7 @@ bool panel_available_for_bench(void);
 #include "inky.h"
 /* Returns the next beat delay, zero for a held frame, or a negative sink error. */
 int panel_inky(uint8_t mood, uint8_t fullness, enum inky_clip clip, uint32_t elapsed_ms);
+/* Show a six-digit pairing code. Returns zero or a negative sink error. */
+int panel_passkey(uint32_t code);
 #endif
 #endif

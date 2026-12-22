@@ -197,6 +197,10 @@ struct CompanionScreen: View {
   @ViewBuilder private var pairing: some View {
     if pet.searching {
       StatusBadge(text: pet.status, tone: pet.linkTone).font(.subheadline).padding(.top, 8)
+      Text(
+        "Press the button on the keychain, then choose it here. If the keychain shows a code, enter it on your iPhone."
+      )
+      .font(.subheadline).foregroundStyle(PetStyle.secondaryText)
       ForEach(pet.candidates, id: \.self) { id in
         Button {
           pet.remember(id)

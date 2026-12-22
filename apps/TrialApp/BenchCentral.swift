@@ -82,6 +82,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   private var reconnect = BenchReconnect()
   private var retry: DispatchWorkItem?
 
+  private var linkUp = false
   private var lastLinkLossMs: Int64?
   private var elapsedMs: Int64 {
     let d = start.duration(to: .now).components
@@ -108,6 +109,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     recent = []
     active = true
     epoch = 0
+    linkUp = false
     lastLinkLossMs = nil
     start = .now
     phase = .checking
@@ -156,6 +158,12 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
   func connect(_ candidate: Candidate) {
     guard active, central?.state == .poweredOn, peer == nil else { return }
     requestConnection(candidate.peripheral)
+  }
+
+  private func markLinkLoss() {
+    guard linkUp else { return }
+    linkUp = false
+    lastLinkLossMs = elapsedMs
   }
 
   private func cancelRetry() {
@@ -215,6 +223,8 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
       }
     } else {
       cancelRetry()
+      // Switching the radio off ends the link without a disconnect callback.
+      markLinkLoss()
       resetCharacteristics()
       candidates.removeAll()
       peer?.delegate = nil
@@ -244,6 +254,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     reconnect.connected(peripheral.identifier)
     haptics = .legacy
     epoch += 1
+    linkUp = true
     phase = .discovering
     note("connected")
     peripheral.discoverServices([Self.service])
@@ -283,7 +294,7 @@ final class BenchCentral: NSObject, ObservableObject, CBCentralManagerDelegate, 
     guard active, central === self.central, peripheral === peer else { return }
     resetCharacteristics()
     phase = .reconnecting
-    lastLinkLossMs = elapsedMs
+    markLinkLoss()
     note("disconnected", details: ["code": (error as NSError?)?.code ?? 0])
     if central.state == .poweredOn { requestConnection(peripheral) }
   }

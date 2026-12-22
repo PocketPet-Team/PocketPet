@@ -44,6 +44,10 @@ if(BUILD_TESTING)
     target_include_directories(display_policy_test PRIVATE ../core)
     add_test(NAME display_policy_test COMMAND display_policy_test)
 
+    add_executable(press_filter_test press_filter_test.c ../core/press_filter.c)
+    target_include_directories(press_filter_test PRIVATE ../core)
+    add_test(NAME press_filter_test COMMAND press_filter_test)
+
     add_test(NAME tag_replay COMMAND tag_replay)
 
     add_executable(pet_state_test pet_state_test.c)

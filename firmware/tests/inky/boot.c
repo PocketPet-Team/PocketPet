@@ -349,6 +349,14 @@ ZTEST(boot, test_first_frame_and_warm_sensor)
     zassert_ok(gpio_emul_input_set_dt(&button, 0));
     k_msleep(200);
     zassert_true(rows >= before_press + 168, "button did not draw a new frame after recovery");
+    /* The release after a long press bounces. It must not count as a press. */
+    const unsigned after_press = rows;
+    for (int level = 1; level >= 0; --level) {
+        zassert_ok(gpio_emul_input_set_dt(&button, level));
+    }
+    zassert_ok(gpio_emul_input_set_dt(&button, 1));
+    k_msleep(200);
+    zassert_equal(rows, after_press, "release bounce drew a frame");
     if (!sleep_fault) { check_panel_faults(state); }
     printk("PASS: BMA400 preflight after %u reads; BLE advertises and LCD redraws\n", chip_id_reads);
 }

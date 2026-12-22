@@ -17,15 +17,21 @@ from typing import Any
 from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
+from bleak.exc import BleakError
 
 from pocketpet_ble import __version__, protocol
 from pocketpet_ble import schedule as schedules
 from pocketpet_ble.log import SessionLog
-from pocketpet_ble.session import run_session, validate_window
+from pocketpet_ble.session import describe, run_session, validate_window
 
 # Time after the last scheduled Find that a session keeps listening by default,
 # long enough to see a Find-triggered early routine update.
 DEFAULT_TAIL_S = 2.0
+
+
+# What bleak and the operating system's Bluetooth stack raise for a refused
+# request, a lost link or an adapter that is off.
+BLUETOOTH_ERRORS = (BleakError, TimeoutError, OSError)
 
 
 class DeviceSelectionError(Exception):
@@ -175,7 +181,16 @@ async def _cmd_session(args: argparse.Namespace) -> int:
             )
             closing = True
         log.write("sessionEnded", **result.to_dict())
+    except BLUETOOTH_ERRORS as error:
+        # Close the record, so a failed session is not mistaken for a truncated file.
+        log.write("sessionEnded", error=describe(error))
+        if log.link_epoch == 0:
+            raise
+        sys.stderr.write(f"pocketpet-ble: {describe(error)}\n")
+        return 1
     finally:
+        # A late disconnect callback must not write to the closed log.
+        closing = True
         log.close()
 
     _print(result.to_dict())
@@ -241,4 +256,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(args.run(args))
     except (DeviceSelectionError, ValueError, FileExistsError) as error:
         sys.stderr.write(f"pocketpet-ble: {error}\n")
+        return 2
+    except BLUETOOTH_ERRORS as error:
+        sys.stderr.write(f"pocketpet-ble: {describe(error)}\n")
         return 2

@@ -69,6 +69,7 @@ out="$BENCH_BUILD_DIR/inky-replay"
 run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 20
 grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/replay.log"
 grep -q "PASS: all 16 Inky clips" "$out/replay.log"
+grep -q "PASS: pairing needs a press and the shown code" "$out/replay.log"
 
 # The same replay behind the compact board's panel supply and haptic gate,
 # through the application's serial LCD link. The panel model spends bus time on
@@ -79,6 +80,7 @@ out="$BENCH_BUILD_DIR/inky-gated"
     -DEXTRA_CONF_FILE=gated.conf "$strict"
 run_qemu "$out/zephyr/zephyr.elf" "$out/replay.log" mps2-an385 180
 grep -q "PROJECT EXECUTION SUCCESSFUL" "$out/replay.log"
+grep -q "PASS: a ten-second hold at power-up clears the pairing" "$out/replay.log"
 grep -q "PASS: panel held dark through a boot under a battery warning" "$out/replay.log"
 grep -q "PASS: haptic gate start-up retry and veto" "$out/replay.log"
 grep -q "PASS: a battery warning voids the Finds accepted before it" "$out/replay.log"

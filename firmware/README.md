@@ -29,6 +29,8 @@ The combined `tag_replay` runs the [same event dispatcher](core/tag.c) as the Ze
 - Repeated routine sync requests coalesce into one pending update. A connected caller can flush that update after handling button and Find events. Pending updates survive link loss. A Find event produces a haptic action only on an established link.
 - The caller supplies monotonic millisecond timestamps and dispatches returned actions. The replay validates action selection and order with a simulated clock. Physical display, radio, and haptic timing require device tests.
 
+- [`core/press_filter.h`](core/press_filter.h) turns the bench button's edges into presses. It reports a press on its first edge and ignores bounce after the press and after its release. The companion classifies taps and holds itself.
+
 ### Advertising policy
 
 - [`core/adv_policy.h`](core/adv_policy.h) decides the advertising rate while the tag has no link (RQ3). [`core/adv_policy.c`](core/adv_policy.c) implements it in C11 using only the standard library.
@@ -86,7 +88,7 @@ The combined `tag_replay` runs the [same event dispatcher](core/tag.c) as the Ze
 - The tag advertises as `PocketPet` and follows the advertising policy: fast after boot or link loss, slow after the configured time. Advertising restarts after the stack releases the old connection.
 - A routine state update becomes due every 300 s. The sync policy decides when it is sent as a notification: at once by default, or after a hold of up to `CONFIG_POCKETPET_SYNC_MAX_HOLD_MS`, in which case a Find request sends it early. An update that becomes due while nobody is subscribed waits for the next subscription.
 - The log reports the running LF clock source after Bluetooth starts, and the connection interval, latency, and supervision timeout on connection and on every parameter update.
-- The GATT service is described in [`docs/ble-protocol.md`](../docs/ble-protocol.md). No characteristic requires pairing yet, so any nearby central can read the mood and trigger Find.
+- The GATT service is described in [`docs/ble-protocol.md`](../docs/ble-protocol.md). The default bench image requires no pairing, so any nearby central can read the mood and trigger Find.
 - Five GPIO lines mark the operating state and the button, haptic, and transfer events for a PPK2. On the DK they are P1.03 to P1.07, a provisional bench assignment. [`docs/ppk2-markers.md`](../docs/ppk2-markers.md) has the layout and wiring. Set `CONFIG_POCKETPET_PPK2_MARKERS=n` to build without them.
 
 All inputs (button interrupt, Bluetooth callbacks, timers) go through one queue and are applied to the state machines from a single work item, so the cores see events in order and never run concurrently.
@@ -254,6 +256,18 @@ For a paired sensor-polling image, use a distinct build directory and add `-DCON
 The motion-enabled companion also exposes [Bag watch](../docs/companion.md#watch-a-resting-bag). The connected iPhone selects the quiet period for each watch. The firmware confirms movement using the configured `POCKETPET_BAG_MIN_GAP_MS` and `POCKETPET_BAG_WINDOW_MS`.
 
 The optional `companion-warning.overlay` expects a driven active-low voltage-warning signal on P0.28. Add it only for a wired input. Without it the phone reports no voltage-warning capability. The compact revA tag has its own [board definition](#compact-reva-board) with the display power and haptic enable sequences. The DK motion wiring and the virtual display overlay target the DK and the emulator respectively. [Gestures, state transitions and paired experiments](../docs/companion.md)
+
+The companion profile also protects a tag that nobody is watching:
+
+| Fault | Response |
+| --- | --- |
+| Fatal error | `CONFIG_RESET_ON_FATAL_ERROR` restarts the tag. |
+| Hung system workqueue | The nRF watchdog restarts the tag after 60 s without a feed. The workqueue that runs the pet, the motor and the display feeds it every 20 s. |
+| Failed startup step | The tag sleeps for a minute and restarts. The bench images stay down, so the operator sees the failure. |
+
+A restart leaves RESETREAS set, so the haptic recovery and [pairing](../docs/companion.md#clear-the-pairing) gestures need a real power-up afterwards. A started nRF watchdog cannot be stopped and is expected to survive a soft reset. Power-cycle the tag after flashing a bench image over a companion image.
+
+Pairing rules are in the [BLE protocol](../docs/ble-protocol.md#security). `CONFIG_POCKETPET_PAIRING_WINDOW_S` and `CONFIG_POCKETPET_UNSECURED_LINK_S` set their time limits.
 
 ### Inky on the Memory LCD
 

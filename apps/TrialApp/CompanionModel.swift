@@ -173,6 +173,14 @@ final class CompanionModel: NSObject, ObservableObject, UNUserNotificationCenter
     trace.note("radioUnavailable")
   }
 
+  func pairingCleared() {
+    radioUnavailable("Pairing was cleared on the keychain")
+    report(
+      "Forget PocketPet in iPhone Settings under Bluetooth, then forget the keychain here. Press its button and pair again."
+    )
+    trace.note("pairingCleared")
+  }
+
   func connected(_ id: UUID) {
     guard tag?.id == id, !benchPaused, !linked else { return }
     cancelAlert()
